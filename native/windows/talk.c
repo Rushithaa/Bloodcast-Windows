@@ -80,7 +80,7 @@ typedef struct Run {
     ULONGLONG since;
     int code;
     // `kept`: what it prints is kept until Bloodcast drops it. `window`: it has one of its own, and is no affair of ours once it is there.
-    bool kept, window, over, told, dropped, stopped;
+    bool kept, window, over, told, dropped, stopped, interrupted;
     // What the lock is made of, for the program of an extension.
     wchar_t *folder, *program, *line;
     char *asked;
@@ -184,6 +184,7 @@ uint64_t bloodcast_run_stop(uint64_t number, uint64_t force) {
     DWORD id = runs_now ? r->id : 0;
     // What is in the lock has no console.
     if (runs_now && r->asked) force = 1;
+    if (runs_now) r->interrupted = !force;
     if (runs_now && force) {
         r->stopped = true;
         if (r->job) TerminateJobObject(r->job, STOPPED);
@@ -208,6 +209,8 @@ static int short_code(DWORD code) {
 
 static void run_ended(Run *r, int code) {
     enter();
+    // PowerShell calls it a failure like any other.
+    if (r->interrupted && code) code = INTERRUPTED;
     r->code = code;
     r->over = true;
     bool keeps = r->kept && !r->dropped;
@@ -295,6 +298,8 @@ static uint64_t run_line(wchar_t *line, uint64_t keep, bool window) {
     r->job = new_job(false, 0, 0);
     Start s = { .program = program, .folder = home, .line = line, .surroundings = around, .job = r->job, .flags = window ? CREATE_NEW_CONSOLE : CREATE_NO_WINDOW };
     if (!window) s.in = none, s.out = out ? out : none, s.err = keep == 2 ? out : none;
+    // A shell that starts Bloodcast in the background has it ignore Ctrl+C, and what it starts would do the same.
+    SetConsoleCtrlHandler(NULL, FALSE);
     if (line && r->job && (window || none) && (!keep || out)) r->process = start_program(&s, &r->id);
     if (none) CloseHandle(none);
     if (out) CloseHandle(out);
@@ -685,7 +690,7 @@ static wchar_t *tool_path(const char *name) {
 // The lock for what is asked for. `own` is the real folder of the extension.
 static Lock *lock_for(const wchar_t *own, char *const *asked, size_t count, bool files) {
     wchar_t *ours = _wcsdup(own), *home = home_path();
-    Lock *l = ours && home && cut_names(ours, 2) ? lock_begin(own) : NULL;
+    Lock *l = ours && home && cut_names(ours, 2) && secrets_keep_shut(ours) ? lock_begin(own) : NULL;
     for (size_t i = 0; l && i < count; i++) lock_asked(l, asked[i], ours, home, files);
     free(ours), free(home);
     return l;

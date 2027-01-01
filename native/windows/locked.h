@@ -92,6 +92,35 @@ static bool inside_has(const wchar_t *folder, PSID sid, DWORD rights) {
     return has;
 }
 
+// An open folder hands its entry on to all that is in it, and a file has the same rights under each of its names. So the files in `secrets`
+// of Bloodcast take nothing from a folder: one that has a second name somewhere else would be open to the program there.
+static bool secrets_keep_shut(const wchar_t *ours) {
+    size_t room = wcslen(ours) + 300;
+    wchar_t *path = calloc(room, sizeof *path);
+    if (!path) abort();
+    swprintf(path, room, L"%ls\\secrets\\*", ours);
+    WIN32_FIND_DATAW one;
+    HANDLE list = FindFirstFileW(path, &one);
+    bool ok = list != INVALID_HANDLE_VALUE || GetLastError() == ERROR_PATH_NOT_FOUND || GetLastError() == ERROR_FILE_NOT_FOUND;
+    if (list != INVALID_HANDLE_VALUE) {
+        do {
+            if (one.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            swprintf(path, room, L"%ls\\secrets\\%ls", ours, one.cFileName);
+            PACL now = NULL;
+            PSECURITY_DESCRIPTOR all = NULL;
+            SECURITY_DESCRIPTOR_CONTROL how = 0;
+            DWORD version, error = GetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &now, NULL, &all);
+            if (error == ERROR_FILE_NOT_FOUND) continue;
+            ok = !error && now && GetSecurityDescriptorControl(all, &how, &version) &&
+                 (how & SE_DACL_PROTECTED || !SetNamedSecurityInfoW(path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, now, NULL));
+            if (all) LocalFree(all);
+        } while (ok && FindNextFileW(list, &one));
+        FindClose(list);
+    }
+    free(path);
+    return ok;
+}
+
 // Opens what is at `path` to the programs in the lock. Returns false when its rights are not ours to change.
 static bool lock_opens(Lock *l, const wchar_t *path, bool folder, bool writes, bool runs) {
     static SRWLOCK one_at_a_time = SRWLOCK_INIT;
@@ -220,6 +249,12 @@ static wchar_t *bare_surroundings(void) {
     for (wchar_t *c = line; *c; c++) if (*c == L'\\') *c = L'/';
     wide_add(&out, &len, line, wcslen(line) + 1);
     wide_add(&out, &len, L"LANG=C.UTF-8", 13);
+    // The system starts nothing in an AppContainer without this one, and puts the folder that is for it there.
+    wchar_t *local = NULL;
+    SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, NULL, &local);
+    swprintf(line, 2 * MAX_PATH + 100, L"LOCALAPPDATA=%ls", local ? local : L"");
+    wide_add(&out, &len, line, wcslen(line) + 1);
+    CoTaskMemFree(local);
     swprintf(line, 2 * MAX_PATH + 100, L"PATH=%ls\\System32;%ls", dir, dir);
     wide_add(&out, &len, line, wcslen(line) + 1);
     swprintf(line, 2 * MAX_PATH + 100, L"SystemRoot=%ls", dir);

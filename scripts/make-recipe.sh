@@ -8,4 +8,7 @@ if [ "${2:-}" = x86_64 ] && [ "$(uname)" = Darwin ]; then
 else
     blood build recipe.main -o "$TO" --opt z
 fi
-if [ "$(uname)" = Darwin ]; then strip -x "$TO" 2>/dev/null; else strip "$TO"; fi
+case "$(uname)" in
+    Darwin) strip -x "$TO" 2>/dev/null ;;
+    Linux) strip "$TO" ;;
+esac
