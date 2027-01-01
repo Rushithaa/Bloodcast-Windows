@@ -15,7 +15,8 @@
 #define __UIA_HeadingLevelIds_MODULE_DEFINED__
 #define __UIA_ChangeIds_MODULE_DEFINED__
 #define __UIA_MetadataIds_MODULE_DEFINED__
-#include <uiautomation.h>
+#define __UIA_OtherConstants_MODULE_DEFINED__
+#include <uiautomationclient.h>
 enum { UIA_TextPatternId = 10014, UIA_IsPasswordPropertyId = 30019, UIA_IsTextPatternAvailablePropertyId = 30040 };
 
 // How long an app may take to tell what is selected, in milliseconds, and how long it all may take when it has to copy. How long a copy may
