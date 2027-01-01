@@ -1,0 +1,52 @@
+/// Renaming, moving and copying files on Windows.
+namespace bloodcast
+
+/// `text` as one word of PowerShell, which takes the curly quotes for straight ones.
+pub fn powershell_quoted(text: str) -> str {
+    let out = text.clone()
+    for sign in ["'", "‘", "’", "‚", "‛"] { out = out.replace(sign, "$sign$sign") }
+    "'$out'"
+}
+
+/// The script of `filing_script` for PowerShell, which ends with the same numbers. Names that differ in capitals alone are one
+/// file here.
+pub fn windows_filing_script(deal: Deal, from: str, to: str) -> str {
+    let moves = !(deal is .Copy)
+    let out: Vec<str> = [
+        "$$ErrorActionPreference = 'Stop'; $$from = ${powershell_quoted(from)}; $$to = ${powershell_quoted(to)}; $$dir = ${powershell_quoted(parent_of(to))}; $$half = ''"
+        "function There($$p) { try { [void][IO.File]::GetAttributes($$p); $$true } catch { $$false } }"
+        "function Is-Folder($$p) { ([IO.File]::GetAttributes($$p) -band 16) -ne 0 }"
+        "function Is-Link($$p) { ([IO.File]::GetAttributes($$p) -band 1024) -ne 0 -and (Get-Item -LiteralPath $$p -Force).LinkType }"
+        // A folder behind a link in `$p` stays: only the link goes.
+        "function Drop($$p) { if (-not (Is-Folder $$p)) { [IO.File]::SetAttributes($$p, 128); [IO.File]::Delete($$p); return }; if (-not (Is-Link $$p)) { foreach ($$x in [IO.Directory]::GetFileSystemEntries($$p)) { Drop $$x }; [IO.File]::SetAttributes($$p, 16) }; [IO.Directory]::Delete($$p) }"
+        // Neither of the two writes over anything.
+        "function Name-It($$a, $$b) { if (Is-Folder $$a) { [IO.Directory]::Move($$a, $$b) } else { [IO.File]::Move($$a, $$b) } }"
+        // `Copy-Item` would take what a link leads to.
+        "function Copy-It($$a, $$b) { if (Is-Link $$a) { throw 'It holds a link' }; if (-not (Is-Folder $$a)) { [IO.File]::Copy($$a, $$b); return }; [void][IO.Directory]::CreateDirectory($$b); foreach ($$x in [IO.Directory]::GetFileSystemEntries($$a)) { Copy-It $$x ([IO.Path]::Combine($$b, [IO.Path]::GetFileName($$x))) }; [IO.File]::SetAttributes($$b, [IO.File]::GetAttributes($$a)) }"
+        "function Marks($$p) { if (Is-Folder $$p) { foreach ($$x in [IO.Directory]::GetFileSystemEntries($$p)) { $$x; Marks $$x } } else { $$f = New-Object IO.FileInfo $$p; \"$$($$f.Length) $$($$f.LastWriteTimeUtc.Ticks)\" } }"
+        "if (-not (There $$from)) { exit 18 }"
+        "$$same = [string]::Equals([IO.Path]::GetFullPath($$from), [IO.Path]::GetFullPath($$to), 'OrdinalIgnoreCase')"
+        "if ((There $$to) -and -not (${if moves { "$$same" } else { "$$false" }})) { exit 17 }"
+        "if (-not [IO.Directory]::Exists($$dir)) { exit 21 }"
+        "try {"
+    ]
+    if moves {
+        // Nothing takes its own name in other capitals directly.
+        out.push("if ($$same) { $$new = \"$$dir/.bloodcast-$$PID\"; Name-It $$from $$new; try { Name-It $$new $$to } catch { Name-It $$new $$from; throw }; exit 0 }")
+        out.push("if ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($$from)) -eq [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($$to))) { Name-It $$from $$to; exit 0 }")
+    }
+    out.push("if (([IO.Path]::GetFullPath($$dir) + '\\').StartsWith([IO.Path]::GetFullPath($$from) + '\\', 'OrdinalIgnoreCase')) { throw 'A folder can not go into itself' }")
+    out.push("$$new = \"$$dir/.bloodcast-$$PID\"; while (There $$new) { $$new += '-' }")
+    if moves { out.push("$$seen = (Marks $$from) -join \"`n\"") }
+    out.push("$$half = $$new; Copy-It $$from $$half")
+    // What came into the original meanwhile is not in the copy.
+    if moves { out.push("if (((Marks $$from) -join \"`n\") -ne $$seen) { throw 'It was changed meanwhile' }") }
+    out.push("Name-It $$half $$to; $$half = ''")
+    if moves { out.push("Drop $$from") }
+    out.push("exit 0\n} catch {\n$$e = $$_.Exception; while ($$e.InnerException) { $$e = $$e.InnerException }")
+    out.push("if ($$half -and (There $$half)) { try { Drop $$half } catch { } }")
+    out.push("$$code = $$e.HResult -band 0xffff; if ($$code -eq 112 -or $$code -eq 39) { exit 28 }; if ($$code -eq 183 -or $$code -eq 80) { exit 17 }")
+    out.push("if ((There $$to) -and (There $$from) -and -not $$same) { exit 17 }")
+    out.push("[Console]::Out.WriteLine($$e.Message); exit 1\n}")
+    std.text.join(out, "\n")
+}

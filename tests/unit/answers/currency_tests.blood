@@ -323,6 +323,7 @@ test "the file is kept while it is on, and gone once it is off" {
     }
 }
 
+@tag("posix")
 test "only the user can read the file" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let tmp = std.r#test.TempDir.new()?
