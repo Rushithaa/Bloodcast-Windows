@@ -4,6 +4,10 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <dxgi1_2.h>
+// Words for pointers of old, and of RPC.
+#undef near
+#undef far
+#undef small
 #include "../opening.inc"
 
 uint64_t bloodcast_draw_icon(uint64_t kind, uint64_t wait, float box, float pt, float scale, uint32_t ink, const uint8_t *name, size_t len, uint8_t *out, size_t cap);
