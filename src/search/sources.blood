@@ -108,7 +108,8 @@ pub fn by_name(a: str, b: str) -> std.Ordering {
 
 /// The user's home directory, or `""` when unset.
 pub fn home_dir() -> str needs { std.sys.Env } {
-    if this_os() is .Windows { slashed(std.sys.Env.var("USERPROFILE") ?? "") } else { std.sys.Env.var("HOME") ?? "" }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if this_os() is .Windows { slashed(std.sys.Env.var("USERPROFILE") ?? home) } else { home }
 }
 
 /// The folder with the user's own files, or `""` when HOME is unset.
