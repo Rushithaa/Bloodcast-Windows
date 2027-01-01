@@ -716,6 +716,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "کوڑے دان میں منتقل نہیں ہو سکا۔ اپنے فائل مینیجر میں کوشش کریں"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windows کی ترتیبات میں کوئی زبان شامل کریں"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "تصویروں کا ٹیکسٹ پڑھنے کے لیے Tesseract انسٹال کریں"
 
@@ -769,6 +773,12 @@ msgstr "macOS نے ‎{1}‎ کی اجازت نہیں دی۔ ترتیبات می
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows نے ‎{1}‎ کی اجازت نہیں دی۔ ترتیبات میں کوئی اور شارٹ کٹ چنیں"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "آپ کے ڈیسک ٹاپ نے ‎{1}‎ کی اجازت نہیں دی۔ ترتیبات میں کوئی اور شارٹ کٹ چنیں"
 
@@ -790,6 +800,11 @@ msgstr[1] "تمام {1} شارٹ کٹس استعمال میں ہیں۔ پہلے 
 #, fuzzy
 msgid "Your desktop"
 msgstr "آپ کا ڈیسک ٹاپ"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "ونڈوز"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3258,6 +3273,11 @@ msgid "Could not install the extension"
 msgstr "ایکسٹینشن انسٹال نہیں ہو سکی"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1} تک رسائی نہیں ہو سکی"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "فائل خراب ہے"
 
@@ -4142,6 +4162,11 @@ msgstr "Finder میں دکھائیں"
 msgid "Show in Files"
 msgstr "فائل مینیجر میں دکھائیں"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorer میں دکھائیں"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4489,11 +4514,6 @@ msgstr "ایپلیکیشنز"
 #, fuzzy
 msgid "Fourth"
 msgstr "چوتھائی"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "ونڈوز"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4963,6 +4983,11 @@ msgstr "آپ کے ڈیسک ٹاپ نے اس شارٹ کٹ کی اجازت نہی
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows نے یہ شارٹ کٹ مسترد کر دیا"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc سے منسوخ کریں، Delete سے ہٹائیں"
 
@@ -5110,6 +5135,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS نے ‎{1}‎ کی اجازت نہیں دی۔ نیا ریکارڈ کرنے کے لیے شارٹ کٹ پر کلک کریں"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows نے ‎{1}‎ کی اجازت نہیں دی۔ نیا ریکارڈ کرنے کے لیے شارٹ کٹ پر کلک کریں"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "آپ کے ڈیسک ٹاپ نے ‎{1}‎ کی اجازت نہیں دی۔ نیا ریکارڈ کرنے کے لیے شارٹ کٹ پر کلک کریں"
 
@@ -5120,6 +5149,11 @@ msgstr "کسی بھی ایپ سے اسے دکھاتا اور چھپاتا ہے۔
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "سسٹم ٹرے میں دکھائیں"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows اسے نہیں دکھا سکا"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5270,6 +5304,10 @@ msgstr "Bloodcast فائلیں Spotlight سے پوچھتا ہے، جس کی فہ
 
 msgid "Add Folder"
 msgstr "فولڈر شامل کریں"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows ٹیکسٹ یہیں پڑھ کر ایک نجی فائل میں رکھتا ہے۔ اسے آف کرنے سے وہ فائل حذف ہو جاتی ہے"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5618,10 +5656,6 @@ msgstr "سائن اِن مسترد ہو گیا"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} نے اسے مسترد کیا: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1} تک رسائی نہیں ہو سکی"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6543,6 +6577,11 @@ msgstr "چیک کیا جا رہا ہے…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub سے رابطہ نہیں ہو سکا۔ ایک گھنٹے کے اندر دوبارہ کوشش ہو گی"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "ابھی تک کوئی ورژن جاری نہیں ہوا"
 
 #. What Settings says about it.
 #, fuzzy

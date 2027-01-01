@@ -453,7 +453,7 @@ fn execute_action(mut s: State, mut sh: ui.Window, move act: Action) needs { ui.
             s.want_paste = s.want_hide
         }
         .CopyWords { id, path } => {
-            if Native.texts_state() == 2u64 { return finish(mut s, false, if s.os is .Windows { "Add a language in Windows Settings to read the text in images" } else { "Install Tesseract to read the text in images" }) }
+            if Native.texts_state() == 2u64 { return finish(mut s, false, if s.os is .Windows { "Add a language in Windows Settings" } else { "Install Tesseract to read the text in images" }) }
             let run = Native.read_picture(id, path)
             finish(mut s, run > 0u64, if path.len() > 0u64 { gone(path) } else { "The image is not there any more" })
             if run > 0u64 {
