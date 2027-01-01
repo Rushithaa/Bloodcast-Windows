@@ -88,7 +88,7 @@ static float paper_words(Paper *p, const char *text, float x, float baseline, fl
         SetTextColor(dc, RGB(255, 255, 255));
         const int down = (is.tmAscent + FINER - 1) / FINER * FINER - is.tmAscent;
         RECT box = { beside, down, beside + width + 1, down + is.tmHeight };
-        DrawTextW(dc, wide, -1, &box, DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP | DT_END_ELLIPSIS | (from_right(text) ? DT_RTLREADING : 0));
+        DrawTextW(dc, wide, -1, &box, DT_SINGLELINE | DT_NOPREFIX | DT_NOCLIP | (size.cx > width ? DT_END_ELLIPSIS : 0) | (from_right(text) ? DT_RTLREADING : 0));
         GdiFlush();
         for (int row = 0; row < h; row++) for (int col = 0; col < w; col++) {
             uint32_t sum = 0;
@@ -172,7 +172,7 @@ static const char k_after[] =
     "    return (t_haze.SampleLevel(smooth, p, 0).rgb * low.x + t_haze.SampleLevel(smooth, float2(q.x, p.y), 0).rgb * high.x) * low.y\n"
     "        + (t_haze.SampleLevel(smooth, float2(p.x, q.y), 0).rgb * low.x + t_haze.SampleLevel(smooth, q, 0).rgb * high.x) * high.y;\n"
     "}\n"
-    "float4 corners(uint i : SV_VertexID) : SV_Position { return float4(i == 1 ? 3.0 : -1.0, i == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n"
+    "float4 corners(uint i : SV_VertexID) : SV_Position { return float4(i == 2 ? 3.0 : -1.0, i == 1 ? 3.0 : -1.0, 0.0, 1.0); }\n"
     "float4 pixel(float4 on : SV_Position) : SV_Target {\n"
     "    float grain = frac(52.9829189 * frac(dot(on.xy, float2(0.06711056, 0.00583715))));\n"
     "    float4 c = paint(on.xy / u[0].z, grain);\n"
