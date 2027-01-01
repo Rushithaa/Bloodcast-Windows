@@ -20,7 +20,7 @@ Package {
             libs: ["m", "dl", "dbus-1", "wayland-client", "wayland-cursor", "xcb", "xcb-icccm", "xcb-randr", "xcb-render", "xcb-xfixes", "xcb-xinput", "xcb-xkb", "xcb-xtest", "xkbcommon"]
         }
         windows: Link {
-            c_sources: ["native/windows/app.c", "native/windows/clipboard.c", "native/windows/files.c", "native/windows/forms.c", "native/windows/host.c", "native/windows/hotkeys.c", "native/windows/icons.c", "native/windows/net.c", "native/windows/palette.c", "native/windows/placeholders.c", "native/windows/talk.c", "native/windows/windows.c"]
+            c_sources: ["native/windows/app.c", "native/windows/clipboard.c", "native/windows/files.c", "native/windows/forms.c", "native/windows/host.c", "native/windows/hotkeys.c", "native/windows/icons.c", "native/windows/net.c", "native/windows/palette.c", "native/windows/placeholders.c", "native/windows/say.c", "native/windows/talk.c", "native/windows/windows.c"]
             c_flags: ["-std=gnu23", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-DNOMINMAX", "-Wno-unused-parameter"]
             libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "shlwapi", "bcrypt", "crypt32", "winhttp", "ws2_32", "windowscodecs", "propsys", "uiautomationcore", "version", "wtsapi32", "winmm", "comctl32", "comdlg32", "powrprof", "iphlpapi", "psapi", "userenv", "runtimeobject", "shcore", "d2d1", "dwrite", "imm32", "ntdll"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
