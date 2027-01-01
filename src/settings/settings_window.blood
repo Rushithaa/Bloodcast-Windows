@@ -4,7 +4,7 @@ namespace bloodcast
 /// Look up what the window shows but Bloodcast does not decide.
 fn refresh_pane(mut s: State) needs { Native } {
     if !s.sandbox { s.pane.rights = Native.paste_rights() }
-    if s.os is .Mac && !s.sandbox {
+    if !(s.os is .Linux) && !s.sandbox {
         s.pane.input_sources.clear()
         let list = text_from(32768u64) { mut out => Native.input_sources(mut out) }
         for line in list.lines() {

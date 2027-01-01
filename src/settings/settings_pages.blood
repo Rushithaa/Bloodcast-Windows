@@ -98,7 +98,7 @@ priv fn general_groups(s: State) -> Vec<FormGroup> {
     ] })
     let words: Vec<FormRow> = []
     // With one layout there is nothing to choose.
-    if s.os is .Mac && (s.pane.input_sources.len() > 1u64 || s.prefs.input_source != "keep") {
+    if !(s.os is .Linux) && (s.pane.input_sources.len() > 1u64 || s.prefs.input_source != "keep") {
         let sources: Vec<(str, str)> = [("keep", "Keep current"), ("latin", "Switch to Latin")]
         for entry in s.pane.input_sources { sources.push(entry.clone()) }
         if !sources.any(|entry| entry.0 == s.prefs.input_source) {
