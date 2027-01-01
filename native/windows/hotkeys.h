@@ -16,5 +16,7 @@ DWORD bc_process_of(HWND window);
 unsigned bc_pasting(void);
 /// What `bloodcast_restore_input` is to do. It also happens by itself once another window has the keyboard.
 void bc_restore_input(void);
+/// Have `bloodcast_pressed_key` tell of the shortcut `id` as if it was pressed. False when another one waits there.
+bool bc_hotkey_pressed(uint64_t id);
 /// Have the loop that waits for messages look again. From any thread.
 void bc_wake(void);

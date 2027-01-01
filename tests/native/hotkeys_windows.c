@@ -159,6 +159,7 @@ int main(int argc, char **argv) {
     chord(f11, 4, 0);
     turn(200);
     check(bloodcast_pressed_key() == 0, "after it was given back it is not");
+    check(bc_hotkey_pressed(5) && !bc_hotkey_pressed(6) && bloodcast_pressed_key() == 5 && bloodcast_pressed_key() == 0, "a click in the taskbar counts as one");
     check(SendMessageW(w, TAKE_KEY, 0, 0) && bloodcast_shortcut_kept(101, all) == 1 && bloodcast_watch_key(8, 101, all) == 0, "what another app has is told");
     check(bloodcast_shortcut_taken(48, HOTKEY_ALT) && bloodcast_shortcut_taken(118, HOTKEY_ALT) && bloodcast_shortcut_taken(37, HOTKEY_WIN) && !bloodcast_shortcut_taken(49, HOTKEY_ALT) && !bloodcast_shortcut_taken(40, HOTKEY_CTRL | HOTKEY_SHIFT), "what Windows needs is told");
     check(bloodcast_watch_key(1, 49, HOTKEY_ALT) == 1, "Alt+Space can be had");
