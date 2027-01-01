@@ -1,0 +1,60 @@
+/// The script for Windows that renames, moves and copies, run for real on made-up files.
+namespace bloodcast
+
+priv fn shell(dir: str, script: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("powershell.exe")
+    for a in ["-NoProfile", "-NonInteractive", "-Command", script.clone()] { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, dir)
+    match try std.sys.Process.run_status(c) { .Ok(o) => "${o.status} ${o.stdout.replace("\r", "").trim()}".trim().clone(), .Err(_) => "did not start" }
+}
+
+priv fn windows_filed(first: str, deal: Deal, from: str, to: str, then: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Ok(tmp) = try std.r#test.TempDir.new() else { return "no folder" }
+    let dir = slashed(tmp.path())
+    let _ = shell(dir, first)
+    let ended = shell(dir, windows_filing_script(deal, "$dir/$from", "$dir/$to"))
+    let left = shell(dir, then)
+    tmp.close_quiet()
+    "$ended, $left"
+}
+
+test "curly quotes do not end a word of PowerShell" {
+    assert powershell_quoted("it's ’x") == "'it''s ’’x'"
+}
+
+test "files and folders are renamed on Windows" {
+    if !(this_os() is .Windows) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let see = "(Get-ChildItem -Recurse -Name) -join '|'; Get-ChildItem -Recurse -File | % { Get-Content -LiteralPath $$_.FullName }"
+        assert windows_filed("echo mine > plan.txt", .Rename, "plan.txt", "Plan.txt", see) == "code(0), code(0) Plan.txt\nmine"
+        assert windows_filed("mkdir work; echo mine > work/a", .Rename, "work", "Work", see) == "code(0), code(0) Work|Work\\a\nmine"
+    }
+}
+
+test "what is moved or copied on Windows is whole" {
+    if !(this_os() is .Windows) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let see = "(Get-ChildItem -Recurse -Name) -join '|'; Get-ChildItem -Recurse -File | % { Get-Content -LiteralPath $$_.FullName }"
+        assert windows_filed("mkdir b; Set-Content -LiteralPath \"it's [x].txt\" mine", .Move, "it's [x].txt", "b/it's [x].txt", see) == "code(0), code(0) b|b\\it's [x].txt\nmine"
+        assert windows_filed("mkdir a/in; echo mine > a/in/x; attrib +r a/in/x", .Copy, "a", "b", "(Get-ChildItem -Recurse -Name) -join '|'; attrib -r a/in/x; attrib -r b/in/x") == "code(0), code(0) a|b|a\\in|a\\in\\x|b\\in|b\\in\\x"
+    }
+}
+
+test "nothing is written over on Windows" {
+    if !(this_os() is .Windows) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let see = "(Get-ChildItem -Recurse -Name) -join '|'; Get-ChildItem -Recurse -File | % { Get-Content -LiteralPath $$_.FullName }"
+        assert windows_filed("echo mine > a; echo yours > b", .Move, "a", "b", see) == "code(17), code(0) a|b\nmine\nyours"
+        assert windows_filed("echo mine > a; mkdir b", .Copy, "a", "b", see) == "code(17), code(0) b|a\nmine"
+    }
+}
+
+test "what can not be copied on Windows is left alone" {
+    if !(this_os() is .Windows) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let see = "(Get-ChildItem -Recurse -Name) -join '|'; Get-ChildItem -Recurse -File | % { Get-Content -LiteralPath $$_.FullName }"
+        assert windows_filed("echo mine > a", .Copy, "a", "none/a", see) == "code(21), code(0) a\nmine"
+        assert windows_filed("echo mine > a", .Copy, "b", "c", see) == "code(18), code(0) a\nmine"
+        assert windows_filed("mkdir a/in", .Copy, "a", "a/in/a", see) == "code(1) A folder can not go into itself, code(0) a|a\\in"
+    }
+}
