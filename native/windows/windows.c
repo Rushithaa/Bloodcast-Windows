@@ -1077,7 +1077,7 @@ static bool is_word(const wchar_t *text, size_t n, const wchar_t *word) { return
 // A shortcut as menus.blood takes it: what macOS has for a key without a letter, and Shift 1, Alt 2, Win 4, no Ctrl 8.
 static Keys keys_in(const wchar_t *text) {
     static const struct { const wchar_t *name; unsigned ch; } k[] = {
-        {L"Space", 32}, {L"Tab", 9}, {L"Enter", 13}, {L"Return", 13}, {L"Esc", 27}, {L"Escape", 27}, {L"Backspace", 8}, {L"Bksp", 8}, {L"Del", 0x7F}, {L"Delete", 0x7F},
+        {L"Space", 32}, {L"Tab", 9}, {L"Enter", 13}, {L"Return", 13}, {L"Esc", 27}, {L"Escape", 27}, {L"Plus", L'+'}, {L"Minus", L'-'}, {L"Backspace", 8}, {L"Bksp", 8}, {L"Del", 0x7F}, {L"Delete", 0x7F},
         {L"Up", 0xF700}, {L"Down", 0xF701}, {L"Left", 0xF702}, {L"Right", 0xF703}, {L"Up Arrow", 0xF700}, {L"Down Arrow", 0xF701}, {L"Left Arrow", 0xF702}, {L"Right Arrow", 0xF703},
         {L"Home", 0xF729}, {L"End", 0xF72B}, {L"PgUp", 0xF72C}, {L"Page Up", 0xF72C}, {L"PgDn", 0xF72D}, {L"PgDown", 0xF72D}, {L"Page Down", 0xF72D},
     };
