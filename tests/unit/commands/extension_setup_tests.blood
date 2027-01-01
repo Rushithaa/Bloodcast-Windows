@@ -157,6 +157,7 @@ test "extension files stay links when they are changed" {
     }
 }
 
+@tag("posix")
 test "a file of secrets can only be read by its user" {
     // The real disk: one made up in memory has no permissions.
     provide { std.sys.Host } {

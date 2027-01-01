@@ -202,7 +202,7 @@ test "timers are still there after Bloodcast quits" {
 test "a timer that cannot be saved is told once and tried again until it is" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         std.sys.Env.Test.set("HOME", "/home/tester")
-        let _ = try std.sys.Fs.make_dir_all("/home/tester/.config")
+        let _ = try std.sys.Fs.make_dir_all(parent_of(config_dir()))
         // Where the folder belongs stands a file.
         let _ = try std.sys.write_text(config_dir(), "x")
         let m = at_afternoon()
