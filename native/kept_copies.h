@@ -1,14 +1,18 @@
 // Copies on the disk, for those who want them to outlive Bloodcast: sealed, with the key where the system keeps passwords. Included by
 // each system's part, which has the key and the pictures. The disk and the key may take a while, so a thread of its own waits for them.
 #include "sealed.h"
+#include <stdatomic.h>
+#include <stdio.h>
+#ifdef _WIN32
+#include "windows/posix.h"
+#else
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <stdatomic.h>
-#include <stdio.h>
 #include <sys/random.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #define COPIES_SIGN "Bloodcast copies 1\n"
 enum { COPIES_HEAD = sizeof COPIES_SIGN - 1, COPIES_MOST = 192 << 20 };
@@ -23,6 +27,9 @@ static void copies_wake(void);
 static struct { char path[1024]; uint8_t *bytes; size_t size, len; bool write; } copies;
 static _Atomic int copies_state;
 
+#ifdef _WIN32
+#include "windows/copies_files.inc"
+#else
 static bool copies_write(void) {
     char half[1040];
     snprintf(half, sizeof half, "%s.new", copies.path);
@@ -59,6 +66,12 @@ static bool copies_read(void) {
     close(fd);
     return copies.bytes && at == copies.size;
 }
+
+static bool copies_delete(const char *name, const char *half) {
+    bool gone = unlink(name) == 0 || errno == ENOENT;
+    return (unlink(half) == 0 || errno == ENOENT) && gone;
+}
+#endif
 
 static void copies_let_go(void) {
     free(copies.bytes);
@@ -180,9 +193,7 @@ uint64_t bloodcast_copies_drop(const uint8_t *path, size_t len) {
     if (atomic_load(&copies_state) == COPIES_BUSY) return 2;
     atomic_store(&copies_state, COPIES_IDLE);
     copies_let_go();
-    bool gone = unlink(name) == 0 || errno == ENOENT;
-    if (unlink(half) != 0 && errno != ENOENT) gone = false;
-    if (!gone) return 0;
+    if (!copies_delete(name, half)) return 0;
     pthread_t thread;
     copies_forgetting = true;
     if (pthread_create(&thread, NULL, copies_forget, NULL) == 0) pthread_detach(thread);

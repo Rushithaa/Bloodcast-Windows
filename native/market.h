@@ -1,15 +1,19 @@
 // A single install or catalog read at a time. Included by each system's fetcher so that HTTPS always
 // uses its bounded, cookie-free, no-redirect path. Only the worker opens the catalog or changes a program.
+#include <limits.h>
+#include <stdatomic.h>
+#include <time.h>
+#ifdef _WIN32
+#include "windows/posix.h"
+#else
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <limits.h>
 #include <pthread.h>
-#include <stdatomic.h>
 #include <sys/random.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
+#endif
 #ifdef __APPLE__
 #include <CommonCrypto/CommonDigest.h>
 #else
@@ -53,6 +57,7 @@ static bool market_path(const char *path) {
     }
 }
 
+#ifndef _WIN32
 // All of the plain file `fd`, which is closed, or NULL when it is none or longer than `limit`.
 static void *market_read(int fd, size_t limit, size_t *size, time_t *when) {
     if (fd < 0) return NULL;
@@ -98,6 +103,7 @@ static bool market_write(int dir, const char *name, const void *bytes, size_t si
     if (close(fd) || !ok) { unlinkat(dir, name, 0); return false; }
     return true;
 }
+#endif
 
 typedef struct {
     char *place, *home, *recipe;
@@ -110,6 +116,9 @@ typedef struct {
     time_t when;
 } MarketJob;
 
+#ifdef _WIN32
+#include "windows/market_files.inc"
+#else
 // Whether the program in `old` is the one that came from the marketplace, by the digest that was noted then. One that somebody made
 // or changed by hand is theirs: it is not replaced by another of the same name, which would get its settings and secrets.
 static bool market_unchanged(int old) {
@@ -260,6 +269,7 @@ static bool market_put(MarketJob *j) {
     close(dir);
     return ok;
 }
+#endif
 
 static void market_wake(void);
 static char *market_cache_dir(void);
@@ -280,6 +290,9 @@ static void market_cache(MarketJob *j, bool write_it) {
     char *folder = market_cache_dir(), name[65];
     if (folder && market_digest(j->place, strlen(j->place), name)) {
         if (!write_it) j->data = market_file(folder, name, MARKET_LIST, &j->size, &j->when);
+#ifdef _WIN32
+        else market_cache_write(folder, name, j);
+#else
         else {
             mkdir(folder, 0700);
             int dir = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
@@ -290,6 +303,7 @@ static void market_cache(MarketJob *j, bool write_it) {
                 close(dir);
             }
         }
+#endif
     }
     free(folder);
 }
@@ -435,6 +449,7 @@ int64_t bloodcast_market_finish(uint64_t keep) {
     return when;
 }
 
+#ifndef _WIN32
 // The same Trash used by the rest of the launcher. If an extension also has a private file, move both
 // in one trip. Keep that file OUTSIDE the extension's readable folder at all times, even during rollback.
 extern uint64_t bloodcast_trash(const uint8_t *path, size_t length);
@@ -499,3 +514,4 @@ uint64_t bloodcast_market_trash(const uint8_t *folder, size_t length, const uint
     close(home);
     return ok;
 }
+#endif
