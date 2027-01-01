@@ -15,6 +15,9 @@ uint64_t bloodcast_opening(uint64_t, float, float, const uint8_t *, size_t);
 uint64_t bloodcast_film_known(const uint8_t *, size_t), bloodcast_films(const uint8_t *, size_t, const float *, size_t);
 void bloodcast_films_go(uint64_t), bloodcast_film_press(const uint8_t *, size_t);
 
+void bloodcast_guide_frame(uint64_t, float, const float *, size_t, const uint32_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t, const uint8_t *, size_t);
+void bloodcast_guide_picture(uint64_t, uint64_t, uint64_t, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t), bloodcast_guide_save(const uint8_t *, size_t), bloodcast_guide_form(const uint8_t *, size_t, const uint8_t *, size_t);
+
 static int bad;
 static void expect(bool ok, const char *what) { if (!ok) bad++; printf("%s %s\n", ok ? "ok  " : "FAIL", what); fflush(stdout); }
 
@@ -239,6 +242,56 @@ static void films(HWND palette) {
     SetWindowPos(palette, NULL, of.left, of.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
 }
 
+static bool holds(const wchar_t *folder, const wchar_t *name, const char *what) {
+    wchar_t path[MAX_PATH * 2];
+    static char text[65536];
+    swprintf(path, MAX_PATH * 2, L"%ls/%ls", folder, name);
+    FILE *f = _wfopen(path, L"rb");
+    if (f) text[fread(text, 1, sizeof text - 1, f)] = 0, fclose(f);
+    return f && strstr(text, what);
+}
+
+// Two rows of words, of which one begins 2 points further right, and a picture with an empty edge.
+static void guides(void) {
+    wchar_t folder[MAX_PATH], shot[MAX_PATH * 2];
+    GetTempPathW(MAX_PATH, folder);
+    wcscat(folder, L"bloodcast-guides");
+    CreateDirectoryW(folder, NULL);
+    SetEnvironmentVariableW(L"BLOODCAST_GUIDES", folder);
+    swprintf(shot, MAX_PATH * 2, L"%ls.bmp", folder);
+    const BITMAPINFOHEADER is = { .biSize = sizeof is, .biWidth = 760, .biHeight = 500, .biPlanes = 1, .biBitCount = 32 };
+    const BITMAPFILEHEADER head = { 0x4D42, 54 + 760 * 500 * 4, 0, 0, 54 };
+    FILE *f = _wfopen(shot, L"wb");
+    fwrite(&head, 14, 1, f), fwrite(&is, 40, 1, f);
+    for (int i = 0; i < 760 * 500; i++) fwrite("   ÿ", 1, 4, f);
+    fclose(f);
+    _Alignas(16) uint8_t runs[3 * 64] = {}, images[64] = {}, px[8 * 8 * 4] = {};
+    static const char text[] = "HelloThereAgain";
+    for (uint32_t i = 0; i < 3; i++) {
+        const float at[4] = { i == 1 ? 42 : 40, 60 + 40 * (float)i, 200, 20 };
+        const uint32_t part[2] = { i * 5, 5 };
+        const uint16_t size = 14 * 16;
+        memcpy(runs + i * 64, at, 16), memcpy(runs + i * 64 + 32, part, 8), memcpy(runs + i * 64 + 40, &size, 2), runs[i * 64 + 47] = 255;
+    }
+    for (int y = 2; y < 6; y++) for (int x = 2; x < 6; x++) px[(y * 8 + x) * 4 + 3] = 255;
+    const float at[4] = { 300, 60, 16, 16 };
+    const uint16_t tint[4] = { 0x3C00, 0x3C00, 0x3C00, 0x3C00 };
+    const uint32_t number = 7;
+    memcpy(images, at, 16), memcpy(images + 48, tint, 8), memcpy(images + 56, &number, 4);
+    const float rooms[] = { 0, 0, 760, 500, 0, 0, 760, 500 };
+    const uint32_t parent = 0;
+    bloodcast_guide_picture(7, 8, 8, 1, SAY("a/b/sign"), px, sizeof px);
+    bloodcast_guide_frame(0, 0, rooms, 8, &parent, 1, SAY("root"), (const uint8_t *)text, 15, NULL, 0, runs, 3, images, 1);
+    char *path = bc_utf8_path(shot, NULL);
+    bloodcast_guide_save(SAY(path));
+    bloodcast_guide_form(SAY("0-General"), SAY("group"));
+    free(path);
+    expect(holds(folder, L"list.txt", "among 3 words, 1 pictures and 0 boxes"), "the guides see what is drawn");
+    expect(holds(folder, L"list.txt", "starts") && holds(folder, L"list.txt", "2.0 pt"), "and what only nearly stands in one line");
+    expect(holds(folder, L"bloodcast-guides.bmp", "PNG"), "and draw that over the picture");
+    expect(holds(folder, L"forms/0-General", "group"), "a page of Settings is written down");
+}
+
 int main(int count, char **words) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -256,6 +309,7 @@ int main(int count, char **words) {
     stands(palette);
     folds(in);
     films(palette);
+    guides();
     turns(palette);
     plays(palette, false);
     printf(bad ? "%d failed\n" : "all is well\n", bad);

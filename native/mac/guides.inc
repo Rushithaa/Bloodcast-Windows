@@ -1,6 +1,14 @@
 // What stands in one line, and what only nearly does: the measuring behind the guides, see guides.m. It knows nothing of
 // AppKit or Blood. It takes what is drawn as `Thing`s and what holds it as `Room`s, all in points from the upper left.
+#ifdef _WIN32
+// As much of it as the patterns below need: `*` for anything.
+static int fnmatch(const char *p, const char *t, int unused) {
+    for (; *p != '*'; p++, t++) if (*p != *t) return 1; else if (!*p) return 0;
+    for (;; t++) { if (!fnmatch(p + 1, t, unused)) return 0; if (!*t) return 1; }
+}
+#else
 #include <fnmatch.h>
+#endif
 #include <math.h>
 #include <stdbool.h>
 #include <stdio.h>
