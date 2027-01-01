@@ -33,12 +33,15 @@ jobs:
       - run: blood test --skip-tag mac --skip-tag posix
       - name: Build
         run: blood build -o bloodcast.exe
+      - name: Put in the icon and the version
+        run: ./scripts/stamp-windows.ps1
       - name: Pack
         shell: pwsh
         run: |
           New-Item -ItemType Directory Bloodcast | Out-Null
           Copy-Item bloodcast.exe, LICENSE, THIRD_PARTY.md Bloodcast
           Copy-Item licenses Bloodcast -Recurse
+          python scripts/texts.py pack Bloodcast/languages
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bloodcast-windows-x64

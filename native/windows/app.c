@@ -12,7 +12,10 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <tlhelp32.h>
-#include <uiautomation.h>
+// Without its constants, which two files of one program would then both have.
+#define __UIA_OtherConstants_MODULE_DEFINED__
+#include <uiautomationcore.h>
+#include <uiautomationcoreapi.h>
 #include <wchar.h>
 #include <windowsx.h>
 
@@ -705,7 +708,8 @@ static void update_tip(void) {
 
 static void enter_tray(void) {
     NOTIFYICONDATAW about = about_tray();
-    in_tray = Shell_NotifyIconW(in_tray ? NIM_MODIFY : NIM_ADD, &about);
+    // Windows also says that the taskbar is new when it only changed its size, and then the icon is still there.
+    in_tray = Shell_NotifyIconW(NIM_MODIFY, &about) || Shell_NotifyIconW(NIM_ADD, &about);
     about.uVersion = NOTIFYICON_VERSION_4;
     if (in_tray) Shell_NotifyIconW(NIM_SETVERSION, &about);
 }
@@ -892,17 +896,25 @@ uint64_t bloodcast_more_contrast(void) {
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof how, &how, 0) && how.dwFlags & HCF_HIGHCONTRASTON;
 }
 
+// Who says it: the palette's window, as Windows takes no word from the provider it makes for a window itself.
+static HRESULT STDMETHODCALLTYPE teller_query(IRawElementProviderSimple *me, REFIID id, void **out) {
+    bool ok = IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &IID_IRawElementProviderSimple);
+    return *out = ok ? me : NULL, ok ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE teller_count(IRawElementProviderSimple *me) { return 1; }
+static HRESULT STDMETHODCALLTYPE teller_options(IRawElementProviderSimple *me, enum ProviderOptions *out) { return *out = ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading, S_OK; }
+static HRESULT STDMETHODCALLTYPE teller_pattern(IRawElementProviderSimple *me, PATTERNID id, IUnknown **out) { return *out = NULL, S_OK; }
+static HRESULT STDMETHODCALLTYPE teller_property(IRawElementProviderSimple *me, PROPERTYID id, VARIANT *out) { return out->vt = VT_EMPTY, S_OK; }
+static HRESULT STDMETHODCALLTYPE teller_host(IRawElementProviderSimple *me, IRawElementProviderSimple **out) { return UiaHostProviderFromHwnd(bc_palette(), out); }
+static IRawElementProviderSimpleVtbl teller_does = { teller_query, teller_count, teller_count, teller_options, teller_pattern, teller_property, teller_host };
+static IRawElementProviderSimple teller = { &teller_does };
+
 // Has the screen reader say `text`, once it is done with what the user typed.
 void bloodcast_announce(const uint8_t *bytes, size_t len) {
-    HWND palette = bc_palette();
-    if (!palette || !UiaClientsAreListening()) return;
-    IRawElementProviderSimple *from = NULL;
+    if (!bc_palette() || !UiaClientsAreListening()) return;
     wchar_t *text = bc_wide(bytes, len);
     BSTR said = text ? SysAllocString(text) : NULL, about = SysAllocString(L"Bloodcast");
-    if (said && about && SUCCEEDED(UiaHostProviderFromHwnd(palette, &from)) && from) {
-        UiaRaiseNotificationEvent(from, NotificationKind_Other, NotificationProcessing_MostRecent, said, about);
-        IRawElementProviderSimple_Release(from);
-    }
+    if (said && about) UiaRaiseNotificationEvent(&teller, NotificationKind_Other, NotificationProcessing_MostRecent, said, about);
     SysFreeString(said), SysFreeString(about);
     free(text);
 }
