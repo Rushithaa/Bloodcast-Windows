@@ -8,6 +8,41 @@ pub fn powershell_quoted(text: str) -> str {
     "'$out'"
 }
 
+/// `quotes_after` for PowerShell, which has ` and not a backslash.
+pub fn powershell_quotes_after(text: str, open: u8) -> u8 {
+    let now = open
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == 96u8 && now != 39u8 {
+            i += 2u64
+            continue
+        }
+        if now == 0u8 && (b == 39u8 || b == 34u8) { now = b } else if b == now { now = 0u8 }
+        i += 1u64
+    }
+    now
+}
+
+/// Whether the quotes in a command line for PowerShell are sure to be what `powershell_quotes_after` takes them for. They are
+/// not in a comment or a here-string, nor where it has curly ones.
+pub fn is_plain_powershell(pieces: Vec<Piece>) -> bool {
+    !pieces.any(|p| if p is .Plain(t) { ["#", "@'", "@\"", "--%", "‘", "’", "‚", "‛", "“", "”", "„"].any(|sign| t.contains(sign)) } else { false })
+}
+
+/// The command that runs the script at `path` in the folder `at`. What it asked for comes after it.
+pub fn windows_script_command(path: str, at: str) -> Option<str> {
+    let go = "Set-Location -LiteralPath ${powershell_quoted(at)}; "
+    if ends_with_ci(path, ".ps1") { return .Some("Set-ExecutionPolicy -Scope Process Bypass -Force -ErrorAction SilentlyContinue; $go& ${powershell_quoted(path)}") }
+    for (end, by) in [("bat", ""), ("cmd", ""), ("sh", "bash "), ("bash", "bash "), ("py", "python "), ("js", "node "), ("mjs", "node "), ("rb", "ruby "), ("pl", "perl "), ("php", "php "), ("lua", "lua ")] {
+        if ends_with_ci(path, ".$end") { return .Some("$go& $by${powershell_quoted(path)}") }
+    }
+    .None
+}
+
+/// Whether `path` is for cmd.exe, which reads what it is given as part of the command.
+pub fn is_batch(path: str) -> bool { ends_with_ci(path, ".bat") || ends_with_ci(path, ".cmd") }
+
 /// The script of `filing_script` for PowerShell, which ends with the same numbers. Names that differ in capitals alone are one
 /// file here.
 pub fn windows_filing_script(deal: Deal, from: str, to: str) -> str {

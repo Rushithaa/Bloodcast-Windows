@@ -1,0 +1,54 @@
+/// What command lines become for PowerShell, and that it takes them for what they are meant to be.
+namespace bloodcast
+
+priv const SHARP: str = "it's ’) $$(exit) `x` %PATH% [a]"
+
+priv fn said_by(line: str) -> str needs { std.sys.Process } {
+    let c = std.sys.command("powershell.exe")
+    let whole = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $line"
+    for a in ["-NoProfile", "-NonInteractive", "-Command", whole.clone()] { std.sys.arg(mut c, a) }
+    match try std.sys.Process.run_status(c) { .Ok(o) => o.stdout.replace("\r", "").trim().clone(), .Err(_) => "did not start" }
+}
+
+priv fn filled_line(text: str, said: str) -> str {
+    let g = Given { copies: [said.clone()] }
+    fill_in(pieces_of(text, []), g, .Shell).text
+}
+
+test "PowerShell takes a value as text wherever it stands" {
+    if !(this_os() is .Windows) { return }
+    provide { std.sys.SystemProcess } {
+        assert said_by(filled_line("Write-Output {clipboard}", SHARP)) == SHARP
+        assert said_by(filled_line("Write-Output \"<{clipboard}>\"", SHARP)) == "<$SHARP>"
+        assert said_by(filled_line("Write-Output '<{clipboard}>'", SHARP)) == "<$SHARP>"
+        assert said_by(filled_line("Write-Output '<{clipboard}>'", "a\nb")) == "<a\nb>"
+    }
+}
+
+test "where the quotes of PowerShell are not sure, no value stands in the command" {
+    if !(this_os() is .Windows) { return }
+    for text in ["echo “it's {clipboard}", "echo # it's {clipboard}", "echo @'\n{clipboard}\n'@"] {
+        assert filled_line(text, "$$(exit)").split("$$(exit)").len() == 2u64
+    }
+}
+
+test "scripts run on Windows, and get what they asked for" {
+    if !(this_os() is .Windows) { return }
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.new()?
+        let dir = slashed(tmp.path())
+        let text = "# @bloodcast.title Greet\n# @bloodcast.argument1 {\"placeholder\": \"who\"}\n# @bloodcast.argument2 {\"placeholder\": \"how\"}\nparam($$who, $$how)\nWrite-Output \"[$$who] [$$how]\"\n"
+        let _ = try std.sys.write_text("$dir/it's.ps1", text)
+        let _ = try std.sys.write_text("$dir/b.cmd", "@echo batch\r\n")
+        let problems: Vec<str> = []
+        let told = if read_script(dir, "it's.ps1", text, false, dir, mut problems) is .Some(c) {
+            said_by(with_answers(c.command, c.asks, [("1", ""), ("2", SHARP)]))
+        } else { "no script" }
+        let batch = if read_script(dir, "b.cmd", "@echo batch", false, dir, mut problems) is .Some(c) { said_by(c.command) } else { "no script" }
+        let asks = read_script(dir, "c.bat", "# @bloodcast.argument1 {}", false, dir, mut problems) is .Some(_)
+        tmp.close_quiet()
+        assert told == "[] [$SHARP]"
+        assert batch == "batch"
+        assert !asks && problems.len() == 1u64
+    }
+}

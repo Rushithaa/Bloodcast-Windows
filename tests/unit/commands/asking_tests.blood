@@ -168,6 +168,7 @@ test "what has to be looked up is filled in only when it is used" {
     assert notes == ["Reply: who, tone, end", "Today: date, cursor"]
 }
 
+@tag("posix")
 test "links and commands ask too, and only links with one question are offered for any text" {
     let s = desk()
     update(mut s, .SetQuery("zq zq"))
