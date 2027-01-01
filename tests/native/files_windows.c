@@ -194,7 +194,7 @@ int main(void) {
     CreateDirectoryW(wide, NULL), free(wide);
     DWORD took;
 
-    make_text("budget.txt", "papaya and money"), make_text("budget caf\xC3\xA9.txt", "nothing"), make_text("zqxplan.pdf", "no pdf"), make_text("zqxplan.md", "a mangosteen");
+    make_text("budget.txt", "papaya and money"), make_text("budget caf\xC3\xA9.txt", "nothing"), make_text("zqxplan.pdf", "no pdf"), make_text("zqxplan.md", "a mangosteen"), make("zqxplan.png", png, sizeof png);
     make("Screenshot 2026-12-24 101500.png", png, sizeof png);
     make_folder("zqxfolder"), make_text("zqxfolder/zqxinner.txt", "deep"), make_folder("node_modules"), make_text("node_modules/zqxhidden.txt", "x");
 
@@ -220,10 +220,10 @@ int main(void) {
     check("the same again, from the list", waits_for("zqxpla", "-", "home", "files", "/zqxplan.md\t", &took) && took < 1000);
     printf("     files: found after %lu ms\n", took);
     check("accents need not be typed", waits_for("budget cafe", "-", "home", "files", "/budget caf\xC3\xA9.txt\t", NULL));
-    check("a folder is found", waits_for("zqxfolder", "f", "home", "files", "/zqxfolder\t", NULL) || waits_for("zqxfolder", "-", "home", "files", "/zqxfolder\t", NULL));
+    check("a folder is found", waits_for("zqxfolder", "d", "home", "files", "/zqxfolder\t", NULL));
     check("a file in a folder is found", waits_for("zqxinner", "-", "home", "files", "/zqxfolder/zqxinner.txt\t", NULL));
     check("what a tool keeps is not", never_finds("zqxhidden", "-", "home", "zqxhidden.txt"));
-    check("only the kind that is asked for", waits_for("zqxplan", "p", "home", "files", "/zqxplan.pdf\t", NULL) && !strstr(out, "zqxplan.md"));
+    check("only the kind that is asked for", waits_for("zqxplan", "i", "home", "files", "/zqxplan.png\t", NULL) && !strstr(out, "zqxplan.pdf") && never_finds("zqxplan", "i", "home", "zqxplan.md"));
     check("text in a file is found", waits_for("mangosteen", "w", "home", "files", "/zqxplan.md\t", NULL));
     Text left_out = {};
     addf(&left_out, "home\x1F%s/zqxfolder", folder);
@@ -272,10 +272,11 @@ int main(void) {
     addf(&two, "%s\n%s", in("budget.txt"), in("gone.txt"));
     check("one of several that is gone counts", bloodcast_file_ready(2, B(two.data)) == 2);
     Text typed = {};
-    addf(&typed, "%s/ZQXFOLDER/../BUDGET.TXT", folder);
+    addf(&typed, "%s/ZQXFOLDER/../BUDGET.TXT\n%s/gone.txt\n", folder, folder);
     SOON(bloodcast_real_paths(B(typed.data), INTO));
-    check("a path leads to the file itself", !strncmp(out, in("budget.txt"), strlen(in("budget.txt"))) || !_stricmp(out, in("budget.txt")));
-    printf("     files: it leads to %s\n", out);
+    Text led = {};
+    addf(&led, "%s\n\n", in("budget.txt"));
+    check("a path leads to the file itself, and one that is gone nowhere", !strcmp(out, led.data));
 
     // Trash
     make_text("to trash.txt", "x"), make_folder("trash folder"), make_text("trash folder/in.txt", "x");

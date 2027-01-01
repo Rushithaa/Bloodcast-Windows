@@ -113,6 +113,13 @@ static bool is_rooted(const char *path) { return is_drive(path) || !strncmp(path
 static wchar_t *long_path(const char *path) {
     wchar_t *plain = bc_wide_path(path, strlen(path));
     if (!plain || !is_rooted(path)) return plain;
+    // Nothing resolves these behind the prefix.
+    if (wcsstr(plain, L"\\.\\") || wcsstr(plain, L"\\..") || (wcslen(plain) > 2 && !wcscmp(plain + wcslen(plain) - 2, L"\\."))) {
+        DWORD room = GetFullPathNameW(plain, 0, NULL, NULL);
+        wchar_t *whole = need(calloc(room + 1, sizeof *whole));
+        if (room && GetFullPathNameW(plain, room, whole, NULL)) free(plain), plain = whole;
+        else free(whole);
+    }
     bool share = plain[0] == L'\\';
     size_t n = wcslen(plain) + 10;
     wchar_t *out = need(malloc(n * sizeof *out));
