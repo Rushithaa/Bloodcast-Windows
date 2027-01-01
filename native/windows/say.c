@@ -6,6 +6,7 @@
 #include <math.h>
 #include <mmsystem.h>
 #include <shobjidl.h>
+// Without its constants, which two files of one program would then both have.
 #include "uia.h"
 
 #define SAID_CLASS L"BloodcastSaid"
