@@ -20,6 +20,8 @@
 #include <initguid.h>
 #include <propkey.h>
 
+DEFINE_GUID(kSearchManager, 0x7D096C5F, 0xAC08, 0x4F1F, 0xBE, 0xB7, 0x5C, 0x22, 0xC5, 0x17, 0xCE, 0x39);
+DEFINE_GUID(kISearchManager, 0xAB310581, 0xAC80, 0x11D1, 0x8D, 0xF3, 0x00, 0xC0, 0x4F, 0xB6, 0xEF, 0x69);
 DEFINE_GUID(kDataInitialize, 0x2206CDB0, 0x19C1, 0x11D1, 0x89, 0xE0, 0x00, 0xC0, 0x4F, 0xD7, 0xA8, 0x29);
 DEFINE_GUID(kIDataInitialize, 0x2206CCB1, 0x19C1, 0x11D1, 0x89, 0xE0, 0x00, 0xC0, 0x4F, 0xD7, 0xA8, 0x29);
 DEFINE_GUID(kDBInitialize, 0x0C733A8B, 0x2A1C, 0x11CE, 0xAD, 0xE5, 0x00, 0xAA, 0x00, 0x44, 0x77, 0x3D);
@@ -38,8 +40,8 @@ __attribute__((weak)) void bc_note_failure(uint64_t run, int code) { }
 __attribute__((weak)) char *bc_text_in(const char *path, int64_t changed) { return NULL; }
 /// Has those of `paths` that were not read yet read. NULL ends the list; takes it over.
 __attribute__((weak)) void bc_read_texts(char **paths) { for (size_t i = 0; paths[i]; i++) free(paths[i]); free(paths); }
-/// The copied picture `id` as a PNG file, to free, or NULL.
-__attribute__((weak)) uint8_t *bc_picture_png(uint64_t id, size_t *len) { *len = 0; return NULL; }
+/// The copied picture `id`, which stays where it is, or NULL.
+__attribute__((weak)) const uint8_t *bloodcast_picture(uint64_t id, size_t *len);
 
 // --- Text
 
@@ -850,7 +852,7 @@ static bool search_has_home(void) {
     addf(&url, "file:///%s/", home_dir());
     wchar_t *wide = bc_wide(url.data, url.len);
     for (wchar_t *c = wide ? wide + 8 : NULL; c && *c; c++) if (*c == L'/') *c = L'\\';
-    if (SUCCEEDED(CoCreateInstance(&CLSID_CSearchManager, NULL, CLSCTX_LOCAL_SERVER, &IID_ISearchManager, (void **)&manager)) && SUCCEEDED(ISearchManager_GetCatalog(manager, L"SystemIndex", &catalog)) && SUCCEEDED(ISearchCatalogManager_GetCatalogStatus(catalog, &status, &why)) && status == CATALOG_STATUS_IDLE && SUCCEEDED(ISearchCatalogManager_GetCrawlScopeManager(catalog, &scope))) ISearchCrawlScopeManager_IncludedInCrawlScope(scope, wide, &has);
+    if (SUCCEEDED(CoCreateInstance(&kSearchManager, NULL, CLSCTX_LOCAL_SERVER, &kISearchManager, (void **)&manager)) && SUCCEEDED(ISearchManager_GetCatalog(manager, L"SystemIndex", &catalog)) && SUCCEEDED(ISearchCatalogManager_GetCatalogStatus(catalog, &status, &why)) && status == CATALOG_STATUS_IDLE && SUCCEEDED(ISearchCatalogManager_GetCrawlScopeManager(catalog, &scope))) ISearchCrawlScopeManager_IncludedInCrawlScope(scope, wide, &has);
     if (scope) ISearchCrawlScopeManager_Release(scope);
     if (catalog) ISearchCatalogManager_Release(catalog);
     if (manager) ISearchManager_Release(manager);
@@ -2429,12 +2431,11 @@ static IDataObject *data_for(uint64_t kind, uint64_t picture, const char *what, 
     IDataObject *data = NULL;
     if (kind == LOAD_PICTURE) {
         size_t len = 0;
-        uint8_t *png = bc_picture_png(picture, &len);
+        const uint8_t *png = bloodcast_picture ? bloodcast_picture(picture, &len) : NULL;
         remove_dropped();
         if (png) dropped = write_picture(png, len, name);
         if (dropped) data = data_of_files(dropped, missing);
         if (data) offer(data, format_of(L"PNG"), -1, png, len);
-        free(png);
         *missing |= !data;
         return data;
     }
