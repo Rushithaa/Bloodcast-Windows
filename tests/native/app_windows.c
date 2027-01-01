@@ -1,6 +1,6 @@
-// Checks native/windows/app.c: one Bloodcast at a time, its icon and menu, opening at login, a new start in its place, and
+// Checks native/windows/app.c and say.c: one Bloodcast at a time, its icon and menu, opening at login, a new start in its place, and
 // what it says on the screen. It needs a desktop, and no Bloodcast that runs.
-//   clang -std=gnu23 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -DUNICODE -D_UNICODE -DCOBJMACROS -DNOMINMAX tests/native/app_windows.c native/windows/app.c native/windows/host.c -o build/app_windows.exe -luser32 -lgdi32 -lshell32 -lole32 -loleaut32 -luuid -ladvapi32 -lshcore -luiautomationcore -lwinmm
+//   clang -std=gnu23 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -DUNICODE -D_UNICODE -DCOBJMACROS -DNOMINMAX tests/native/app_windows.c native/windows/app.c native/windows/say.c native/windows/host.c -o build/app_windows.exe -luser32 -lgdi32 -lshell32 -lole32 -loleaut32 -luuid -ladvapi32 -lshcore -luiautomationcore -lwinmm
 #define _CRT_SECURE_NO_WARNINGS
 #include "../../native/windows/host.h"
 #include <shellapi.h>
