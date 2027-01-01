@@ -100,7 +100,7 @@ priv fn place_asked(s: State) -> str {
 }
 
 /// Behind whether the text in screenshots is read: an `o` when Bloodcast looks for files itself.
-priv fn by_whom(s: State) -> str { if s.prefs.own_files && !(s.os is .Linux) { "o" } else { "" } }
+priv fn by_whom(s: State) -> str { if s.prefs.own_files && s.os is .Mac { "o" } else { "" } }
 
 /// The kind that is typed, or else chosen.
 priv fn kind_asked(s: State, want: Sought) -> str {
@@ -369,7 +369,7 @@ fn follow_file(mut s: State) needs { Native, std.sys.Fs } {
         Native.facts_soon()
     }
     let path = selected_file(s)
-    let own = s.os is .Linux
+    let own = !(s.os is .Mac)
     let about = if s.mode is .Files | .Clipboard || previewing(s) { path.clone() } else { "" }
     if about != s.look.facts_of {
         s.look.facts.clear()

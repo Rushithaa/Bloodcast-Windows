@@ -131,11 +131,11 @@ pub fn empty_subtitle(s: State) -> str {
     // An empty history has nothing to narrow down. What helps then is why it is empty.
     if s.only.len() > 0u64 && !(s.mode is .Processes || (s.mode is .Clipboard && s.clipboard.len() == 0u64)) { return "Showing ${filter_name(s)} only. Press ${s.os.press("⌘P")} to change that" }
     let q = if has_none(s) { "" } else { s.query.trim() }
-    if still_reading(s) && s.look.slow { return "${s.os.pick("macOS", "Tesseract")} is getting ready to read them. The first time takes about a minute" }
+    if still_reading(s) && s.look.slow { return "${if s.os is .Windows { "Windows" } else { s.os.pick("macOS", "Tesseract") }} is getting ready to read them. The first time takes about a minute" }
     if still_reading(s) { return "No match for “${head_of(q, 30u64)}” so far, ${s.look.unread} left. New ones appear here" }
     if asking_problem(s).len() > 0u64 && q.len() > 0u64 { return asking_problem(s) }
     if is_asking(s) && (s.asking.what.then is .Rename || asks_folder(s)) { return asking_help(s) }
-    if s.mode is .Screenshots && q.len() > 0u64 && s.look.no_reader && s.prefs.read_screenshots { return "Install Tesseract to find them by what they say, too" }
+    if s.mode is .Screenshots && q.len() > 0u64 && s.look.no_reader && s.prefs.read_screenshots { return if s.os is .Windows { "Add a language in Windows Settings" } else { "Install Tesseract to find them by what they say, too" } }
     if s.mode is .Menus { return "Nothing you can choose in ${menus_owner(s)} now matches “${head_of(q, 30u64)}”" }
     if is_typing_line(s) { return "Type it after the >, such as > ${s.os.pick("df -h", "free -h")}. What it prints appears here" }
     if s.mode is .Processes { if asked_port(q) is .Some(port) { return "No program of yours listens on ${if port.len() == 0u64 { "a port" } else { "port $port" }}" } }

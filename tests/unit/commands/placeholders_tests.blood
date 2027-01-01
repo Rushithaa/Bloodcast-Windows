@@ -115,6 +115,7 @@ test "a link gets its values encoded, unless it is one or says so" {
     assert fill_in(pieces_of("~/Notes/{query}.md", []), g, .Path).text == "~/Notes/a b&c.md"
 }
 
+@tag("posix")
 test "selected text goes where it is asked for, as it is or changed" {
     let g = given()
     g.selection = " a & more "
@@ -124,6 +125,7 @@ test "selected text goes where it is asked for, as it is or changed" {
     assert needs_now(pieces_of("{selection}", [])) && marks_in_words(pieces_of("{selection}{date}{selection}", [])) == "selected text, date"
 }
 
+@tag("posix")
 test "a command line takes a value as text wherever it stands" {
     let g = given()
     g.answers = [("=query", "it's `x` $(y)\n; z")]
@@ -138,6 +140,7 @@ test "a command line takes a value as text wherever it stands" {
     assert shell_quoted("") == "''" && shell_quoted("a'b") == "'a'\\''b'"
 }
 
+@tag("posix")
 test "a command takes a copied text that has a zero byte in it" {
     let g = given()
     g.copies = ["a\0b"]

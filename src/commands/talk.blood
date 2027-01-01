@@ -391,7 +391,7 @@ fn given_facts(mut s: State, e: Extension) -> Option<str> needs { Native } {
             // Finder selects files, and no text.
             if n == 0 {
                 let there = Native.selected_files(mut bytes)
-                if there > 0 { s.extending.selected_files = [p.clone() for p in (std.text.from_utf8_slice(bytes.view_of()[0u64..there.to_u64()]) ?? "").split("\0") if p.starts_with("/")] }
+                if there > 0 { s.extending.selected_files = [p.clone() for p in (std.text.from_utf8_slice(bytes.view_of()[0u64..there.to_u64()]) ?? "").split("\0") if is_rooted(p)] }
             }
         }
         let text = s.extending.selected.clone() ?? ""
@@ -426,7 +426,7 @@ pub fn folders_for(e: Extension, home: str) -> str {
         let full = if path == "~" || path.starts_with("~/") { "$home${path[1u64..]}" } else { path }
         // One that leads back up is not where it seems to be.
         if starts_things(full, home) { writes = false }
-        if full.starts_with("/") && !full.split("/").any(|p| p == ".." || p == ".") && !is_all_files(full, home) { out.push("${if writes { "w" } else { "r" }}$full\0") }
+        if is_rooted(full) && !full.split("/").any(|p| p == ".." || p == ".") && !is_all_files(full, home) { out.push("${if writes { "w" } else { "r" }}$full\0") }
     }
     out
 }

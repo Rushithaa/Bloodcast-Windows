@@ -763,27 +763,33 @@ fn poll_windows(mut s: State, visible: bool) needs { Native } {
 /// end of that name, as in `org.gnome.Nautilus`. Where the native side found that file, its path is there instead.
 pub fn app_called(apps: Vec<AppEntry>, called: str) -> Option<u64> {
     let file = std.text.ascii_lower_str(file_name(called))
-    let word = std.text.strip_suffix(file, ".desktop") ?? file
+    let word = without_kind(file)
     if word.len() == 0u64 { return .None }
     let ending = ".$word"
     let known: Option<u64> = .None
     for i in 0..apps.len() {
         let own = std.text.ascii_lower_str(file_name(apps[i].path))
-        let id = std.text.strip_suffix(own, ".desktop") ?? own
+        let id = without_kind(own)
         if id == word { known = .Some(i); break }
         if known is .None && (id.ends_with(ending) || eq_ci(apps[i].name, word)) { known = .Some(i) }
     }
     known
 }
 
-priv fn name_app(mut w: OpenWindow, apps: Vec<AppEntry>) {
+/// The name of a file that starts an app, without what tells its kind.
+priv fn without_kind(file: str) -> str {
+    for kind in [".desktop", ".lnk", ".exe"] { if file.ends_with(kind) { return std.text.strip_suffix(file, kind) ?? file } }
+    file.clone()
+}
+
+priv fn name_app(mut w: OpenWindow, apps: Vec<AppEntry>, o: Os) {
     if w.path.len() == 0u64 { return }
     let known = app_called(apps, w.path)
     let untitled = w.title == w.app
     if known is .Some(i) {
         w.app = apps[i].name.clone()
         w.path = apps[i].path.clone()
-    } else {
+    } else if !(o is .Windows) {
         let parts = w.app.split(".")
         let last = parts[parts.len() - 1u64]
         if last.len() > 0u64 && last.byte(0u64) < 128u8 {
@@ -797,7 +803,7 @@ priv fn name_app(mut w: OpenWindow, apps: Vec<AppEntry>) {
 
 pub fn take_windows(mut s: State, told: str) {
     s.windows.open = read_windows(told)
-    if s.os is .Linux { for w in mut s.windows.open { name_app(mut w, s.apps) } }
+    if !(s.os is .Mac) { for w in mut s.windows.open { name_app(mut w, s.apps, s.os) } }
     s.windows.waiting = false
     s.dirty = true
     if s.mode is .Windows { rebuild_around(mut s) }

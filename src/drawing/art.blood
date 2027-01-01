@@ -140,7 +140,7 @@ priv fn row_drawing(item: ResultItem) -> ArtSpec {
         if item.payload.byte(0u64) >= 128u8 { return ArtSpec { kind: .Emoji, name: item.payload.clone(), size: ROW_ICON, pt: TILE_GLYPH, ink: INK_GLYPH, tile: true } }
     }
     if item.kind is .App | .Setting | .File | .Window | .Project { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
-    if item.kind is .Process | .Command | .Clipboard | .Fallback && item.payload.starts_with("/") { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
+    if item.kind is .Process | .Command | .Clipboard | .Fallback && is_rooted(item.payload) { return ArtSpec { kind: .File, name: item.payload.clone(), size: ROW_ICON } }
     if item.kind is .Extended {
         if hex_color(item.payload) is .Some(ink) { return ArtSpec { size: ROW_ICON, ..glyph("color", ROW_PICTURE, ink) } }
         // A sign in a color of its own, such as a green check.
@@ -176,7 +176,7 @@ pub fn filter_art() -> ArtSpec { ArtSpec { size: 12.0, ..glyph("choose", 9.0, IN
 /// The picture in a tile, and the large one beside the list.
 pub fn tile_art(item: ResultItem, right: bool) -> ArtSpec { ArtSpec { stands: if right { .Right } else { .Left }, kind: .Thumb, name: item.payload.clone(), size: TILE_W - 2.0 * TILE_PAD, tall: TILE_PIC_H } }
 pub fn look_art(s: State, item: ResultItem) -> ArtSpec {
-    ArtSpec { kind: .Thumb, name: if item.kind is .File || item.payload.starts_with("/") { item.payload.clone() } else { "#${s.clipboard[item.source].image.id}" }, size: LOOK_W, tall: LOOK_H }
+    ArtSpec { kind: .Thumb, name: if item.kind is .File || is_rooted(item.payload) { item.payload.clone() } else { "#${s.clipboard[item.source].image.id}" }, size: LOOK_W, tall: LOOK_H }
 }
 /// Instead of a picture while there is none.
 pub fn large_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .File, name: item.payload.clone(), size: 96.0 } }
@@ -275,7 +275,7 @@ fn ArtSpec.native_kind(a: ArtSpec) -> u64 { if a.kind is .File { 0u64 } else { (
 /// What the file of finished icons calls it, or `""` when it is not kept there: pictures are large, and nobody needs to know which
 /// files of the user were shown.
 priv fn ArtSpec.kept_as(a: ArtSpec, scale: f32, glass: bool) -> str {
-    let app = a.name.ends_with(".app") || a.name.ends_with(".appex") || a.name.ends_with(".prefPane")
+    let app = a.name.ends_with(".app") || a.name.ends_with(".appex") || a.name.ends_with(".prefPane") || a.name.ends_with(".lnk") || a.name.starts_with("shell:AppsFolder/")
     if a.kind is .Thumb | .Emoji | .Picture || a.size > KEPT_WIDEST || (a.kind is .File && !app) { return "" }
     let stands = if a.stands is .Left { 1u64 } else if a.stands is .Right { 2u64 } else { 0u64 }
     "${a.native_kind()} ${a.size} ${a.pt} ${a.ink} $stands ${a.off} $scale ${if glass { 1u64 } else { 0u64 }}"

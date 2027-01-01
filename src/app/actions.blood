@@ -22,8 +22,10 @@ fn finish(mut s: State, ok: bool, problem: str) {
 }
 
 fn put_on_clipboard(mut s: State, mut sh: ui.Window, text: str) needs { ui.WindowHost, Native } {
-    let ok = sh.clipboard_write(text)
-    if ok && is_hidden(s, text) { Native.mark_secret() }
+    // The history of Windows would take a secret before a mark that comes after it.
+    let marked = s.os is .Windows && is_hidden(s, text)
+    let ok = if marked { Native.style_copy(0u64, text) == 1u64 } else { sh.clipboard_write(text) }
+    if ok && !marked && is_hidden(s, text) { Native.mark_secret() }
     // This change is ours: it must not come back as something the user copied.
     if ok { s.clip_stamp = Native.clipboard_stamp() }
     finish(mut s, ok, "Could not copy it. Try again")
@@ -47,7 +49,7 @@ fn was_copied(mut s: State, ok: bool, problem: str) needs { Native } {
 
 /// What to call something that is opened, in a message.
 pub fn open_name(what: str) -> str {
-    if !what.starts_with("/") { return "The link" }
+    if !is_rooted(what) { return "The link" }
     let parts = what.split("/")
     let file = parts[parts.len() - 1u64].clone()
     std.text.strip_suffix(file, ".app") ?? std.text.strip_suffix(file, ".desktop") ?? file
@@ -93,7 +95,7 @@ fn open_thing(mut s: State, what: str, as_text: bool) needs { Native } {
     let name = name_of(s, what)
     let run = Native.open(if as_text { 1u64 } else { 0u64 }, what)
     if run > 0u64 { started(mut s, run, name, .Opening) }
-    finish(mut s, run > 0u64, if what.starts_with("/") { gone(what) } else { "No app opens this link" })
+    finish(mut s, run > 0u64, if is_rooted(what) { gone(what) } else { "No app opens this link" })
 }
 
 /// How `locale` writes dates, or the user when it is `""`. `None` for one that the system doesn't know.
@@ -137,7 +139,7 @@ fn copies_for(s: State, pieces: Vec<Piece>) -> Result<Vec<str>, str> needs { Nat
 }
 
 /// Whether `path` is that of a file, and nothing is there.
-priv fn is_gone(path: str) -> bool needs { Native } { path.starts_with("/") && Native.file_ready(PATH_CHOSEN, path) == 2u64 }
+priv fn is_gone(path: str) -> bool needs { Native } { is_rooted(path) && Native.file_ready(PATH_CHOSEN, path) == 2u64 }
 
 /// Something chosen that has to wait: for a text from another app, selected or copied there, which has yet to hand it over, or for
 /// the disk of a file.
@@ -172,7 +174,7 @@ pub fn file_for(act: Action) -> Option<(u64, str)> {
         .CopyFile(p) | .PasteFile(p) => (PATH_COPIED, p.clone())
         _ => return .None
     }
-    if path.starts_with("/") { .Some((why, path)) } else { .None }
+    if is_rooted(path) { .Some((why, path)) } else { .None }
 }
 
 /// Whether everything that `act` waits for is there: 0 not yet, 1 yes, or 2 when it does not answer.
@@ -335,10 +337,11 @@ fn save_snippet(mut s: State, wanted: str, text: str) needs { Native, std.sys.Fs
 /// Begin a script called `name` and open it to be written.
 fn make_script(mut s: State, name: str) needs { Native, std.sys.Fs, std.sys.Env } {
     let base = script_file_of(name)
+    let dot = base.len() - if s.os is .Windows { 4u64 } else { 3u64 }
     let file = base.clone()
     let n: u64 = 2
     while n < 100u64 && (std.sys.Fs.exists(own_path("scripts/$file")) ?? false) {
-        file = "${base[0u64..base.len() - 3u64]}-$n.sh"
+        file = "${base[0u64..dot]}-$n${base[dot..]}"
         n += 1u64
     }
     let made = try std.sys.Fs.make_dir_all(own_path("scripts"))
@@ -450,7 +453,7 @@ fn execute_action(mut s: State, mut sh: ui.Window, move act: Action) needs { ui.
             s.want_paste = s.want_hide
         }
         .CopyWords { id, path } => {
-            if Native.texts_state() == 2u64 { return finish(mut s, false, "Install Tesseract to read the text in images") }
+            if Native.texts_state() == 2u64 { return finish(mut s, false, if s.os is .Windows { "Add a language in Windows Settings" } else { "Install Tesseract to read the text in images" }) }
             let run = Native.read_picture(id, path)
             finish(mut s, run > 0u64, if path.len() > 0u64 { gone(path) } else { "The image is not there any more" })
             if run > 0u64 {
@@ -729,14 +732,16 @@ fn hotkey_code(text: str, hk: Hotkey) -> u32 needs { Native } {
 }
 
 fn register(mut sh: ui.Window, id: u32, text: str) -> bool needs { ui.WindowHost, Native } {
+    // Blood has room for 16 there, by other numbers.
+    if this_os() is .Windows { return watch_key(id, text) }
     let _ = sh.unregister_hotkey(id)
     let hk = parse_hotkey(text) ?? Hotkey {}
     sh.register_hotkey(id, hotkey_code(text, hk), ui.Mods { cmd: hk.cmd, opt: hk.opt, ctrl: hk.ctrl, shift: hk.shift })
 }
 
 /// Give back every shortcut.
-fn drop_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
-    if !s.sandbox { for i in 0..s.bound.len() + 1u64 { let _ = sh.unregister_hotkey(HOTKEY_ID + i.to_u32()) } }
+fn drop_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+    if !s.sandbox && this_os() is .Windows { Native.drop_keys() } else if !s.sandbox { for i in 0..s.bound.len() + 1u64 { let _ = sh.unregister_hotkey(HOTKEY_ID + i.to_u32()) } }
     s.bound.clear()
 }
 
@@ -762,17 +767,17 @@ priv fn is_systems(text: str) -> bool needs { Native } {
 fn apply_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
     drop_hotkeys(mut s, mut sh)
     let kept = !s.sandbox && is_kept(s.prefs.hotkey)
-    let ok = s.sandbox || register(mut sh, HOTKEY_ID, s.prefs.hotkey) && !kept && !(s.os is .Mac && is_systems(s.prefs.hotkey))
+    let ok = s.sandbox || register(mut sh, HOTKEY_ID, s.prefs.hotkey) && !kept && !(!(s.os is .Linux) && is_systems(s.prefs.hotkey))
     for i in 0..s.bindings.len() {
         if s.bindings[i].shortcut.len() == 0u64 { continue }
         s.bound.push(s.bindings[i].target.clone())
         s.bindings[i].kept = !s.sandbox && is_kept(s.bindings[i].shortcut)
         let took = s.sandbox || register(mut sh, HOTKEY_ID + s.bound.len().to_u32(), s.bindings[i].shortcut)
-        s.bindings[i].refused = !took || (!s.sandbox && s.os is .Mac && is_systems(s.bindings[i].shortcut))
+        s.bindings[i].refused = !took || (!s.sandbox && !(s.os is .Linux) && is_systems(s.bindings[i].shortcut))
     }
     let caps = said_keys(s, s.prefs.hotkey)
     s.by_hand = !s.sandbox && Native.shortcut_by_hand() == 1u64
-    tell_refusal(mut s, if ok || s.by_hand { "" } else { "${if kept { "Another app keeps" } else { s.os.pick("macOS refused", "Your desktop refused") }} $caps. Choose another shortcut in Settings" })
+    tell_refusal(mut s, if ok || s.by_hand { "" } else { "${if kept { "Another app keeps" } else { s.os.pick3("macOS refused", "Your desktop refused", "Windows refused") }} $caps. Choose another shortcut in Settings" })
 }
 
 /// Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be
@@ -790,12 +795,12 @@ fn try_hotkey(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
     } else if target.len() > 0u64 && old.len() == 0u64 && shortcut_count(s.bindings) >= MAX_SHORTCUTS {
         "All $MAX_SHORTCUTS shortcuts are in use. Remove one first"
     } else if is_systems(text) {
-        "${s.os.pick("macOS", "Your desktop")} uses $caps itself. Type another one"
+        "${s.os.pick3("macOS", "Your desktop", "Windows")} uses $caps itself. Type another one"
     } else if !s.sandbox && is_kept(text) {
         "Another app keeps $caps for itself. Type another one"
     } else if !s.sandbox && !register(mut sh, HOTKEY_ID, text) {
         // Tried under Bloodcast's own number, which is free while recording.
-        "${s.os.pick("macOS", "Your desktop")} refused $caps. Type another one"
+        "${s.os.pick3("macOS", "Your desktop", "Windows")} refused $caps. Type another one"
     } else { "" }
     if problem.len() > 0u64 {
         pane_note(mut s, problem, true)

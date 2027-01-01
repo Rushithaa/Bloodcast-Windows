@@ -36,7 +36,7 @@ const SOME_SHORTCUTS: str = "Good Morning\nResize Images\nStart Focus"
 /// Made-up data for the sandbox, with the apps that come with every Mac.
 fn load_fixture(mut s: State) needs { std.sys.Fs } {
     s.home = "/Users/you"
-    if s.os is .Linux {
+    if !(s.os is .Mac) {
         for name in ["Books", "Calendar", "Clock", "Contacts", "Files", "Mail", "Maps", "Music", "Notes", "Photos", "Terminal", "Text Editor", "Videos", "Weather"] { s.apps.push(AppEntry { name: name.clone(), path: sample_app(s.os, name) }) }
     } else {
         add_apps_from(mut s.apps, mut [], "/System/Applications", 1u64)
@@ -69,7 +69,7 @@ fn made_up_files(mut s: State) {
             lines.push("/System/Library/PreferencePanes/$name.prefPane\ti\t${s.now}\t1200\t${9u64 + i}:41\t${if i < 5u64 { "Today" } else { "Yesterday" }}")
         }
     } else {
-        let there: Vec<(str, str)> = if s.os is .Linux { [("/etc/os-release", "t"), ("/etc/hostname", "t"), ("/usr/share", "d"), ("/usr/share/fonts/Helvetica.ttc", "o")] } else { [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] }
+        let there: Vec<(str, str)> = if s.os is .Windows { [("C:/Windows/win.ini", "t"), ("C:/Windows/System32/drivers/etc/hosts", "t"), ("C:/Windows/Fonts", "d"), ("C:/Windows/HelpPane.exe", "o")] } else if !(s.os is .Mac) { [("/etc/os-release", "t"), ("/etc/hostname", "t"), ("/usr/share", "d"), ("/usr/share/fonts/Helvetica.ttc", "o")] } else { [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] }
         for f in there {
             if q.len() == 0u64 || has_words(plain(q), file_name(f.0)) { lines.push("${f.0}\t${f.1}\t${s.now}\t1200\t9:41\tToday") }
         }
@@ -223,7 +223,7 @@ fn check_typing(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.Win
         }
         6 => {
             expect(mut c, "Esc goes back, and typing still searches after a click", p.visible && s.mode is .All && s.query == "s")
-            if s.headless { expect(mut c, "a light search without glass paints its ground", s.os is .Linux || ground(s) is .Paint) }
+            if s.headless { expect(mut c, "a light search without glass paints its ground", !(s.os is .Mac) || ground(s) is .Paint) }
             save_palette(mut c, s, p, "02-typed")
             if s.headless { s.pane.words_light = .None }
             post_key(p.sh, 27)
@@ -535,14 +535,14 @@ fn selfcheck_tick(mut c: SelfCheck, mut p: PaletteWindow, mut s: State) needs { 
         51 => s.results.len() > 0u64 && shows_picture(s)
         55 => s.headless || Native.looking() == 0u64
         76 => s.showing.over && !s.dirty // Its end has to be drawn, too, before a picture is kept of it.
-        109 => s.results.len() > 0u64 && listens_there(s)
+        109 => s.results.len() > 1u64 && listens_there(s)
         // It counts only what is in sight: the app once it was opened, and again after its restart.
         120 | 122 => Native.hide_app(OTHER_APP) > 0u64
         121 => Native.hide_app(OTHER_APP) == 0u64
         110 | 111 | 114 => s.showing.over
         113 => s.listing == 0u64
         136 | 138 => apps_drawn(s)
-        149 => s.os is .Linux || !has_drop_glass(s) || drop_of(p.w)[0] > HEADER_H
+        149 => !(s.os is .Mac) || !has_drop_glass(s) || drop_of(p.w)[0] > HEADER_H
         _ => c.step < WAY_STEPS || way_shown(c.step, p, s)
     }
     if !there && now < c.due + (if c.step > 107u64 { 30000000000u64 } else { 5000000000u64 }) { return }
@@ -591,7 +591,7 @@ fn filing_trial(os: Os, dir: str) -> str {
     "${out}find . | LC_ALL=C sort; rm A.txt sub/*; rmdir sub; cd /; rmdir ${shell_quoted(dir)}"
 }
 
-fn listens_there(s: State) -> bool needs { Native } { s.os is .Linux || text_from(524288u64) { mut out => Native.processes(mut out) }.contains("\t$TEST_PORT\n") }
+fn listens_there(s: State) -> bool needs { Native } { !(s.os is .Mac) || text_from(524288u64) { mut out => Native.processes(mut out) }.contains("\t$TEST_PORT\n") }
 
 /// One that every Mac has, and that asks nothing when it quits. Not TextEdit: on GitHub's Intel Macs with macOS 26 it
 /// stays in sight, even when System Events hides it.

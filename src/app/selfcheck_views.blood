@@ -147,7 +147,8 @@ fn check_questions(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.
             expect(mut c, "and a bill is split", s.results.len() > 0u64 && s.results[0].title == "$$25.92 each" && s.results[0].note == "Total $$103.68 · Tip $$17.28")
             save_palette(mut c, s, p, "34-bill")
             update(mut s, .SetQuery(""))
-            let sh = Shell { name: "Free disk space", command: "echo 'Size   Used   Avail'; echo '460G   212G   231G'; echo oops >&2; exit 3", users: true, printed: .Shown }
+            let oops = if s.os is .Windows { "[Console]::Error.WriteLine('oops')" } else { "echo oops >&2" }
+            let sh = Shell { name: "Free disk space", command: "echo 'Size   Used   Avail'; echo '460G   212G   231G'; $oops; exit 3", users: true, printed: .Shown }
             // The one thing that runs here, because nothing else shows that what it prints arrives.
             let run = Native.run(1u64, 2u64, sh.command)
             started(mut s, run, sh.name, .Showing)
@@ -166,7 +167,7 @@ fn check_printed_emoji(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs {
             save_palette(mut c, s, p, "32-printed")
             let mine = words_of("")
             // A Linux only knows the languages that were installed.
-            let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { s.os is .Linux }
+            let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { !(s.os is .Mac) }
             expect(mut c, "the system says how dates are written", mine is .Some(_) && french && words_of("xx-XX") is .None && words_of("tlh") is .None)
             let now = moment_of(s)
             let facts = [fact_answer(f, fact_from_system(f), now).text.clone() for f in [Fact.Storage, .Memory, .Uptime, .System, .Name, .Address, .Battery]]
@@ -178,7 +179,7 @@ fn check_printed_emoji(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs {
         }
         77 => {
             let (all, missing) = undrawn_emoji(s)
-            expect(mut c, "every emoji in the list can be drawn ($missing of $all can not)", all > 1500u64 && missing == 0u64)
+            expect(mut c, "every emoji in the list can be drawn ($missing of $all can not)", all > (if s.os is .Windows { 1000u64 } else { 1500u64 }) && missing == 0u64)
             save_palette(mut c, s, p, "35-emoji")
             post_key(p.sh, onward_key(s))
             post_key(p.sh, 63233)
@@ -251,7 +252,9 @@ fn check_lists(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.Wind
             expect(mut c, "and are converted with rates that are here", s.results.len() > 0u64 && s.results[0].title == "€93.50" && !s.rates.asking)
             save_palette(mut c, s, p, "43-currency")
             let bytes = Vec.filled<u8>(64u64, 0u8)
-            expect(mut c, "no rates come from where there are none", Native.rates(mut bytes) == 0)
+            // Windows tries for two seconds before it says that nothing answers.
+            let none = Native.rates(mut bytes)
+            expect(mut c, "no rates come from where there are none", none == 0 || (s.os is .Windows && none < 0))
             update(mut s, .Pane(.Flip(.Currency)))
             update(mut s, .SetMode(.Emoji))
             update(mut s, .SetQuery(""))
@@ -424,6 +427,11 @@ fn check_commands(mut c: SelfCheck, p: PaletteWindow, mut s: State, now: u64) ne
         }
         110 => {
             expect(mut c, "and stops", s.showing.over && s.showing.code != 0u64 && s.status == "Stopped" && !s.status_bad)
+            // The trial is for sh. The tests of filing_windows.blood run the scripts for PowerShell.
+            if s.os is .Windows {
+                end_check(mut c, p)
+                return
+            }
             let files = Shell { name: "Files", command: filing_trial(s.os, "/tmp/Bloodcast's check $now"), users: true, printed: .Shown }
             let run = Native.run(0u64, 1u64, files.command)
             started(mut s, run, files.name, .Showing)

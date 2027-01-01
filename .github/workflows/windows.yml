@@ -1,0 +1,58 @@
+# Builds the Windows app, and keeps it as an artifact.
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get LLVM and Blood
+        shell: pwsh
+        run: |
+          ./scripts/setup-windows.ps1
+          "$HOME\tools\bin", "$HOME\tools\llvm\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood lint --dead
+      # Blood makes no links and sets no dates or modes of files on Windows, which those of "posix" are about.
+      - run: blood test --skip-tag mac --skip-tag posix
+      - name: Build
+        shell: pwsh
+        run: |
+          blood build -o bloodcast.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/stamp-windows.ps1 bloodcast.exe
+      - name: Run the self-check without a window
+        shell: bash
+        run: |
+          mkdir frames
+          BLOODCAST_HEADLESS=1 BLOODCAST_VERIFY_DIR=$(cygpath -m "$PWD/frames") /usr/bin/timeout 200 ./bloodcast.exe
+      - name: Pack
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory Bloodcast | Out-Null
+          Copy-Item bloodcast.exe, LICENSE, THIRD_PARTY.md Bloodcast
+          Copy-Item licenses Bloodcast -Recurse
+          python scripts/texts.py pack Bloodcast/languages
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodcast-windows-x64
+          path: Bloodcast
+          if-no-files-found: error
+          retention-days: 14

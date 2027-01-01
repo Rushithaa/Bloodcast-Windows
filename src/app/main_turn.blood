@@ -252,11 +252,16 @@ priv fn turn_settings(mut s: State, mut p: PaletteWindow, mut panes: Vec<Setting
         stay(mut s)
         p.be_regular(true)
         open_pane(mut s)
-        if s.os is .Linux {
+        if !(s.os is .Mac) {
             if panes.len() == 0u64 {
                 if open_settings_window(mut s) is .Some(q) { panes.push(q) } else { s.pane.close = true }
             }
             for q in mut panes { q.sh.set_visible(true) }
+        }
+        if s.os is .Windows {
+            // In front first, or the keyboard would go to another app once the palette is gone.
+            Native.form_open("")
+            let _ = p.sh.set_visible(false)
         }
     }
     if Native.flow_state() == 1u64 {
@@ -289,8 +294,8 @@ priv fn turn_follow(mut s: State, mut p: PaletteWindow, mut t: Turns) needs { ui
             s.dirty = true
         }
     }
-    let now_said = if p.visible { spoken(s) } else if s.os is .Linux && s.pane.open { spoken_pane(s) } else { "" }
-    let again = s.status_bad && s.status_turn != t.status_turn || s.os is .Linux && s.pane.open && s.pane.note.len() > 0u64 && s.pane.note_turn != t.note_turn
+    let now_said = if p.visible { spoken(s) } else if !(s.os is .Mac) && s.pane.open { spoken_pane(s) } else { "" }
+    let again = s.status_bad && s.status_turn != t.status_turn || !(s.os is .Mac) && s.pane.open && s.pane.note.len() > 0u64 && s.pane.note_turn != t.note_turn
     if now_said != t.said || again {
         t.said = now_said.clone()
         t.status_turn = s.status_turn
@@ -339,7 +344,7 @@ priv fn turn_window(mut s: State, mut p: PaletteWindow, mut panes: Vec<SettingsW
         if s.pane.close && s.pane.came && !p.visible && turn_into_palette(mut s, mut p) { s.pane.close = false }
     }
     if s.pane.close {
-        if s.setup.film { p.takes_over(mut s, if panes.len() > 0u64 { panes[0].sh.window_display() } else { .None }) }
+        if s.setup.film { p.takes_over(mut s, if panes.len() > 0u64 && !(s.os is .Windows) { panes[0].sh.window_display() } else { .None }) }
         for q in mut panes { q.sh.close() }
         panes.clear()
         close_pane(mut s)

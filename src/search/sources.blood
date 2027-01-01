@@ -87,7 +87,7 @@ priv const WELCOME: str = "Welcome to Bloodcast\n\nSnippets are plain files in ~
 
 /// The commands to start with. `folder` is where the user's own files are.
 pub fn default_commands(os: Os, folder: str) -> str {
-    if !(os is .Linux) { return COMMANDS.clone() }
+    if os is .Mac { return COMMANDS.clone() }
     COMMANDS.replace("runs through zsh", "runs through sh").replace("shell\topen ~/.bloodcast", "app\t$folder")
 }
 
@@ -108,7 +108,8 @@ pub fn by_name(a: str, b: str) -> std.Ordering {
 
 /// The user's home directory, or `""` when unset.
 pub fn home_dir() -> str needs { std.sys.Env } {
-    std.sys.Env.var("HOME") ?? ""
+    let home = std.sys.Env.var("HOME") ?? ""
+    if this_os() is .Windows { slashed(std.sys.Env.var("USERPROFILE") ?? home) } else { home }
 }
 
 /// The folder with the user's own files, or `""` when HOME is unset.
@@ -205,13 +206,13 @@ pub fn take_names(mut apps: Vec<AppEntry>, shown: Vec<str>, home: str) {
 }
 
 /// The installed apps, in order.
-fn scan_apps(s: State) -> Vec<AppEntry> needs { Native, std.sys.Fs, std.sys.Env } { if s.os is .Linux { linux_apps() } else { mac_apps(far_entries(s)) } }
+fn scan_apps(s: State) -> Vec<AppEntry> needs { Native, std.sys.Fs, std.sys.Env } { if s.os is .Windows { windows_apps() } else if s.os is .Linux { linux_apps() } else { mac_apps(far_entries(s)) } }
 
 /// Built-in system actions. Each runs only when the user activates it; the ones that end a session
 /// or destroy something ask first.
 pub fn builtin_system(os: Os, desk: Desk) -> Vec<SystemEntry> {
     let out = deed_entries()
-    for e in if os is .Linux { linux_system(desk) } else { mac_system() } { out.push(e.clone()) }
+    for e in if os is .Windows { windows_system() } else if os is .Linux { linux_system(desk) } else { mac_system() } { out.push(e.clone()) }
     for e in mut out { if e.words.len() == 0u64 { e.words = also_called(ACTION_WORDS, e.name) } }
     out
 }
@@ -254,7 +255,7 @@ pub fn also_called(table: str, name: str) -> str {
 /// The folders that everybody has.
 pub fn scan_folders(os: Os, home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
     if home.len() == 0u64 { return [] }
-    let out = if os is .Linux { linux_folders(home) } else { mac_folders(home) }
+    let out = if os is .Windows { windows_folders(home) } else if os is .Linux { linux_folders(home) } else { mac_folders(home) }
     let cloud = std.path.join(home, CLOUD_DRIVE)
     if os is .Mac && (std.sys.Fs.exists(cloud) ?? false) { out.push(AppEntry { name: "iCloud Drive", path: cloud, words: "Cloud" }) }
     out.push(AppEntry { name: "Home Folder", path: home.clone(), words: "${file_name(home)}, User" })
@@ -263,10 +264,10 @@ pub fn scan_folders(os: Os, home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.
 }
 
 /// The panes of the system's own settings, as far as they are the same on every computer.
-pub fn settings_panes(os: Os) -> Vec<SystemEntry> { if os is .Linux { [] } else { mac_panes() } }
+pub fn settings_panes(os: Os) -> Vec<SystemEntry> { if os is .Mac { mac_panes() } else { [] } }
 
 /// The panes there are on this computer.
-pub fn scan_panes(os: Os) -> Vec<SystemEntry> needs { std.sys.Fs, std.sys.Env } { if os is .Linux { linux_panes() } else { settings_panes(os) } }
+pub fn scan_panes(os: Os) -> Vec<SystemEntry> needs { std.sys.Fs, std.sys.Env } { if os is .Windows { windows_panes() } else if os is .Linux { linux_panes() } else { settings_panes(os) } }
 
 /// Where the user's own files are, in a sentence.
 pub fn own_folder(s: State) -> str { if s.own_dir.len() == 0u64 { s.os.own_folder() } else { in_home(s.own_dir, s.home) } }
@@ -418,7 +419,7 @@ pub fn settle_snippets(mut list: Vec<SnippetEntry>) {
 /// have placeholders in it.
 pub fn own_address(typed: str) -> Mapped {
     let v = typed.trim()
-    if v == "~" || v.starts_with("~/") || v.starts_with("/") { return Mapped { kind: "app", value: v.clone() } }
+    if v == "~" || v.starts_with("~/") || is_rooted(v) { return Mapped { kind: "app", value: v.clone() } }
     let mark = unknown_mark(v)
     if mark.len() > 0u64 { return Mapped { bad: "Bloodcast can’t fill in $mark" } }
     let own = ""
@@ -508,9 +509,9 @@ pub fn typed_link(typed: str) -> Option<str> {
 pub fn typed_path(typed: str, home: str) -> str {
     let v = typed.trim()
     if v.len() > 2u64 && ((v.starts_with("'") && v.ends_with("'")) || (v.starts_with("\"") && v.ends_with("\""))) { v = v[1u64..v.len() - 1u64].clone() }
-    if v.starts_with("file:///") { v = v[7u64..].clone() }
-    if !(v == "~" || v.starts_with("~/") || v.starts_with("/")) || v.len() > 1000u64 || v.contains("\n") { return "" }
-    let path = open_target(v.replace("\\ ", " "), home)
+    if v.starts_with("file:///") { v = from_address(v[7u64..].clone()) }
+    if !(v == "~" || v.starts_with("~/") || is_rooted(v)) || v.len() > 1000u64 || v.contains("\n") { return "" }
+    let path = open_target(if has_drive(v) { slashed(v) } else { v.replace("\\ ", " ") }, home)
     while path.len() > 1u64 && path.ends_with("/") { path = path[0u64..path.len() - 1u64].clone() }
     if path == "/" { "" } else { path }
 }
@@ -586,7 +587,7 @@ priv fn is_port(rest: str) -> bool {
 pub fn open_target(value: str, home: str) -> str {
     let v = value.trim()
     if v == "~" || v.starts_with("~/") { return "$home${v[1u64..]}" }
-    if v.starts_with("/") { return v.clone() }
+    if is_rooted(v) { return v.clone() }
     for i in 0..v.len() {
         let b = v.byte(i)
         let word = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (i > 0u64 && ((b >= 48u8 && b <= 57u8) || b == 43u8 || b == 45u8 || b == 46u8))

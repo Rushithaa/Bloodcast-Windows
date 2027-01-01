@@ -101,12 +101,12 @@ priv fn check_drag(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.
             let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, from + 400, y)
         }
         133 => {
-            expect(mut c, "a copy can be dragged out", s.os is .Linux || p.hand.carries && s.sel == 1u64)
+            expect(mut c, "a copy can be dragged out", !(s.os is .Mac) || p.hand.carries && s.sel == 1u64)
             c.dropped = 0u64
             if p.hand.carries { post_text(p.sh, "x") }
             let _ = p.sh.post_event(ui.engine.EV_UP, 0u32, from + 400, y)
         }
-        _ => expect(mut c, "and nothing is chosen or typed by that", !p.hand.carries && s.query == "" && (s.os is .Linux || c.dropped == 0u64 && !s.want_hide))
+        _ => expect(mut c, "and nothing is chosen or typed by that", !p.hand.carries && s.query == "" && (!(s.os is .Mac) || c.dropped == 0u64 && !s.want_hide))
     }
 }
 
@@ -116,5 +116,5 @@ fn even_digits(sh: ui.Window, os: Os) -> bool needs { ui.WindowHost } {
     for digits in ["0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "9999"] {
         if sh.measure_text(digits, 12.0, TYPE_NOTE, "") != width { return false }
     }
-    os is .Linux || sh.measure_text("1111", 12.0, TYPE_TEXT, "") < sh.measure_text("8888", 12.0, TYPE_TEXT, "")
+    !(os is .Mac) || sh.measure_text("1111", 12.0, TYPE_TEXT, "") < sh.measure_text("8888", 12.0, TYPE_TEXT, "")
 }

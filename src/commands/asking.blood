@@ -102,7 +102,7 @@ priv fn told(t: Template, key: str) -> str { if t.answers.find_index(|a| a.0 == 
 pub fn command_template(c: CommandEntry) -> Template {
     let confirm = c.has("confirm")
     if c.kind == "shell" { return Template { name: c.name.clone(), text: c.value.clone(), into: .Shell, then: .Run, printed: if c.has("show") { .Shown } else if c.has("copy") { .Copied } else if c.has("tell") { .Told } else { .Dropped }, confirm } }
-    let path = c.value.starts_with("/") || c.value.starts_with("~")
+    let path = is_rooted(c.value) || c.value.starts_with("~")
     Template { name: c.name.clone(), text: c.value.clone(), into: if path { .Path } else { .Link }, then: .Open, confirm }
 }
 

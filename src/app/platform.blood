@@ -6,27 +6,35 @@ namespace bloodcast
 pub enum Os {
     Mac
     Linux
+    Windows
 }
 
 /// The system this Bloodcast is built for. `State.os` has it too, so that tests can choose.
-pub fn this_os() -> Os { if std.os.target() is .Linux { .Linux } else { .Mac } }
+pub fn this_os() -> Os {
+    if std.os.target() is .Linux { return .Linux }
+    if std.os.target() is .Windows { .Windows } else { .Mac }
+}
 
-/// The words for this system.
-pub fn Os.pick(o: Os, mac: str, linux: str) -> str { if o is .Linux { linux.clone() } else { mac.clone() } }
+/// The words for this system. Windows has those of Linux, unless a place has a `win` of its own.
+pub fn Os.pick(o: Os, mac: str, linux: str) -> str { if o is .Mac { mac.clone() } else { linux.clone() } }
+
+/// The words where all three differ.
+pub fn Os.pick3(o: Os, mac: str, linux: str, win: str) -> str { if o is .Windows { win.clone() } else { o.pick(mac, linux) } }
 
 /// Where the user's own files are: Linux keeps them where XDG says, `xdg` being `$XDG_CONFIG_HOME`.
 pub fn Os.own_dir(o: Os, home: str, xdg: str) -> str {
-    if !(o is .Linux) { return if home.len() == 0u64 { "" } else { std.path.join(home, ".bloodcast") } }
+    if o is .Mac { return if home.len() == 0u64 { "" } else { std.path.join(home, ".bloodcast") } }
+    if o is .Windows { return if home.len() == 0u64 { "" } else { std.path.join(home, "AppData/Roaming/Bloodcast") } }
     // A relative one is to be ignored.
     if xdg.starts_with("/") { return std.path.join(xdg, "bloodcast") }
     if home.len() == 0u64 { "" } else { std.path.join(home, ".config/bloodcast") }
 }
 
 /// The same folder in a sentence.
-pub fn Os.own_folder(o: Os) -> str { o.pick("~/.bloodcast", "~/.config/bloodcast") }
+pub fn Os.own_folder(o: Os) -> str { o.pick3("~/.bloodcast", "~/.config/bloodcast", "~/AppData/Roaming/Bloodcast") }
 
 /// What to call a file manager.
-pub fn Os.show_label(o: Os) -> str { o.pick("Show in Finder", "Show in Files") }
+pub fn Os.show_label(o: Os) -> str { o.pick3("Show in Finder", "Show in Files", "Show in Explorer") }
 
 /// What is written on the key that takes what is selected.
 pub fn Os.enter(o: Os) -> str { o.pick("Return", "Enter") }
@@ -34,12 +42,12 @@ pub fn Os.enter(o: Os) -> str { o.pick("Return", "Enter") }
 /// A key inside Bloodcast, as one sign or one word. Shortcuts are written the Mac's way everywhere, such as `⌘K`,
 /// and Ctrl is what Cmd is there.
 priv fn Os.key(o: Os, sign: str) -> str {
-    if !(o is .Linux) { return sign.clone() }
+    if o is .Mac { return sign.clone() }
     match sign {
         "⌘" => "Ctrl"
         "⌥" => "Alt"
         "⇧" => "Shift"
-        "⌃" => "Super"
+        "⌃" => if o is .Windows { "Win" } else { "Super" }
         "↩" => "Enter"
         "⇥" => "Tab"
         _ => sign.clone()
@@ -64,9 +72,9 @@ pub fn Os.press(o: Os, signs: str) -> str { std.text.join(o.keys(signs), o.pick(
 /// that has a logo on it, and Ctrl is Ctrl.
 pub fn Os.caps(o: Os, shortcut: str) -> Vec<str> {
     let out = hotkey_caps(shortcut)
-    if !(o is .Linux) { return out }
+    if o is .Mac { return out }
     [match c {
-        "⌘" => "Super"
+        "⌘" => if o is .Windows { "Win" } else { "Super" }
         "⌥" => "Alt"
         "⇧" => "Shift"
         "⌃" => "Ctrl"
@@ -79,5 +87,33 @@ pub fn Os.shortcut(o: Os, shortcut: str) -> str { std.text.join(o.caps(shortcut)
 
 /// A recorded shortcut the way people on this system would write it in the settings file.
 pub fn Os.written(o: Os, shortcut: str) -> str {
-    if o is .Linux { shortcut.replace("cmd+", "super+").replace("option+", "alt+") } else { shortcut.clone() }
+    if o is .Windows { shortcut.replace("cmd+", "win+").replace("option+", "alt+") } else if o is .Linux { shortcut.replace("cmd+", "super+").replace("option+", "alt+") } else { shortcut.clone() }
+}
+
+/// What the address of a file has after `file://`, as a path: `/C:/app` is `C:/app` on Windows, and `server/share` is `//server/share`.
+pub fn from_address(path: str) -> str {
+    if path.len() > 1u64 && has_drive(path[1u64..]) { return path[1u64..].clone() }
+    if this_os() is .Windows && path.len() > 0u64 && !path.starts_with("/") { "//$path" } else { path.clone() }
+}
+
+/// A path of Windows the way Bloodcast keeps all of them: with `/` between folders, which Windows takes too.
+pub fn slashed(path: str) -> str { path.replace("\\", "/") }
+
+/// Where `path` leads once every link on the way is followed, if something is there. Windows says it with `\`, and some with `\\?\` in front.
+pub fn resolved(path: str) -> Option<str> needs { std.sys.Fs } {
+    let found: Option<str> = try { .Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(real) = found else { return .None }
+    if !(this_os() is .Windows) { return .Some(real) }
+    let way = slashed(real)
+    .Some(if way.starts_with("//?/UNC/") { "//${way[8u64..]}" } else if way.starts_with("//?/") { way[4u64..].clone() } else { way })
+}
+
+/// Whether `path` starts at the root of a disk: `/home`, and on Windows `C:/Users` or `//server/share`.
+pub fn is_rooted(path: str) -> bool { path.starts_with("/") || has_drive(path) }
+
+/// Whether `path` starts with the letter of a disk, as `C:/` does.
+pub fn has_drive(path: str) -> bool {
+    if path.len() < 3u64 || path.byte(1u64) != 58u8 || (path.byte(2u64) != 47u8 && path.byte(2u64) != 92u8) { return false }
+    let letter = path.byte(0u64)
+    letter >= 65u8 && letter <= 90u8 || letter >= 97u8 && letter <= 122u8
 }

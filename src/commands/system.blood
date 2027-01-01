@@ -91,7 +91,7 @@ fn ask_rights(mut s: State, why: str) needs { Native } {
 /// Send the user to where the permission is given. On a Mac, what to do there is shown right beside the page. The desktops of
 /// Linux have no such page, so there the row in Settings says it.
 fn want_rights(mut s: State) {
-    if s.os is .Linux {
+    if !(s.os is .Mac) {
         s.pane.page = .General
         s.pane.show = true
     } else if !s.setup.on { s.want_hide = true }

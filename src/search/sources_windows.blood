@@ -1,0 +1,124 @@
+/// What Windows has to search for: its apps, folders and settings pages.
+namespace bloodcast
+
+/// The apps of the Start menu, those of the Store among them. `native/windows/apps.c` lists them, a line each: name, a tab,
+/// the path of its shortcut or `shell:AppsFolder/ID`, a tab, and other words for it.
+fn windows_apps() -> Vec<AppEntry> needs { Native, std.sys.Env } {
+    let nothing: Vec<u8> = []
+    let apps = read_windows_apps(text_from(Native.installed_apps(mut nothing)) { mut out => Native.installed_apps(mut out) })
+    settle_apps(mut apps, home_dir())
+    apps
+}
+
+pub fn read_windows_apps(text: str) -> Vec<AppEntry> {
+    let out: Vec<AppEntry> = []
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() < 2u64 || parts[0].len() == 0u64 || parts[1].len() == 0u64 { continue }
+        out.push(AppEntry { name: parts[0].clone(), path: slashed(parts[1]), words: if parts.len() > 2u64 { parts[2].clone() } else { "" } })
+    }
+    out
+}
+
+/// The folders of `home`. Where one was moved, such as to OneDrive, the system says so.
+pub fn windows_folders(home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
+    let out: Vec<AppEntry> = []
+    let cloud = slashed(std.sys.Env.var("OneDrive") ?? "")
+    for f in [("Desktop", ""), ("Documents", ""), ("Downloads", ""), ("Music", "Songs"), ("Pictures", "Images Photos"), ("Videos", "Movies")] {
+        for root in [home.clone(), cloud.clone()] {
+            let path = std.path.join(root, f.0)
+            if root.len() == 0u64 || !(std.sys.Fs.exists(path) ?? false) { continue }
+            out.push(AppEntry { name: f.0.clone(), path, words: f.1.clone() })
+            break
+        }
+    }
+    if cloud.len() > 0u64 { out.push(AppEntry { name: "OneDrive", path: cloud, words: "Cloud" }) }
+    out
+}
+
+/// The pages of Windows Settings: a name, its address after `ms-settings:`, and other words.
+priv const PAGES: str = "Display|display|Screen Monitor Resolution Scale
+Sound|sound|Audio Volume Speakers Microphone
+Notifications|notifications|Do Not Disturb Focus
+Power & Battery|powersleep|Sleep Energy
+Storage|storagesense|Disk Space
+Multitasking|multitasking|Snap Windows Desktops
+Clipboard|clipboard|History Copy
+Remote Desktop|remotedesktop|RDP
+About This PC|about|System Info Specs Version
+Bluetooth & Devices|bluetooth|Headphones Wireless
+Printers & Scanners|printers|Print
+Mouse|mousetouchpad|Pointer
+Touchpad|devices-touchpad|Trackpad Gestures
+Network & Internet|network|Ethernet Connection
+Wi-Fi|network-wifi|Wireless WLAN
+VPN|network-vpn|
+Proxy|network-proxy|
+Background|personalization-background|Wallpaper Desktop Picture
+Colors|colors|Dark Mode Light Accent
+Themes|themes|
+Lock Screen Settings|lockscreen|
+Taskbar|taskbar|
+Start|personalization-start|Start Menu
+Fonts|fonts|Typeface
+Installed Apps|appsfeatures|Uninstall Programs Remove
+Default Apps|defaultapps|Browser
+Startup Apps|startupapps|Autostart Login
+Your Info|yourinfo|Account User
+Sign-in Options|signinoptions|Password PIN Hello Fingerprint
+Date & Time|dateandtime|Clock Time Zone
+Language & Region|regionlanguage|Locale Format
+Typing|typing|Keyboard Spelling
+Game Bar|gaming-gamebar|Xbox
+Accessibility|easeofaccess|
+Text Size|easeofaccess-display|Large Font
+Narrator|easeofaccess-narrator|Screen Reader
+Privacy & Security|privacy|Permissions
+Camera Privacy|privacy-webcam|Webcam
+Microphone Privacy|privacy-microphone|
+Location Privacy|privacy-location|
+Windows Update|windowsupdate|Upgrade
+Windows Security|windowsdefender|Antivirus Defender Firewall
+Recovery|recovery|Reset
+Activation|activation|License
+For Developers|developers|Developer Mode"
+
+pub fn windows_panes() -> Vec<SystemEntry> {
+    let out: Vec<SystemEntry> = []
+    for line in PAGES.lines() {
+        let p = line.split("|")
+        out.push(SystemEntry { name: p[0].clone(), command: "ms-settings:${p[1]}", symbol: "settings", words: p[2].clone() })
+    }
+    out
+}
+
+/// Turns the radio `kind` of this computer the other way round. Windows has no command for that.
+priv fn radio(kind: str) -> str {
+    "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $$w = ([System.WindowsRuntimeSystemExtensions].GetMethods() | ? { $$_.Name -eq 'AsTask' -and $$_.GetParameters().Count -eq 1 -and $$_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation``1' })[0]; function Wait-It($$o, $$t) { $$k = $$w.MakeGenericMethod($$t).Invoke($$null, @($$o)); $$k.Wait(5000) | Out-Null; $$k.Result }; [void][Windows.Devices.Radios.Radio,Windows.System.Devices,ContentType=WindowsRuntime]; [void][Windows.Devices.Radios.RadioAccessStatus,Windows.System.Devices,ContentType=WindowsRuntime]; [void](Wait-It ([Windows.Devices.Radios.Radio]::RequestAccessAsync()) ([Windows.Devices.Radios.RadioAccessStatus])); $$r = Wait-It ([Windows.Devices.Radios.Radio]::GetRadiosAsync()) ([System.Collections.Generic.IReadOnlyList[Windows.Devices.Radios.Radio]]) | ? { $$_.Kind -eq '$kind' } | select -First 1; if (!$$r) { exit 1 }; [void](Wait-It ($$r.SetStateAsync($$(if ($$r.State -eq 'On') { 'Off' } else { 'On' }))) ([Windows.Devices.Radios.RadioAccessStatus]))"
+}
+
+priv const DARK: str = "$$k = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Themes/Personalize'; $$v = 1 - [int](Get-ItemProperty $$k).AppsUseLightTheme; Set-ItemProperty $$k AppsUseLightTheme $$v; Set-ItemProperty $$k SystemUsesLightTheme $$v; Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr h, uint m, IntPtr w, string l, uint f, uint t, out IntPtr r);'; $$r = [IntPtr]::Zero; [void][W.N]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [IntPtr]::Zero, 'ImmersiveColorSet', 2, 1000, [ref]$$r)"
+priv const HIDDEN: str = "$$k = 'HKCU:/Software/Microsoft/Windows/CurrentVersion/Explorer/Advanced'; Set-ItemProperty $$k Hidden (3 - [int](Get-ItemProperty $$k).Hidden); (New-Object -ComObject Shell.Application).Windows() | % { $$_.Refresh() }"
+priv const DIM: str = "Start-Sleep 1; Add-Type -Name N -Namespace W -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);'; [void][W.N]::PostMessage([IntPtr]0xffff, 0x112, [IntPtr]0xf170, [IntPtr]2)"
+priv const EJECT_WINDOWS: str = "$$s = New-Object -ComObject Shell.Application; Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=5' | % { $$s.Namespace(17).ParseName($$_.DeviceID).InvokeVerb('Eject') }; Start-Sleep 2"
+
+/// What Windows can be told to do. The commands are for PowerShell.
+pub fn windows_system() -> Vec<SystemEntry> {
+    [
+        SystemEntry { name: "Lock Screen", command: "rundll32.exe user32.dll,LockWorkStation", symbol: "lock" }
+        SystemEntry { name: "Sleep", command: "rundll32.exe powrprof.dll,SetSuspendState 0,1,0", symbol: "moon" }
+        SystemEntry { name: "Sleep Displays", command: DIM.clone(), symbol: "monitor" }
+        SystemEntry { name: "Start Screen Saver", command: "& (Join-Path $$env:SystemRoot 'System32/scrnsave.scr') /s", symbol: "monitor" }
+        SystemEntry { name: "Toggle Dark Mode", command: DARK.clone(), symbol: "contrast" }
+        SystemEntry { name: "Toggle Wi-Fi", command: radio("WiFi"), symbol: "wifi" }
+        SystemEntry { name: "Toggle Bluetooth", command: radio("Bluetooth"), symbol: "bluetooth" }
+        SystemEntry { name: "Toggle Hidden Files", command: HIDDEN.clone(), symbol: "eye" }
+        SystemEntry { name: "Show Desktop", deed: .Some(.ShowDesktop), symbol: "monitor" }
+        SystemEntry { name: "Eject All Disks", command: EJECT_WINDOWS.clone(), symbol: "eject" }
+        SystemEntry { name: "Open Trash", command: "explorer.exe shell:RecycleBinFolder; exit 0", symbol: "trash" }
+        SystemEntry { name: "Empty Trash", command: "Clear-RecycleBin -Force -ErrorAction SilentlyContinue; exit 0", symbol: "trash", confirm: true }
+        SystemEntry { name: "Log Out", command: "shutdown.exe /l", symbol: "log-out", confirm: true }
+        SystemEntry { name: "Restart", command: "shutdown.exe /r /t 0", symbol: "refresh", confirm: true }
+        SystemEntry { name: "Shut Down", command: "shutdown.exe /s /t 0", symbol: "power", confirm: true }
+    ]
+}

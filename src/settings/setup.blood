@@ -172,11 +172,11 @@ pub fn update_setup(mut s: State, move msg: SetupMsg) {
 
 /// Whether the setup stays when the user goes elsewhere, as a window of its own. On Linux the palette holds the keyboard for as
 /// long as it is open, so there it goes, and is back at its step the next time.
-pub fn setup_stays(s: State) -> bool { s.setup.on && !(s.os is .Linux) }
+pub fn setup_stays(s: State) -> bool { s.setup.on && s.os is .Mac }
 
 /// Whether what is typed goes into the search, in the keyboard layout that is set. The setup has nothing to type before its last
 /// step, and stays open while the user types in another app.
-pub fn switches_layout(s: State) -> bool { s.os is .Mac && s.prefs.input_source != "keep" && (!s.setup.on || s.setup.step + 1u64 == SETUP_STEPS) }
+pub fn switches_layout(s: State) -> bool { !(s.os is .Linux) && s.prefs.input_source != "keep" && (!s.setup.on || s.setup.step + 1u64 == SETUP_STEPS) }
 
 /// Whether the shortcut only lights its keys now, and neither shows nor hides anything.
 pub fn setup_listens(s: State) -> bool { s.setup.on && s.setup.step == 0u64 }

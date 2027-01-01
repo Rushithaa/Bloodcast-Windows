@@ -20,12 +20,12 @@ pub fn may_save_in(e: Extension, path: str, home: str) -> bool {
         let f = std.text.strip_prefix(n, "folder ") ?? ""
         let bare = std.text.strip_suffix(f, SAVES) ?? (std.text.strip_suffix(f, " write") ?? "")
         let named = whole_path(if bare.starts_with("{") { set_folder(e, bare) } else { bare }, home)
-        named.starts_with("/") && (named == full || lies_in(full, named))
+        is_rooted(named) && (named == full || lies_in(full, named))
     })
 }
 
 /// Whether files of the user's lie at `path`, and nothing that is started from there.
-priv fn is_place_for_files(path: str, home: str) -> bool { path.starts_with("/") && !is_all_files(path, home) && !starts_things(path, home) }
+priv fn is_place_for_files(path: str, home: str) -> bool { is_rooted(path) && !is_all_files(path, home) && !starts_things(path, home) }
 
 priv fn whole_path(path: str, home: str) -> str {
     let all = if path == "~" || path.starts_with("~/") { "$home${path[1u64..]}" } else { path.clone() }
@@ -33,18 +33,15 @@ priv fn whole_path(path: str, home: str) -> str {
     all
 }
 
-/// Where `path` leads once every link on the way is followed, if something is there.
-priv fn led_to(path: str) -> Option<str> needs { std.sys.Fs } { try { .Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None } }
-
 /// Where the file of `w` is put, or `None` when it may not be. Only what the user has done brings one: rows that are shown, or what runs by
 /// itself, leave nothing behind. A link is followed here, and where it leads has to be such a folder too.
 fn place_to_save(s: State, e: Extension, w: Want, t: Thinking) -> Option<str> needs { std.sys.Fs } {
     if !(w.kind is .Fetch) || !is_file_name(w.save) || !t.parts.starts_with("do\0") || t.rests || w.parts.len() > 0u64 || !may_save_in(e, w.into, s.home) { return .None }
-    let .Some(real) = led_to(whole_path(w.into, s.home)) else { return .None }
+    let .Some(real) = resolved(whole_path(w.into, s.home)) else { return .None }
     let there = try std.sys.Fs.stat(real)
     if !(there is .Ok(d) && d.kind is .Dir) { return .None }
-    let ours = std.sys.Fs.resolve(s.own_dir) ?? s.own_dir
-    let home = std.sys.Fs.resolve(s.home) ?? s.home
+    let ours = resolved(s.own_dir) ?? s.own_dir
+    let home = resolved(s.home) ?? s.home
     if is_place_for_files(real, home) && real != ours && !lies_in(real, ours) { .Some(real) } else { .None }
 }
 
@@ -52,6 +49,6 @@ fn place_to_save(s: State, e: Extension, w: Want, t: Thinking) -> Option<str> ne
 /// two that a database has beside it.
 pub fn lock_for_tool(e: Extension, home: str, kept: str, chosen: Vec<str>) -> str {
     let out = "w$kept\0${folders_for(e, home)}"
-    for f in chosen { if f.starts_with("/") && !f.contains("\0") { out.push("r$f\0r$f-wal\0r$f-shm\0") } }
+    for f in chosen { if is_rooted(f) && !f.contains("\0") { out.push("r$f\0r$f-wal\0r$f-shm\0") } }
     out
 }

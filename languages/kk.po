@@ -709,6 +709,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "Себетке салынбады. Файл менеджерінде байқап көріңіз"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windows параметрлерінде тіл қосыңыз"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "Суреттегі мәтінді оқу үшін Tesseract орнатыңыз"
 
@@ -762,6 +766,12 @@ msgstr "macOS {1} тіркесімін қабылдамады. Баптаула�
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows {1} тіркесімін қабылдамады. Баптаулардан басқасын таңдаңыз"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "Жұмыс ортаңыз {1} тіркесімін қабылдамады. Баптаулардан басқасын таңдаңыз"
 
@@ -783,6 +793,11 @@ msgstr[1] "Барлық {1} тіркесім қолданыста. Алдыме�
 #, fuzzy
 msgid "Your desktop"
 msgstr "Жұмыс ортаңыз"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "Терезелер"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3248,6 +3263,11 @@ msgid "Could not install the extension"
 msgstr "Кеңейтімді орнату мүмкін болмады"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1} қолжетімсіз"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "Файл бүлінген"
 
@@ -4132,6 +4152,11 @@ msgstr "Finder ішінде көрсету"
 msgid "Show in Files"
 msgstr "Файлдар ішінде көрсету"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorer ішінде көрсету"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4479,11 +4504,6 @@ msgstr "Қолданбалар"
 #, fuzzy
 msgid "Fourth"
 msgstr "Ширек"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "Терезелер"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4953,6 +4973,11 @@ msgstr "Жұмыс ортаңыз бұл тіркесімді қабылдама
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows бұл тіркесімді қабылдамады"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc – бас тарту, Delete – алып тастау"
 
@@ -5100,6 +5125,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS {1} тіркесімін қабылдамады. Басқасын жазу үшін тіркесімді басыңыз"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows {1} тіркесімін қабылдамады. Басқасын жазу үшін тіркесімді басыңыз"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "Жұмыс ортаңыз {1} тіркесімін қабылдамады. Басқасын жазу үшін тіркесімді басыңыз"
 
@@ -5110,6 +5139,11 @@ msgstr "Кез келген қолданбадан ашып-жабады. Өзг
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "Жүйелік трейде көрсету"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows оны көрсете алмады"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5260,6 +5294,10 @@ msgstr "Bloodcast файлдарды Spotlight арқылы іздейді, он
 
 msgid "Add Folder"
 msgstr "Қалта қосу"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows осы жерде оқып, жеке файлға сақтайды. Өшірсеңіз, ол файл жойылады"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5608,10 +5646,6 @@ msgstr "Кіруден бас тартылды"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} бас тартты: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1} қолжетімсіз"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6533,6 +6567,11 @@ msgstr "Тексерілуде…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub сайтына қосылу мүмкін болмады. Бір сағат ішінде қайталанады"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "Әлі ешбір нұсқа шыққан жоқ"
 
 #. What Settings says about it.
 #, fuzzy

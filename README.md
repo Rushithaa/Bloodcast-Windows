@@ -2,11 +2,31 @@
 
 # Bloodcast
 
-A small launcher for macOS and Linux, written in [Blood](https://github.com/anomalyco/blood), with Liquid Glass. It opens apps, answers what you type, keeps your clipboard history, finds files and screenshots, moves windows, and runs your own commands and [extensions](https://github.com/ChloeVPin/Bloodcast-extensions).
+> This is a Windows port of [ChloeVPin/Bloodcast](https://github.com/ChloeVPin/Bloodcast), which made the app. What it says of macOS and Linux is from there.
+
+A small launcher for Windows, macOS and Linux, written in [Blood](https://github.com/anomalyco/blood), with Liquid Glass. It opens apps, answers what you type, keeps your clipboard history, finds files and screenshots, moves windows, and runs your own commands and [extensions](https://github.com/ChloeVPin/Bloodcast-extensions).
 
 **What you copy stays in memory, on your computer.** Bloodcast never sends it anywhere, and writes it to disk only if you turn that on, encrypted.
 
 ## Install
+
+### Windows
+
+Download `bloodcast-windows-x64.zip` from [Releases](https://github.com/Rushithaa/Bloodcast-Windows/releases/latest), open it, and start `bloodcast.exe` from a folder where it may stay. It is for 64-bit Windows 10 and 11, and experimental, as is Blood on Windows. The app is not signed, so SmartScreen warns of it once: More info, then Run anyway. Where a company has locked PowerShell down to its Constrained Language mode, commands and scripts do not run.
+
+To build it yourself:
+
+```powershell
+git clone https://github.com/Rushithaa/Bloodcast-Windows
+cd Bloodcast-Windows
+./scripts/setup-windows.ps1
+$env:PATH = "$HOME\tools\bin;$HOME\tools\llvm\bin;$env:PATH"
+blood pkg fetch
+blood build -o bloodcast.exe
+./scripts/stamp-windows.ps1 bloodcast.exe
+```
+
+Your own commands and scripts run in Windows PowerShell there. What else differs is in the [guide](docs/guide.md#on-windows).
 
 ### macOS
 
@@ -52,7 +72,7 @@ To do it by hand, take a file from [Releases](https://github.com/ChloeVPin/Blood
 
 ## Usage
 
-Press **Option+Space**, or Alt+Space on Linux, type a few letters, press **Return**. **Cmd+K**, or Ctrl+K, or a right click shows what else you can do with a result. Type `?` to see what it understands.
+Press **Option+Space**, or Alt+Space on Windows and Linux, type a few letters, press **Return**. **Cmd+K**, or Ctrl+K, or a right click shows what else you can do with a result. Type `?` to see what it understands.
 
 It speaks 50 languages besides English, such as Chinese, Spanish and Arabic, and follows the one of your computer. Settings, General has another one.
 

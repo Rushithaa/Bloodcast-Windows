@@ -59,7 +59,7 @@ SKIP = re.compile(r"""(?x)^(
     actions.blood:open_name | backups.blood:ask_line | exports.blood:(EXPORT_NAME|README_NAME|BOX_NAME|snippet_list|link_list|setup_text) | import_page.blood:FROM_[AB] | asking.blood:(conclude|command_template|asked_for) | bases.blood:(?!base_answer).* |
     bindings.blood:(BINDINGS_HEAD|bindings_head|is_target) | bookmarks.blood:(MOZ_MARK|FIREFOX_\w+|made_up_\w+|read_bookmarks) | events.blood:(NEXT_WORDS|CALLS|made_up_events|read_events|is_call|call_in) |
     calc.blood:(?!quick|angle_note).* | money_words.blood:\w+_MONEY | currency.blood:(RATES_\w+|\w+_MONEY|MONEY_SIGNS|rate_of|parse_rates|write_rates) |
-    dates.blood:(LENGTHS|COUNTED|MONTHS|WEEKDAYS|DAY_LEADS) | day_words.blood:HOLIDAYS | files.blood:.* | filing.blood:filing_script | trash.blood:trash_script |
+    dates.blood:(LENGTHS|COUNTED|MONTHS|WEEKDAYS|DAY_LEADS) | day_words.blood:HOLIDAYS | files.blood:.* | filing.blood:filing_script | filing_windows.blood:.* | sources_windows.blood:.* | trash.blood:trash_script |
     machine.blood:(FACT_WORDS|poll_machine) | made.blood:(?!made_up|make_another).* | meaning.blood:(MEANING_ASKS|AFTERWARDS|letter_w|poll_meaning) |
     menusearch.blood:made_up_menus | windows.blood:(poll_windows|window_words) | notes.blood:(NOTE_WORDS|made_up_notes) | palette.blood:Mode.symbol | phrases.blood:(\w+_WORDS|DO_TAILS|PLACES|asks_change) | states.blood:(?!state_title).* | sounds.blood:(MADE_UP_SOUNDS|\w+_WORDS|\w+_VERBS|asked_device|read_sounds|take_sounds) |
     placeholders.blood:(mark_at|value_of|fill_in|changed_by) | platform.blood:Os.(own_\w+|written) | prefs.blood:(SETTINGS|default_\w+|DEFAULT_\w+|DROP_NAMES|key_code|parse_hotkey|chord_of|ENGINES) |
@@ -71,7 +71,7 @@ SKIP = re.compile(r"""(?x)^(
 # Words that look like a text and are a name, a key or a command.
 NAMES = re.compile(r"""(?x)^( Bloodcast | GitHub | Google | Google\ Chrome | Chrome | Firefox | Safari | Finder | AirDrop | Game\ Center | CPU | macOS | VPN | Wi-Fi | RAYCFG | EUR | USD | JetBrains |
     (?!AI$)[A-Z0-9_]+ | (?s:.*\|.*) | \{argument.* | Window\ Snap.* | Bloodcast,\ .* | (Power|Login)[A-Z]\w+ | \w+Settings | (UK|Display)\S*\ .* | [KMGT]i?[Bb](it|ps)? | [KMGT]?(Bps|bps|Wh|Hz|Pa) | \{1\}\ to\ (usd|eur) | Apps\ Programs | Images\ Photos | Localization | UsersGroups | StartupDisk | Siri | DisplaysExt | LockScreen | DateAndTime\ .* | Cal | Mac | Tesseract | PNG | SSH | \{1\}\ MP | Ctrl | Alt | Super | VS\ Code | .*\ before\ import.* | (?!\{1\}\ in\ |\S+\ is\ damaged)\S*\.(tsv|txt|md|xml|vscdb|json|jsonlz4|code-workspace|app|extension|desktop)(\ .*)? | [\w./~-]*/[\w./~${}\ -]* | [A-Z]\w+Extension | \w+://.* | com\.\S+ | x-apple.* | [a-z_]+:.* |
-    macOS\ refused | Bloodcast\ \{1\} | (Guernsey|Isle\ of\ Man|Jersey)\ Pound | IntelliJ.* | VS\ Code.* | Profile | Default\ Bookmarks | EEEE | [dMyHhm:,\ .]+ )$""")
+    (macOS|Windows)\ refused | //\?/UNC/ | Win | Esc | Backspace | Del | PgUp | PgDn | Bloodcast\ \{1\} | (Guernsey|Isle\ of\ Man|Jersey)\ Pound | IntelliJ.* | VS\ Code.* | Profile | Default\ Bookmarks | EEEE | [dMyHhm:,\ .]+ )$""")
 # Small letters that are shown all the same.
 SMALL = {"import-undo.json is damaged. Move it out of {1} to import again", "just now", "today", "tomorrow", "yesterday", "in {1}", "{1} ago", "{1} left", "the app in front", ", ticked", "answer", "less than a minute left", "{1} each", "no change", "once this week",
     "{1} more", "{1} less", "{1} free", "{1} of {2}", "tomorrow {1}", "yesterday {1}", "at {1}", "tomorrow at {1}", "{1} is a leap year", "text file", "in {1} years"}
@@ -89,11 +89,11 @@ WHOLE = {
     "Gets rates from Frankfurter once a day. What you type stays on this {1}": (1, ["Mac", "computer"]),
     "{1} can’t open a “{2}” link": (1, ["macOS", "Your desktop"]),
     "“{1}” failed{2}": (2, [". Check System Settings, Privacy & Security, Automation", ". This desktop may not offer it"]),
-    "{1} {2}. Choose another shortcut in Settings": (1, ["Another app keeps", "macOS refused", "Your desktop refused"]),
+    "{1} {2}. Choose another shortcut in Settings": (1, ["Another app keeps", "macOS refused", "Windows refused", "Your desktop refused"]),
     "No program of yours listens on {1}": (1, ["a port", "port {1}"]),
     "On {1}": (1, ["Wi-Fi", "Ethernet", "a VPN"]),
     "The import is undone, but {1}": (1, ["one thing you changed since stays"]),
-    "{1}. Click the shortcut to record another": (1, ["Another app keeps {1}", "macOS refused {1}", "Your desktop refused {1}"]),
+    "{1}. Click the shortcut to record another": (1, ["Another app keeps {1}", "macOS refused {1}", "Windows refused {1}", "Your desktop refused {1}"]),
     ". Check System Settings, Privacy & Security, Automation": (0, []), ". This desktop may not offer it": (0, []), "Another app keeps": (0, []), "Your desktop refused": (0, []),
     ". Before it, {1} you can undo": (0, ["Before it, {1} you can undo"]), "Day": (0, []), "Hour": (0, []), "Minute": (0, []), "Second": (0, []),
     "{1}{2}{3} did not stop. {4} has Force Quit": (0, ["{1} did not stop. {2} has Force Quit", "Stopped {1}. {2} did not stop. {3} has Force Quit"]),

@@ -240,6 +240,8 @@ pub struct State {
     pub render_failed: bool = false
     /// Native glass views sit behind the footer controls, so `draw` must not paint its own.
     pub native_glass: bool = false
+    /// Windows blurs what is behind the palette. Its controls are still those that `draw` paints.
+    pub blurs_behind: bool = false
     /// The user asked macOS for more contrast.
     pub more_contrast: bool = false
 }
@@ -369,7 +371,7 @@ fn load_all(mut s: State) needs { Native, std.sys.Fs, std.sys.Env } {
     s.own_dir = config_dir()
     s.apps = scan_apps(s)
     s.folders = scan_folders(s.os, s.home)
-    s.system = builtin_system(s.os, if s.os is .Linux { this_desk() } else { Desk {} })
+    s.system = builtin_system(s.os, if !(s.os is .Mac) { this_desk() } else { Desk {} })
     s.settings = scan_panes(s.os)
     reload_files(mut s)
     let unread: Vec<str> = []
@@ -860,7 +862,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .UseIn => if leave_menu(mut s) { use_in(mut s) },
         .RightClick { x, y } => right_click(mut s, x, y),
         .Miss => {},
-        .GetUpdate => s.action = .Open(RELEASES_URL),
+        .GetUpdate => s.action = .Open(releases_url(s.os)),
         .Visit(to) => s.action = .Open(to.clone()),
         .ToPart(i) => log_to_part(mut s, i),
         .Film(url) => s.log.press = url.clone(),

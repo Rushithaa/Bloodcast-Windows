@@ -218,7 +218,7 @@ test "what is done with a file names the one of them that is gone" {
         for (act, says) in [
             (Action.Trash("$nowhere/Plan.pdf"), "Plan.pdf is not there any more")
             (Action.OpenWith { path: "$nowhere/Plan.pdf", app: "$nowhere/Viewer.app" }, "Plan.pdf is not there any more")
-            (Action.OpenWith { path: "/etc/hosts", app: "$nowhere/Viewer.app" }, "Viewer is not there any more")
+            (Action.OpenWith { path: if this_os() is .Windows { "C:/Windows/win.ini" } else { "/etc/hosts" }, app: "$nowhere/Viewer.app" }, "Viewer is not there any more")
         ] {
             let s = State {}
             execute_action(mut s, mut sh, act.clone())

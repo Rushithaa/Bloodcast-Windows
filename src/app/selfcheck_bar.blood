@@ -4,12 +4,12 @@ namespace bloodcast
 
 fn check_bar(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
     if c.step == 129u64 {
-        expect(mut c, "a single setting is found by the start of its name", s.os is .Linux || s.results.any(|r| r.kind is .Setting && r.key.contains("/")))
+        expect(mut c, "a single setting is found by the start of its name", !(s.os is .Mac) || s.results.any(|r| r.kind is .Setting && r.key.contains("/")))
         save_palette(mut c, s, p, "78-one-setting")
         return
     }
     if c.step == 127u64 {
-        expect(mut c, "the search can be a bar", s.os is .Linux || is_bar(s) && p.w.rect_of(list_id()) is .None)
+        expect(mut c, "the search can be a bar", !(s.os is .Mac) || is_bar(s) && p.w.rect_of(list_id()) is .None)
         save_palette(mut c, s, p, "76-bar")
         post_text(p.sh, "no")
         return
@@ -17,7 +17,7 @@ fn check_bar(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.Window
     expect(mut c, "which unfolds with the first letter", s.query == "no" && !is_bar(s) && p.w.rect_of(list_id()) is .Some(_))
     save_palette(mut c, s, p, "77-bar-unfolded")
     take_in(mut s, .Hide)
-    expect(mut c, "and folds on Esc", (s.os is .Linux || is_bar(s)) && !s.want_hide)
+    expect(mut c, "and folds on Esc", (!(s.os is .Mac) || is_bar(s)) && !s.want_hide)
     s.prefs.bar = "off"
     take_in(mut s, .SetQuery(""))
     // The first half of what macOS calls it, in whatever language.
@@ -31,7 +31,7 @@ fn check_bar(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.Window
 
 /// The views as part of the bar, see src/search/drop.blood.
 fn check_drop(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
-    let mac = !(s.os is .Linux)
+    let mac = s.os is .Mac
     match c.step {
         148 => {
             s.prefs.bar = "list"
@@ -62,7 +62,7 @@ fn check_drop(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.Windo
 
 /// The views as bubbles beside the bar, see src/search/bubbles.blood.
 fn check_bubbles(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
-    let mac = !(s.os is .Linux)
+    let mac = s.os is .Mac
     match c.step {
         153 => {
             s.prefs.bar = "bubbles"

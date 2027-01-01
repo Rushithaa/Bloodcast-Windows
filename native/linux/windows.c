@@ -351,3 +351,6 @@ uint64_t bloodcast_all_apps(uint64_t what) {
     forget();
     return done(count);
 }
+
+// Only Windows lists its apps this way.
+uint64_t bloodcast_installed_apps(uint8_t *out, size_t cap) { return 0; }

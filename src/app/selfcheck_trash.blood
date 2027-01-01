@@ -13,7 +13,7 @@ priv fn ask_trash(mut s: State) {
 
 /// On Linux nothing of it is offered.
 fn check_trash(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
-    if s.os is .Linux { return }
+    if !(s.os is .Mac) { return }
     if c.step == 139u64 {
         s.apps.push(AppEntry { name: "Sample", path: SAMPLE.clone() })
         s.running.push(SAMPLE.clone())

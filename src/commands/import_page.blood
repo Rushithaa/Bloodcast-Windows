@@ -27,7 +27,7 @@ priv const PART: u64 = 10000
 priv fn batch_row(p: Importing, at: u64) -> Option<(u64, u64)> { if at / PART < p.parts.len() && at % PART < p.parts[at / PART].rows.len() { .Some((at / PART, at % PART)) } else { .None } }
 
 /// Whether the page is about a file now, and not itself.
-pub fn Importing.shows(p: Importing) -> bool { p.parts.len() > 0u64 || (p.locked.len() > 0u64 && this_os() is .Linux) }
+pub fn Importing.shows(p: Importing) -> bool { p.parts.len() > 0u64 || (p.locked.len() > 0u64 && !(this_os() is .Mac)) }
 
 /// How many entries of all parts will be imported.
 pub fn all_chosen(p: Importing) -> u64 {

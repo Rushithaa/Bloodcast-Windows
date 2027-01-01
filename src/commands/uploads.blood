@@ -37,9 +37,9 @@ pub fn sends_well(w: Want) -> bool {
 
 /// The files that the user chose for `e`: in its settings, in the answers that it is given, and those selected in the app in front.
 pub fn chosen_files(e: Extension, given: str, answered: Vec<str>) -> Vec<str> {
-    let out = [x.value.clone() for x in e.settings if x.kind == "file" && x.value.starts_with("/")]
+    let out = [x.value.clone() for x in e.settings if x.kind == "file" && is_rooted(x.value)]
     for l in given.lines() { if l.starts_with("file /") { out.push(unwritten(l[5u64..].clone())) } }
-    for a in answered { if a.starts_with("/") { out.push(a.clone()) } }
+    for a in answered { if is_rooted(a) { out.push(a.clone()) } }
     out
 }
 

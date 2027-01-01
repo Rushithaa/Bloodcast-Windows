@@ -113,6 +113,7 @@ pub fn project_at(uri: str, home: str, scheme: str) -> Option<Project> {
     let project = Project { name: "", place: "", path: "", editor: "", app: "" }
     if uri.starts_with("file://") {
         std.enc.push_percent_decode_lossy(mut project.path, uri[7u64..])
+        project.path = from_address(project.path)
         // Several folders that nobody has given a name yet.
         if project.path.ends_with("/workspace.json") { return .None }
     } else if uri.starts_with("vscode-remote://") {
@@ -127,7 +128,7 @@ pub fn project_at(uri: str, home: str, scheme: str) -> Option<Project> {
         project.link = "$scheme://vscode-remote/$whole${rest[slash..]}"
     } else { return .None }
     let path = std.text.strip_suffix(project.path, "/") ?? project.path
-    if !path.starts_with("/") || path.contains("\n") || path.contains("\0") { return .None }
+    if !is_rooted(path) || path.contains("\n") || path.contains("\0") { return .None }
     project.name = one_line(project_name(path), 200u64)
     project.path = path.clone()
     project.place = if project.host.len() > 0u64 { "${project.host} · $path" } else { in_home(path, home) }
@@ -157,7 +158,7 @@ pub fn listed_projects(text: str, home: str) -> Vec<Project> {
         let end = parts[i].find("\"") ?? 0u64
         let path = parts[i][0u64..end].clone().replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
         if path.starts_with("$$USER_HOME$$") { path = "$home${path[11u64..]}" }
-        if !path.starts_with("/") || path.contains("\n") || parts[i].contains("hidden=\"true\"") { continue }
+        if !is_rooted(path) || path.contains("\n") || parts[i].contains("hidden=\"true\"") { continue }
         let at: i64 = 0
         for name in ["projectOpenTimestamp", "activationTimestamp"] {
             let mark = "name=\"$name\" value=\""
@@ -230,7 +231,7 @@ fn read_jetbrains(mut out: Vec<Project>, folder: str, home: str, apps: Vec<AppEn
 pub fn read_projects(os: Os, home: str, apps: Vec<AppEntry>) -> Vec<Project> needs { std.sys.Fs, std.sys.Env } {
     let all: Vec<Project> = []
     if home.len() == 0u64 { return all }
-    let base = home_path(home, os.pick("Library/Application Support", ".config"))
+    let base = home_path(home, os.pick3("Library/Application Support", ".config", "AppData/Roaming"))
     for (from, list) in [(base.clone(), CODE_EDITORS.clone()), (home.clone(), os.pick("", CODE_FLATPAKS))] {
         for line in list.lines() {
             let parts = line.split("|")
@@ -239,7 +240,7 @@ pub fn read_projects(os: Os, home: str, apps: Vec<AppEntry>) -> Vec<Project> nee
         }
     }
     let bases: Vec<str> = [base.clone()]
-    if os is .Linux {
+    if !(os is .Mac) {
         // Those from Flathub have a folder of their own here as well.
         let own: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(home, ".var/app")) ?? []
         for e in own { if e.name.starts_with("com.jetbrains.") || e.name.starts_with("com.google.AndroidStudio") { bases.push("$home/.var/app/${e.name}/config") } }
@@ -304,6 +305,12 @@ pub fn project_of(s: State, item: ResultItem) -> Option<Project> { if item.kind 
 /// Opens a shell in the folder at `path`, which may be on another computer.
 pub fn shell_in(path: str, host: str) -> Action {
     let go = "cd ${shell_quoted(path)}"
+    if this_os() is .Windows {
+        if host.len() == 0u64 { return .RunInTerminal("Set-Location -LiteralPath ${powershell_quoted(path)}") }
+        // PowerShell takes the double quotes out of what it gives to a program.
+        let there = "$go && exec $$SHELL -l".replace("\"", "\\\"")
+        return .RunInTerminal("ssh -t ${powershell_quoted(host)} ${powershell_quoted(there)}")
+    }
     .RunInTerminal(if host.len() == 0u64 { go } else { "ssh -t ${shell_quoted(host)} ${shell_quoted("$go && exec \"$$SHELL\" -l")}" })
 }
 
