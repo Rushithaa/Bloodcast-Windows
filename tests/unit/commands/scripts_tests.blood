@@ -7,6 +7,7 @@ priv fn script(text: str) -> Script {
     got ?? Script { name: "none", file: "" }
 }
 
+@tag("posix")
 test "the comments at the top of a script say what it is" {
     let c = script("#!/bin/bash\n\n# Required parameters:\n# @raycast.schemaVersion 1\n# @raycast.title Back up  photos\n# @raycast.mode compact\n# @raycast.packageName Photos\n#   @raycast.icon 📷\n# @raycast.description Copies them\n# @raycast.needsConfirmation true\n# @raycast.author Ann\n\ncp a b\n")
     assert c.name == "Back up photos" && c.note == "Photos" && c.icon == "📷" && c.about == "Copies them" && c.confirm && c.printed is .Told && c.asks.len() == 0u64
@@ -27,6 +28,7 @@ test "a script without comments has the name of its file" {
     assert read_script("/s", "x.sh", "", false, "/me", mut bad) is .Some(c) && c.note == "Script"
 }
 
+@tag("posix")
 test "what is no script is left out" {
     let bad: Vec<str> = []
     for (file, runs, there) in [("README.md", false, false), ("photo.jpg", true, false), ("notes", false, false), ("tool", true, true), ("run.sh", false, true), ("a.applescript", false, true)] { assert (read_script("/s", file, "hello", runs, "/me", mut bad) is .Some(_)) == there }
@@ -37,6 +39,7 @@ test "what is no script is left out" {
     assert bad.len() == 0u64
 }
 
+@tag("posix")
 test "a script runs where it says" {
     for (said, to) in [("~", "/me"), ("~/Music", "/me/Music"), ("/tmp", "/tmp"), ("..", "/me/scripts/work/.."), ("data", "/me/scripts/work/data")] {
         assert script("# @raycast.currentDirectoryPath $said\n").command.starts_with("cd '$to' && ")
@@ -68,6 +71,7 @@ test "a script has its own icon" {
     assert row_art(s.results[0], false).kind is .Glyph && row_art(s.results[0], false).name == "terminal" && row_art(s.results[0], false).tile
 }
 
+@tag("posix")
 test "a script asks for what it needs" {
     let s = script_desk("# @raycast.title Look up\n# @raycast.mode silent\n# @raycast.argument1 { \"type\": \"text\", \"placeholder\": \"Word\", \"percentEncoded\": true }\n# @raycast.argument2 {\"type\":\"dropdown\",\"placeholder\":\"In\",\"data\":[{\"title\":\"English\",\"value\":\"en\"},{\"title\":\"German\",\"value\":\"de\"}]}\n# @raycast.argument3 { \"type\": \"text\", \"placeholder\": \"How\", \"optional\": true }\n")
     assert s.results[0].title == "Look up" && primary_label(s, s.results[0]) == "Run"
@@ -268,6 +272,7 @@ test "a scripts folder that links back to itself shows each script once" {
     }
 }
 
+@tag("posix")
 test "a new script asks for a name and says how it begins" {
     let s = State { home: "/me" }
     s.scripts = [script("# @raycast.title Say Hi\n")]

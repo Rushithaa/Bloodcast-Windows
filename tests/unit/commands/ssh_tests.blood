@@ -104,6 +104,7 @@ test "any other computer can be typed" {
     assert listed(s) == ""
 }
 
+@tag("posix")
 test "a server is typed with its port, its user and its key" {
     for (typed, line) in [("root@10.0.0.5 -p 2222", "-p 2222 root@10.0.0.5"), ("-p 2222 root@10.0.0.5", "-p 2222 root@10.0.0.5"), ("root@10.0.0.5:2222", "-p 2222 root@10.0.0.5"), ("-i ~/.ssh/key me@nas", "-i ~/'.ssh/key' me@nas"), ("nas -l me", "-l me nas"), ("::1", "::1"), ("nas", "nas")] {
         assert (if server_line(typed) is .Some(s) { s.1 } else { "" }) == line
