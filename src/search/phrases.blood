@@ -315,7 +315,7 @@ pub fn can_hide(s: State) -> bool { s.os is .Mac || s.windows.powers & CAN_MINIM
 priv fn has_view(s: State, mode: Mode) -> bool {
     match mode {
         .Windows => s.windows.powers & CAN_LIST != 0u64
-        .Menus => s.os is .Mac
+        .Menus => !(s.os is .Linux)
         _ => true
     }
 }

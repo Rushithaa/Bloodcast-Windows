@@ -244,6 +244,14 @@ Bloodcast is signed ad hoc, so macOS forgets this after each update and you have
 - **The search turns into Settings** on X11, Sway and KDE Plasma. Elsewhere one fades into the other.
 - **The videos** in What’s New play when GStreamer and its good plugins are installed. Otherwise you see a picture, and a click opens the video in your browser.
 
+## On Windows
+
+- **The shortcut** is Alt+Space, which opens a window's menu in other apps. Choose another one in Settings if you miss that.
+- **Your files** are in `%APPDATA%\Bloodcast`.
+- **Commands** run in Windows PowerShell, also the `shell` lines in `commands.tsv`. A value you typed or copied is always passed as text, never as a part of the command.
+- **Scripts** can be `.ps1`, `.bat`, `.cmd`, `.py`, `.js`, `.rb`, `.pl`, `.php`, `.lua` and `.sh`, as long as what runs them is installed and found by its name. Batch files can't ask for anything.
+- **Who can read your files** is up to your user folder: Windows gives others no access to it unless you do.
+
 ## Your files
 
 Everything is in `~/.bloodcast/`, created on first run. Type `New Note`, `New Snippet`, `New Link` or `New Script` in the search to add one. To change one, choose Edit in Cmd+K. Move to Trash is there too, and asks first for a note or a snippet. Edit in Settings, Search opens `commands.tsv` right there: Cmd+S saves it, and a line with a mistake turns red. An edit in another app, or a file that is synced or put back from a backup, counts from the next opening on, and at once with Cmd+R. An extension that you edit needs Cmd+R. A file or line that Bloodcast can't read is named in Settings, Search, and never written over.

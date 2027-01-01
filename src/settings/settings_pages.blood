@@ -93,12 +93,12 @@ priv fn general_groups(s: State) -> Vec<FormGroup> {
     ]
     out.push(FormGroup { rows: [
         FormRow { key: "login", title: "Open at login", sub: login, bad: s.pane.login == 2u64 || s.pane.login == 4u64, also: "start startup launch", controls: if s.pane.login >= 3u64 { [] } else { [Control.Toggle { key: "login", on: s.pane.login != 0u64 }] } }
-        FormRow { key: "menu_bar", title: s.os.pick("Show in the menu bar", "Show in the system tray"), sub: if s.pane.no_tray { "This desktop has none. On GNOME, the AppIndicator extension adds one" } else { "A bolt that opens Bloodcast, a view or Settings" }, also: "icon", controls: [switch_of(s.prefs, .MenuBar)] }
+        FormRow { key: "menu_bar", title: s.os.pick("Show in the menu bar", "Show in the system tray"), sub: if s.pane.no_tray && s.os is .Windows { "Windows did not take the icon" } else if s.pane.no_tray { "This desktop has none. On GNOME, the AppIndicator extension adds one" } else { "A bolt that opens Bloodcast, a view or Settings" }, also: "icon", controls: [switch_of(s.prefs, .MenuBar)] }
         FormRow { key: "paste", title: "Paste into other apps", sub: paste_line(s), also: "permission accessibility windows media keys", controls: [Control.Toggle { key: "switch:paste", on: pastes(s) }] }
     ] })
     let words: Vec<FormRow> = []
     // With one layout there is nothing to choose.
-    if s.os is .Mac && (s.pane.input_sources.len() > 1u64 || s.prefs.input_source != "keep") {
+    if !(s.os is .Linux) && (s.pane.input_sources.len() > 1u64 || s.prefs.input_source != "keep") {
         let sources: Vec<(str, str)> = [("keep", "Keep current"), ("latin", "Switch to Latin")]
         for entry in s.pane.input_sources { sources.push(entry.clone()) }
         if !sources.any(|entry| entry.0 == s.prefs.input_source) {

@@ -3,21 +3,7 @@
 #include <exdisp.h>
 #include <servprov.h>
 #include <shobjidl.h>
-// In C that header defines its numbers in every file that includes it, and two such files don't link. These are the ones used here.
-#define __UIA_PatternIds_MODULE_DEFINED__
-#define __UIA_EventIds_MODULE_DEFINED__
-#define __UIA_PropertyIds_MODULE_DEFINED__
-#define __UIA_TextAttributeIds_MODULE_DEFINED__
-#define __UIA_ControlTypeIds_MODULE_DEFINED__
-#define __UIA_AnnotationTypes_MODULE_DEFINED__
-#define __UIA_StyleIds_MODULE_DEFINED__
-#define __UIA_LandmarkTypeIds_MODULE_DEFINED__
-#define __UIA_HeadingLevelIds_MODULE_DEFINED__
-#define __UIA_ChangeIds_MODULE_DEFINED__
-#define __UIA_MetadataIds_MODULE_DEFINED__
-#define __UIA_OtherConstants_MODULE_DEFINED__
-#include <uiautomationclient.h>
-enum { UIA_TextPatternId = 10014, UIA_IsPasswordPropertyId = 30019, UIA_IsTextPatternAvailablePropertyId = 30040 };
+#include "uia.h"
 
 // How long an app may take to tell what is selected, in milliseconds, and how long it all may take when it has to copy. How long a copy may
 // take, how long the text of it may come after, and for how long a later one is still taken off the clipboard.

@@ -211,10 +211,9 @@ fn draw_setup(s: State, mut v: ui.View<Msg>) {
     let soft = if more { ink_of(base, 0.72, 0.80) } else { ink_of(base, 0.36, 0.60) }
     let quiet = quiet_ink(s, base)
     let over = wash(base, 0.024, 0.05)
-    let scrim = if s.native_glass || !(s.os is .Mac) { ui.Color.clear() } else if base is .Dark { ui.Color.srgb(14u8, 11u8, 11u8, scrim_alpha(s)) } else { ui.Color.srgb(248u8, 247u8, 248u8, scrim_alpha(s)) }
     // Each step rises a little as it comes in.
     let come = arrived(v.spring("setup_${s.shows}", s.setup.steps.to_f32(), ui.motion.SWIFT), s.setup.steps)
-    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(scrim) }) }) { mut v =>
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: v.style(panel_style(s)) }) { mut v =>
         v.key(ui.KeyIn.Enter, ui.Mods {}, .Setup(.Next))
         v.spacer("came", .Fixed { pt: CAME_W * come }, .Fixed { pt: 1.0 })
         v.key(ui.KeyIn.Escape, ui.Mods {}, if s.pane.sure is .Some(_) { .Pane(.StopRecording) } else { .Setup(.Skip) })
