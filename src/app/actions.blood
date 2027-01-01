@@ -335,10 +335,11 @@ fn save_snippet(mut s: State, wanted: str, text: str) needs { Native, std.sys.Fs
 /// Begin a script called `name` and open it to be written.
 fn make_script(mut s: State, name: str) needs { Native, std.sys.Fs, std.sys.Env } {
     let base = script_file_of(name)
+    let dot = base.len() - if s.os is .Windows { 4u64 } else { 3u64 }
     let file = base.clone()
     let n: u64 = 2
     while n < 100u64 && (std.sys.Fs.exists(own_path("scripts/$file")) ?? false) {
-        file = "${base[0u64..base.len() - 3u64]}-$n.sh"
+        file = "${base[0u64..dot]}-$n${base[dot..]}"
         n += 1u64
     }
     let made = try std.sys.Fs.make_dir_all(own_path("scripts"))
