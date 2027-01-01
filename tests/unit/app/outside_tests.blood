@@ -142,6 +142,7 @@ test "files edited outside are noticed once at the next opening" {
     }
 }
 
+@tag("posix")
 test "a file rewritten in place with the same size and its old date is noticed, and a folder in its place is not read" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let tmp = std.r#test.TempDir.new()?

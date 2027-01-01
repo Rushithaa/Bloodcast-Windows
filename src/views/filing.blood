@@ -122,6 +122,7 @@ pub fn chosen_folder(s: State) -> str {
 ///
 /// A copy has a hidden name until it is whole, also on the way to another disk, where the original goes last.
 pub fn filing_script(os: Os, deal: Deal, from: str, to: str) -> str {
+    if os is .Windows { return windows_filing_script(deal, from, to) }
     let stat = os.pick("/usr/bin/stat -f", "stat -c")
     // Another one from the PATH may not know the flags of a Mac.
     let find = os.pick("/usr/bin/find", "find")
