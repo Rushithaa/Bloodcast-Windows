@@ -456,7 +456,7 @@ pub fn map_link(link: str) -> Mapped {
     if text.count("{argument}") > 1u64 { out = out.replace(QUERY_MARK, "{argument}") }
     let filled = has_marks(out)
     let file = low.starts_with("file:")
-    let path = file || out.starts_with("/") || out.starts_with("~")
+    let path = file || is_rooted(out) || out.starts_with("~")
     if filled && (path || !starts_safely(pieces)) { return Mapped { bad: "What is filled in would decide what it opens" } }
     if file {
         let .Some(there) = file_path(out) else { return Mapped { bad: "It is not a file on ${this_os().pick("this Mac", "this computer")}" } }

@@ -683,7 +683,7 @@ pub fn kind_name(item: ResultItem) -> str {
             .Go(_) => "View"
             .Ask(a) => if a.what.then is .Open && !(a.what.into is .Path) { "Link" } else { "Command" }
             .Fill(t) => if t.then is .Open && !(t.into is .Path) { "Link" } else { "Command" }
-            .Open(what) => if what.starts_with("/") { "Command" } else { "Link" }
+            .Open(what) => if is_rooted(what) { "Command" } else { "Link" }
             .RunShell(sh) => if runs_shortcut(sh) { "Shortcut" } else { "Command" }
             _ => "Command"
         }
@@ -691,7 +691,7 @@ pub fn kind_name(item: ResultItem) -> str {
 }
 
 /// Settings draws no emoji.
-fn setting_icon(item: ResultItem) -> str { if is_script(item) && !item.payload.starts_with("/") { "terminal" } else { item.payload.clone() } }
+fn setting_icon(item: ResultItem) -> str { if is_script(item) && !is_rooted(item.payload) { "terminal" } else { item.payload.clone() } }
 
 priv fn is_shown(shown: u64, item: ResultItem) -> bool {
     match shown {
@@ -911,7 +911,7 @@ pub fn pane_event(s: State, key: str, value: str) -> Option<PaneMsg> {
         "import_cancel" => .Some(.Import(.Cancel))
         "import_undo" => .Some(.Dangerous(.UndoImport))
         // A Mac opens its own editor itself.
-        "edit_commands" => .Some(if s.os is .Linux { .Write { msg: .Open("$dir/commands.tsv"), cell: 0.0 } } else { .Do(.Edit("$dir/commands.tsv")) })
+        "edit_commands" => .Some(if !(s.os is .Mac) { .Write { msg: .Open("$dir/commands.tsv"), cell: 0.0 } } else { .Do(.Edit("$dir/commands.tsv")) })
         "open_scripts" => .Some(.Do(.Open("$dir/scripts")))
         "open_snippets" => .Some(.Do(.Open("$dir/snippets")))
         "open_notes" => .Some(.Do(.Open("$dir/notes")))

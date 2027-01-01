@@ -178,7 +178,7 @@ pub fn take_processes(mut s: State, told: str, now: u64) {
     for p in by_app(all, s.running) {
         if session.contains(p.pid) { continue }
         let q = p.clone()
-        if s.os is .Linux {
+        if !(s.os is .Mac) {
             // Its name stays the same.
             let was = known.get(q.pid) ?? s.processes.all.len()
             if was < s.processes.all.len() && s.processes.all[was].path == q.path {

@@ -18,6 +18,6 @@ pub const TYPE_NAME: u8 = 22u8
 
 /// Give the window these letters, again after another language was chosen. Linux has its own for them already.
 fn set_type(mut sh: ui.Window, os: Os) needs { ui.WindowHost } {
-    if os is .Linux { return }
+    if !(os is .Mac) { return }
     for face in TYPE_TEXT..TYPE_NAME + 1u8 { let _ = sh.font(face, "Bloodcast ${face - TYPE_TEXT}", 0u8) }
 }

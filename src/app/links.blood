@@ -61,7 +61,7 @@ pub fn wanted_by(asked: str) -> Wanted {
 pub fn open_wanted(mut s: State, asked: str) {
     let w = wanted_by(asked)
     // Few apps on Linux let others see their menus.
-    if w.mode is .Menus && s.os is .Linux { w = Wanted { unknown: "menus" } }
+    if w.mode is .Menus && !(s.os is .Mac) { w = Wanted { unknown: "menus" } }
     s.dirty = true
     if w.news {
         s.action = if notes_row(s) is .Some(r) { r.action.clone() } else { .Open(RELEASES_URL) }

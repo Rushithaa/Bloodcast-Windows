@@ -75,7 +75,7 @@ priv fn said_of(told: Vec<(str, str)>, key: str) -> str { if told.find_index(|t|
 priv fn runner_of(name: str, text: str, told: bool) -> Option<str> {
     if text.starts_with("#!") {
         let line = text[2u64..text.find("\n") ?? text.len()].trim()
-        if line.starts_with("/") { return .Some(line) }
+        if is_rooted(line) { return .Some(line) }
     }
     for (end, by) in [("sh", "/bin/sh"), ("bash", "/usr/bin/env bash"), ("zsh", "/usr/bin/env zsh"), ("fish", "/usr/bin/env fish"), ("py", "/usr/bin/env python3"), ("js", "/usr/bin/env node"), ("mjs", "/usr/bin/env node"), ("rb", "/usr/bin/env ruby"), ("pl", "/usr/bin/env perl"), ("php", "/usr/bin/env php"), ("lua", "/usr/bin/env lua"), ("swift", "/usr/bin/env swift"), ("applescript", "/usr/bin/osascript"), ("scpt", "/usr/bin/osascript")] {
         if ends_with_ci(name, ".$end") { return .Some(by.clone()) }
@@ -125,7 +125,7 @@ priv fn read_ask(text: str) -> Option<ScriptAsk> {
 /// The folder that a script wants to run in: its own, unless it says so.
 priv fn place_of(folder: str, said: str, home: str) -> str {
     let to = said.trim()
-    if to.len() == 0u64 { folder.clone() } else if to == "~" || to.starts_with("~/") { "$home${to[1u64..]}" } else if to.starts_with("/") { to } else { std.path.join(folder, to) }
+    if to.len() == 0u64 { folder.clone() } else if to == "~" || to.starts_with("~/") { "$home${to[1u64..]}" } else if is_rooted(to) { to } else { std.path.join(folder, to) }
 }
 
 /// Read the script `file`, which is in `folder`, from its `text`. `runs` says that it may be run as it is. Returns `None`
@@ -145,9 +145,9 @@ pub fn read_script(folder: str, file: str, text: str, runs: bool, home: str, mut
     let mode = std.text.ascii_lower_str(said_of(told, "mode"))
     out.printed = if mode == "silent" || mode == "compact" { .Told } else if mode == "inline" { .InRow } else { .Shown }
     let at = std.path.join(folder, file)[0u64..path.len() - name.len() - 1u64].clone()
-    if out.icon.contains(".") && !out.icon.starts_with("/") && !out.icon.contains("://") { out.icon = place_of(at, out.icon, home) }
+    if out.icon.contains(".") && !is_rooted(out.icon) && !out.icon.contains("://") { out.icon = place_of(at, out.icon, home) }
     // Nothing is fetched for an icon, and a word is none.
-    if out.icon.contains("://") || (!out.icon.starts_with("/") && out.icon.len() > 0u64 && out.icon.byte(0u64) < 128u8) { out.icon = "" }
+    if out.icon.contains("://") || (!is_rooted(out.icon) && out.icon.len() > 0u64 && out.icon.byte(0u64) < 128u8) { out.icon = "" }
     for i in 1..4 {
         let ask = said_of(told, "argument$i")
         if ask.len() == 0u64 { break }

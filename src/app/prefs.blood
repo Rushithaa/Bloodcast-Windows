@@ -12,7 +12,7 @@ pub fn default_skip(os: Os) -> str { os.pick("Passwords, Keychain Access", "KeeP
 /// The apps that are never kept on this system, when a shared settings file still names the default ones of the other.
 pub fn skip_for(os: Os, values: Vec<str>) -> Vec<str> {
     let own = names_of(default_skip(os))
-    let other = names_of(default_skip(if os is .Linux { .Mac } else { .Linux }))
+    let other = names_of(default_skip(if !(os is .Mac) { .Mac } else { .Linux }))
     if other.len() > 0u64 && other.all(|n| values.contains(n)) {
         let out = own
         for v in values { if !other.contains(v) && !out.contains(v) { out.push(v.clone()) } }
@@ -23,7 +23,7 @@ pub fn skip_for(os: Os, values: Vec<str>) -> Vec<str> {
 
 /// The settings file to start with.
 pub fn default_settings(os: Os) -> str {
-    if !(os is .Linux) { return "$SETTINGS#\n# Whether Bloodcast is light or dark: auto goes by the system.\nappearance = auto\n#\n# Open as the whole window: off. Or as a search bar that unfolds when you type: list has the views\n# behind its magnifying glass, and bubbles has these of them beside it, in this order: clipboard, files,\n# screenshots, snippets, emoji and apps.\nsearch_bar = off\nbubbles = clipboard, files, screenshots\n" }
+    if os is .Mac { return "$SETTINGS#\n# Whether Bloodcast is light or dark: auto goes by the system.\nappearance = auto\n#\n# Open as the whole window: off. Or as a search bar that unfolds when you type: list has the views\n# behind its magnifying glass, and bubbles has these of them beside it, in this order: clipboard, files,\n# screenshots, snippets, emoji and apps.\nsearch_bar = off\nbubbles = clipboard, files, screenshots\n" }
     let out = SETTINGS.replace("Cmd+", "Ctrl+").replace("of cmd, option, ctrl", "of super, alt, ctrl").replace("option+space", "alt+space")
     out = out.replace(default_skip(.Mac), default_skip(.Linux)).replace("or mac.", "or mac, which is this whole computer.")
     out = out.replace("#\n# The keyboard layout for the search on a Mac: keep, latin or the ID of one.\ninput_source = keep\n", "")
@@ -126,7 +126,7 @@ pub fn skip_name(app: str) -> str { app.replace(",", " ").replace("\n", " ").tri
 /// How the settings file names a folder, or `""` for one that can't stand there: the home folder itself, and one with a colon.
 pub fn left_name(path: str, home: str) -> str {
     let bare = std.text.strip_suffix(path.trim(), "/") ?? path.trim()
-    if !bare.starts_with("/") || bare.contains(":") || bare.contains("\n") || bare == home { return "" }
+    if !is_rooted(bare) || bare.contains(":") || bare.contains("\n") || bare == home { return "" }
     if home.len() > 0u64 && bare.starts_with("$home/") { "~${bare[home.len()..]}" } else { bare.clone() }
 }
 
@@ -469,7 +469,7 @@ priv fn folders_of(text: str, mut problems: Vec<str>) -> Vec<str> {
     for part in text.replace(", ~/", ":~/").replace(", /", ":/").split(":") {
         let folder = part.trim()
         while folder.len() > 1u64 && folder.ends_with("/") { folder = folder[0u64..folder.len() - 1u64].clone() }
-        if folder.starts_with("/") || folder.starts_with("~/") { out.push(folder) } else if folder.len() > 0u64 {
+        if is_rooted(folder) || folder.starts_with("~/") { out.push(folder) } else if folder.len() > 0u64 {
             problems.push("settings.txt: files_skip should be folders such as ~/Work, with : between them")
         }
     }

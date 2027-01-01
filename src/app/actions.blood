@@ -47,7 +47,7 @@ fn was_copied(mut s: State, ok: bool, problem: str) needs { Native } {
 
 /// What to call something that is opened, in a message.
 pub fn open_name(what: str) -> str {
-    if !what.starts_with("/") { return "The link" }
+    if !is_rooted(what) { return "The link" }
     let parts = what.split("/")
     let file = parts[parts.len() - 1u64].clone()
     std.text.strip_suffix(file, ".app") ?? std.text.strip_suffix(file, ".desktop") ?? file
@@ -93,7 +93,7 @@ fn open_thing(mut s: State, what: str, as_text: bool) needs { Native } {
     let name = name_of(s, what)
     let run = Native.open(if as_text { 1u64 } else { 0u64 }, what)
     if run > 0u64 { started(mut s, run, name, .Opening) }
-    finish(mut s, run > 0u64, if what.starts_with("/") { gone(what) } else { "No app opens this link" })
+    finish(mut s, run > 0u64, if is_rooted(what) { gone(what) } else { "No app opens this link" })
 }
 
 /// How `locale` writes dates, or the user when it is `""`. `None` for one that the system doesn't know.
@@ -137,7 +137,7 @@ fn copies_for(s: State, pieces: Vec<Piece>) -> Result<Vec<str>, str> needs { Nat
 }
 
 /// Whether `path` is that of a file, and nothing is there.
-priv fn is_gone(path: str) -> bool needs { Native } { path.starts_with("/") && Native.file_ready(PATH_CHOSEN, path) == 2u64 }
+priv fn is_gone(path: str) -> bool needs { Native } { is_rooted(path) && Native.file_ready(PATH_CHOSEN, path) == 2u64 }
 
 /// Something chosen that has to wait: for a text from another app, selected or copied there, which has yet to hand it over, or for
 /// the disk of a file.
@@ -172,7 +172,7 @@ pub fn file_for(act: Action) -> Option<(u64, str)> {
         .CopyFile(p) | .PasteFile(p) => (PATH_COPIED, p.clone())
         _ => return .None
     }
-    if path.starts_with("/") { .Some((why, path)) } else { .None }
+    if is_rooted(path) { .Some((why, path)) } else { .None }
 }
 
 /// Whether everything that `act` waits for is there: 0 not yet, 1 yes, or 2 when it does not answer.

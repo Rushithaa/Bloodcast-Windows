@@ -9,7 +9,7 @@ const PEEK_BYTES: u64 = 65536
 const PEEK_CHARS: u64 = 12000
 
 /// Whether the palette itself shows the selected file large.
-pub fn previewing(s: State) -> bool { s.os is .Linux && s.look.peek && selected_file(s).len() > 0u64 }
+pub fn previewing(s: State) -> bool { !(s.os is .Mac) && s.look.peek && selected_file(s).len() > 0u64 }
 
 pub fn peek_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .Thumb, name: item.payload.clone(), size: PEEK_W, tall: PEEK_H } }
 

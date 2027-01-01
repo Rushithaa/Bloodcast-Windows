@@ -20,12 +20,12 @@ pub fn may_save_in(e: Extension, path: str, home: str) -> bool {
         let f = std.text.strip_prefix(n, "folder ") ?? ""
         let bare = std.text.strip_suffix(f, SAVES) ?? (std.text.strip_suffix(f, " write") ?? "")
         let named = whole_path(if bare.starts_with("{") { set_folder(e, bare) } else { bare }, home)
-        named.starts_with("/") && (named == full || lies_in(full, named))
+        is_rooted(named) && (named == full || lies_in(full, named))
     })
 }
 
 /// Whether files of the user's lie at `path`, and nothing that is started from there.
-priv fn is_place_for_files(path: str, home: str) -> bool { path.starts_with("/") && !is_all_files(path, home) && !starts_things(path, home) }
+priv fn is_place_for_files(path: str, home: str) -> bool { is_rooted(path) && !is_all_files(path, home) && !starts_things(path, home) }
 
 priv fn whole_path(path: str, home: str) -> str {
     let all = if path == "~" || path.starts_with("~/") { "$home${path[1u64..]}" } else { path.clone() }
@@ -52,6 +52,6 @@ fn place_to_save(s: State, e: Extension, w: Want, t: Thinking) -> Option<str> ne
 /// two that a database has beside it.
 pub fn lock_for_tool(e: Extension, home: str, kept: str, chosen: Vec<str>) -> str {
     let out = "w$kept\0${folders_for(e, home)}"
-    for f in chosen { if f.starts_with("/") && !f.contains("\0") { out.push("r$f\0r$f-wal\0r$f-shm\0") } }
+    for f in chosen { if is_rooted(f) && !f.contains("\0") { out.push("r$f\0r$f-wal\0r$f-shm\0") } }
     out
 }

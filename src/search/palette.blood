@@ -369,7 +369,7 @@ fn load_all(mut s: State) needs { Native, std.sys.Fs, std.sys.Env } {
     s.own_dir = config_dir()
     s.apps = scan_apps(s)
     s.folders = scan_folders(s.os, s.home)
-    s.system = builtin_system(s.os, if s.os is .Linux { this_desk() } else { Desk {} })
+    s.system = builtin_system(s.os, if !(s.os is .Mac) { this_desk() } else { Desk {} })
     s.settings = scan_panes(s.os)
     reload_files(mut s)
     let unread: Vec<str> = []

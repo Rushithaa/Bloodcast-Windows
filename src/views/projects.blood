@@ -127,7 +127,7 @@ pub fn project_at(uri: str, home: str, scheme: str) -> Option<Project> {
         project.link = "$scheme://vscode-remote/$whole${rest[slash..]}"
     } else { return .None }
     let path = std.text.strip_suffix(project.path, "/") ?? project.path
-    if !path.starts_with("/") || path.contains("\n") || path.contains("\0") { return .None }
+    if !is_rooted(path) || path.contains("\n") || path.contains("\0") { return .None }
     project.name = one_line(project_name(path), 200u64)
     project.path = path.clone()
     project.place = if project.host.len() > 0u64 { "${project.host} · $path" } else { in_home(path, home) }
@@ -157,7 +157,7 @@ pub fn listed_projects(text: str, home: str) -> Vec<Project> {
         let end = parts[i].find("\"") ?? 0u64
         let path = parts[i][0u64..end].clone().replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
         if path.starts_with("$$USER_HOME$$") { path = "$home${path[11u64..]}" }
-        if !path.starts_with("/") || path.contains("\n") || parts[i].contains("hidden=\"true\"") { continue }
+        if !is_rooted(path) || path.contains("\n") || parts[i].contains("hidden=\"true\"") { continue }
         let at: i64 = 0
         for name in ["projectOpenTimestamp", "activationTimestamp"] {
             let mark = "name=\"$name\" value=\""
@@ -239,7 +239,7 @@ pub fn read_projects(os: Os, home: str, apps: Vec<AppEntry>) -> Vec<Project> nee
         }
     }
     let bases: Vec<str> = [base.clone()]
-    if os is .Linux {
+    if !(os is .Mac) {
         // Those from Flathub have a folder of their own here as well.
         let own: Vec<std.sys.DirEntry> = std.sys.Fs.list(std.path.join(home, ".var/app")) ?? []
         for e in own { if e.name.starts_with("com.jetbrains.") || e.name.starts_with("com.google.AndroidStudio") { bases.push("$home/.var/app/${e.name}/config") } }

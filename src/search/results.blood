@@ -420,16 +420,16 @@ priv fn add_builtin(mut out: Vec<ResultItem>, s: State, f: Search) {
         if (c.kind == "new-snippet" && !s.prefs.snippets) || (c.kind == "new-note" && !s.prefs.notes) || (c.kind == "new-link" || c.kind == "new-script") && !s.prefs.commands { continue }
         if c.kind == "windows" && s.windows.powers & CAN_LIST == 0u64 { continue }
         // Few apps on Linux let others see their menus.
-        if c.kind == "menus" && s.os is .Linux { continue }
+        if c.kind == "menus" && !(s.os is .Mac) { continue }
         if c.kind == "downloads" && !(s.folders.any(|d| d.name == "Downloads" || d.words.starts_with("Downloads"))) { continue }
         // Only the views are worth remembering: the rest is housekeeping.
         let view = view_named(c.kind) is .Some(_)
         let key = if view || c.kind == "downloads" || c.kind == "command" { "view:${c.kind}" } else { "" }
         let .Some(score) = rank(f, own_score(f, s, c.name, command_words(c.kind)), match c.kind {
             // On Linux most file managers are called that too, and are meant more often.
-            "files" => if s.os is .Linux && s.apps.any(|a| a.name == c.name) { -10 } else { 5 }
+            "files" => if !(s.os is .Mac) && s.apps.any(|a| a.name == c.name) { -10 } else { 5 }
             // So is a terminal there, whatever it is called.
-            "command" => if s.os is .Linux && find_ci(f.q, "terminal", 0u64) == .Some(0u64) { -200 } else { -10 }
+            "command" => if !(s.os is .Mac) && find_ci(f.q, "terminal", 0u64) == .Some(0u64) { -200 } else { -10 }
             "clipboard" | "screenshots" | "snippets" | "emoji" => 5
             // First of those that are called Bloodcast.
             "settings" => -5

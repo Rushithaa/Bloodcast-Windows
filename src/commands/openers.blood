@@ -6,8 +6,8 @@ pub fn asks_app(s: State) -> bool { is_extending(s) && is_asking(s) && question(
 
 /// The apps that the user chose for `e`: in its settings, and in what was `answered` just now.
 priv fn chosen_apps(e: Extension, answered: Vec<str>) -> Vec<str> {
-    let out = [x.value.clone() for x in e.settings if x.kind is "app" | "browser" && x.value.starts_with("/")]
-    for a in answered { if a.starts_with("/") { out.push(a.clone()) } }
+    let out = [x.value.clone() for x in e.settings if x.kind is "app" | "browser" && is_rooted(x.value)]
+    for a in answered { if is_rooted(a) { out.push(a.clone()) } }
     out
 }
 

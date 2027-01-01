@@ -78,7 +78,7 @@ pub fn read_hosts(mut out: Vec<SshHost>, mut now: Vec<u64>, text: str) -> Vec<(s
 
 /// The files that `include` stands for: one, or those of a folder that fit a `*` in the last part.
 priv fn included(dir: str, home: str, include: str) -> Vec<str> needs { std.sys.Fs } {
-    let path = if include.starts_with("~/") { "$home${include[1u64..]}" } else if include.starts_with("/") { include.clone() } else { "$dir/$include" }
+    let path = if include.starts_with("~/") { "$home${include[1u64..]}" } else if is_rooted(include) { include.clone() } else { "$dir/$include" }
     let last = file_name(path)
     if !last.contains("*") { return [path] }
     let ends = last.split("*")

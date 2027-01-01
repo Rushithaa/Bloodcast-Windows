@@ -16,7 +16,7 @@ fn refresh_pane(mut s: State) needs { Native } {
     ask_reader(mut s)
     s.pane.denied = Native.clipboard_denied() == 1u64
     s.pane.no_calendar = s.prefs.calendar && !s.sandbox && !s.pane.asks_calendar && Native.events_right() != 1u64
-    s.pane.no_tray = s.os is .Linux && s.prefs.menu_bar && Native.menu_icon(if s.paused { 2u64 } else { 1u64 }) == 0u64
+    s.pane.no_tray = !(s.os is .Mac) && s.prefs.menu_bar && Native.menu_icon(if s.paused { 2u64 } else { 1u64 }) == 0u64
     s.dirty = true
 }
 
@@ -63,7 +63,7 @@ fn open_pane(mut s: State) needs { Native } {
         settle_bindings(mut s)
     }
     refresh_pane(mut s)
-    if !(s.os is .Linux) { Native.form_open(form(s)) }
+    if s.os is .Mac { Native.form_open(form(s)) }
 }
 
 /// Do what the window says with `key` and `value`.
@@ -119,7 +119,7 @@ fn poll_import(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Nat
         let p = s.pane.importing
         if p.locked.len() > 0u64 {
             Native.form_ask_words(open_name(p.locked), if p.wrong { 1 } else { 0 })
-            if s.os is .Linux { s.pane.touch.seek = control_id(s, "import_words") }
+            if !(s.os is .Mac) { s.pane.touch.seek = control_id(s, "import_words") }
         }
         s.dirty = true
     }

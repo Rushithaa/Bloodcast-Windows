@@ -450,10 +450,10 @@ priv fn safe_address(to: str) -> bool {
 /// and the apps that are installed. Any other is shown in its folder, where the user sees what it is.
 fn opening_of(s: State, what: str) -> Action {
     let to = open_target(what, s.home)
-    if !to.starts_with("/") { return if safe_address(to) { .Open(to) } else { .None } }
+    if !is_rooted(to) { return if safe_address(to) { .Open(to) } else { .None } }
     let name = (to.split("/")[to.split("/").len() - 1u64]).lower()
     let kind = name.split(".")[name.split(".").len() - 1u64]
-    let app = !to.contains("/..") && if s.os is .Linux { to.starts_with("/usr/share/applications/") && kind == "desktop" } else { kind == "app" && (["/Applications/", "/System/Applications/", "/System/Library/CoreServices/"].any(|p| to.starts_with(p)) || (std.text.strip_prefix(to, s.home) ?? "").starts_with("/Applications/")) }
+    let app = !to.contains("/..") && if !(s.os is .Mac) { to.starts_with("/usr/share/applications/") && kind == "desktop" } else { kind == "app" && (["/Applications/", "/System/Applications/", "/System/Library/CoreServices/"].any(|p| to.starts_with(p)) || (std.text.strip_prefix(to, s.home) ?? "").starts_with("/Applications/")) }
     if app || (name.contains(".") && DOCUMENTS.contains(" $kind ")) { .Open(to) } else { .Reveal(to) }
 }
 

@@ -132,7 +132,7 @@ priv fn held_by_acts(acts: Vec<ExtensionAct>, title: str) -> str {
     title.clone()
 }
 
-priv fn file_held(path: str) -> Option<Passed> { if path.starts_with("/") { .Some(Passed { text: path.clone(), files: true }) } else { .None } }
+priv fn file_held(path: str) -> Option<Passed> { if is_rooted(path) { .Some(Passed { text: path.clone(), files: true }) } else { .None } }
 
 /// What can be handed on from `item`, or `None`.
 pub fn held_in(s: State, item: ResultItem) -> Option<Passed> {

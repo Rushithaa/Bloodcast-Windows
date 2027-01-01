@@ -55,7 +55,7 @@ priv const BEGUN_SETTING_SCORE: i64 = 100
 fn add_own_settings(mut out: Vec<ResultItem>, s: State, f: Search) {
     if f.q.len() < 4u64 || f.guess { return }
     for o in OWN_SETTINGS {
-        let title = if s.os is .Linux { o.title.replace("menu bar", "system tray") } else { o.title.clone() }
+        let title = if !(s.os is .Mac) { o.title.replace("menu bar", "system tray") } else { o.title.clone() }
         if o.only is .Some(os) { if os != s.os { continue } }
         // A view of that name is what is meant, and a row that opens this page has it already.
         let named = !out.any(|r| eq_ci(r.title, title) || (r.note.len() == 0u64 && r.action == Action.OpenPage(o.page))) && own_score(f, s, title, "") >= MEANT

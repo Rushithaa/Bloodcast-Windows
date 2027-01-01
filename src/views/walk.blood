@@ -47,7 +47,7 @@ pub fn walk_of(typed: str, home: str) -> Option<Walk> {
         if v.ends_with(sign) { v = v[0u64..v.len() - 1u64].clone() }
         break
     }
-    if !(v.starts_with("~/") || v.starts_with("/")) || v.starts_with("//") || v.len() > 1000u64 || v.contains("\n") { return .None }
+    if !(v.starts_with("~/") || is_rooted(v)) || v.starts_with("//") || v.len() > 1000u64 || v.contains("\n") { return .None }
     v = v.replace("\\ ", " ")
     let at = v.len()
     while v.byte(at - 1u64) != 47u8 { at -= 1u64 }

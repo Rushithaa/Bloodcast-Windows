@@ -166,7 +166,7 @@ fn check_printed_emoji(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs {
             save_palette(mut c, s, p, "32-printed")
             let mine = words_of("")
             // A Linux only knows the languages that were installed.
-            let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { s.os is .Linux }
+            let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { !(s.os is .Mac) }
             expect(mut c, "the system says how dates are written", mine is .Some(_) && french && words_of("xx-XX") is .None && words_of("tlh") is .None)
             let now = moment_of(s)
             let facts = [fact_answer(f, fact_from_system(f), now).text.clone() for f in [Fact.Storage, .Memory, .Uptime, .System, .Name, .Address, .Battery]]

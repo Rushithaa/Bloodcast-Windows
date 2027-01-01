@@ -42,11 +42,11 @@ pub fn pulled(dx: f32, dy: f32) -> bool { dx * dx + dy * dy >= PULL * PULL }
 pub fn load_of(s: State, item: ResultItem) -> Option<Load> {
     if !(s.os is .Mac) || s.setup.on || s.menu.open || is_asking(s) || is_reading(s) { return .None }
     if item.kind is .File | .App {
-        return if item.payload.starts_with("/") { .Some(Load { kind: if item.payload.ends_with(".app") { .App } else { .Files }, what: item.payload.clone(), name: item.title.clone() }) } else { .None }
+        return if is_rooted(item.payload) { .Some(Load { kind: if item.payload.ends_with(".app") { .App } else { .Files }, what: item.payload.clone(), name: item.title.clone() }) } else { .None }
     }
     if project_of(s, item) is .Some(p) {
         // Or it is on another computer.
-        return if p.host.len() == 0u64 && p.path.starts_with("/") { .Some(Load { what: p.path.clone(), name: item.title.clone() }) } else { .None }
+        return if p.host.len() == 0u64 && is_rooted(p.path) { .Some(Load { what: p.path.clone(), name: item.title.clone() }) } else { .None }
     }
     if !(item.kind is .Clipboard) { return .None }
     let .Some(c) = s.clipboard.get_cloned(item.source) else { return .None }

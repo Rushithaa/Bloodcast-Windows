@@ -22,7 +22,7 @@ fn second_action(s: State, item: ResultItem) -> Action {
     if project_of(s, item) is .Some(p) { return if p.host.len() == 0u64 { .Reveal(p.path.clone()) } else { .Copy(p.path.clone()) } }
     if is_script(item) { return .Edit(script_path(s, item)) }
     if note_of(s, item) is .Some(n) { return .Copy(n.text) }
-    if process_of(s, item) is .Some(p) { return .Reveal(if p.app.starts_with("/") { p.app.clone() } else { p.path.clone() }) }
+    if process_of(s, item) is .Some(p) { return .Reveal(if is_rooted(p.app) { p.app.clone() } else { p.path.clone() }) }
     if event_of(s, item) is .Some(e) { return if e.call.len() > 0u64 { .Open(e.call.clone()) } else { .None } }
     let main = action_of(s, item)
     let copy = copying(main)
@@ -108,7 +108,7 @@ pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
     }
     if item.kind is .Command | .Fallback | .Bookmark {
         match main {
-            .Open(what) => if !is_dictionary(item) { first.push(MenuItem { label: if what.starts_with("/") { "Copy Path" } else { "Copy Link" }, act: .Run(.Copy(what.clone())), hint: "⌘↩" }) }
+            .Open(what) => if !is_dictionary(item) { first.push(MenuItem { label: if is_rooted(what) { "Copy Path" } else { "Copy Link" }, act: .Run(.Copy(what.clone())), hint: "⌘↩" }) }
             .RunShell(_) | .Ask(_) if is_script(item) => for m in script_actions(s, item) { first.push(m.clone()) }
             .RunInTerminal(line) => for m in line_actions(line) { first.push(m.clone()) }
             .RunShell(sh) => for m in if is_apple_shortcut(item) { shortcut_actions(item) } else { shell_actions(s, item, sh) } { first.push(m.clone()) }
@@ -232,7 +232,7 @@ priv fn copy_label(s: State, item: ResultItem) -> str {
     if project_of(s, item) is .Some(_) { return "Copy Path" }
     if is_watch(item) { return "Copy Time" }
     match action_of(s, item) {
-        .Open(what) => if what.starts_with("/") { "Copy Path" } else { "Copy Link" }
+        .Open(what) => if is_rooted(what) { "Copy Path" } else { "Copy Link" }
         .RunShell(_) | .RunInTerminal(_) => "Copy Command"
         .Fill(t) => if t.then is .Run { "Copy Command" } else if t.then is .Open { "Copy Link" } else { "Copy" }
         _ => "Copy"

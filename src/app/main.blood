@@ -334,7 +334,7 @@ fn PaletteWindow.takes_over(mut p: PaletteWindow, mut s: State, on: Option<ui.Di
 /// Light or dark, and the color of what is on or chosen, as the user has them now.
 fn PaletteWindow.dress(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native } {
     if !s.headless { s.pane.light = Native.appear(if s.prefs.appearance == "light" { 1u64 } else if s.prefs.appearance == "dark" { 2u64 } else { 0u64 }) == 1u64 }
-    if !s.headless && !(s.os is .Linux) { s.pane.words_light = .Some(s.pane.light) }
+    if !s.headless && s.os is .Mac { s.pane.words_light = .Some(s.pane.light) }
     let accent = if s.headless { s.pane.accent } else { (Native.desktop_colors() % 0x1000000u64).to_u32() }
     if accent != s.pane.accent {
         s.pane.accent = accent
@@ -627,7 +627,7 @@ fn run() -> u8 needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys
     Native.start()
     if !state.sandbox { Native.recover_input() }
     // On Linux it is up to the desktop which window commands there are.
-    if state.os is .Linux && !state.sandbox {
+    if !(state.os is .Mac) && !state.sandbox {
         state.windows.powers = Native.window_powers()
         rebuild(mut state)
     }

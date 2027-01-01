@@ -55,7 +55,7 @@ enum Ground {
     Paint
 }
 
-fn ground(s: State) -> Ground { if !is_light(s) { .Dark } else if s.native_glass || s.os is .Linux { .Glass } else { .Paint } }
+fn ground(s: State) -> Ground { if !is_light(s) { .Dark } else if s.native_glass || !(s.os is .Mac) { .Glass } else { .Paint } }
 
 /// Black at `alpha` as it looks over glass. On what `draw` paints it blends in linear light, where it takes more of it.
 priv fn black(g: Ground, alpha: f32) -> ui.Color {
@@ -184,7 +184,7 @@ fn far_keys() -> Vec<(ui.KeyIn, ui.Mods, Msg)> {
 
 /// The keys that move a favorite or a pinned copy among its like, see `order_keys`.
 fn order_moves(s: State) -> Vec<(ui.KeyIn, ui.Mods, Msg)> {
-    let held = if s.os is .Linux { ui.Mods { cmd: true, shift: true } } else { ui.Mods { cmd: true, opt: true } }
+    let held = if !(s.os is .Mac) { ui.Mods { cmd: true, shift: true } } else { ui.Mods { cmd: true, opt: true } }
     // With letters in the field, these mark them.
     if s.query.len() > 0u64 { return [] }
     let out: Vec<(ui.KeyIn, ui.Mods, Msg)> = [(ui.KeyIn.Up, held, .Order(-1)), (ui.KeyIn.Down, held, .Order(1))]
@@ -465,7 +465,7 @@ fn inks_of(s: State) -> Inks {
 /// Without native glass the controls fall back to Blood's own lit pill.
 /// Control labels go on the overlay layer, above the native glass.
 priv fn float_glass(s: State, k: Inks) -> ui.Style {
-    if s.native_glass { ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: false } } else if s.os is .Linux { glass_style(GLASS_REGULAR, FLOAT_RADIUS, 0.0) } else { ui.Style {
+    if s.native_glass { ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: false } } else if !(s.os is .Mac) { glass_style(GLASS_REGULAR, FLOAT_RADIUS, 0.0) } else { ui.Style {
         overlay: true
         blocks_input: false
         frost: 0.92
@@ -680,7 +680,7 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     // The panel scrim over the native glass: dark, translucent, rounded by the window layer.
     // With native controls the scrim is a native layer too, below their glass.
     // On Linux it is part of the glass, which `native/linux` draws under everything.
-    let linux = s.os is .Linux
+    let linux = !(s.os is .Mac)
     let scrim = if s.native_glass || linux { clear } else if k.light { ui.Color.srgb(248u8, 247u8, 248u8, scrim_alpha(s)) } else { ui.Color.srgb(14u8, 11u8, 11u8, scrim_alpha(s)) }
     let root_st = v.style(ui.Style { bg: .Some(scrim) })
     let field_font = ui.Font.sized(20.0, TYPE_TEXT)

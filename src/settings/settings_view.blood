@@ -613,7 +613,7 @@ priv fn rows_in_sight(s: State, n: u64) -> (u64, u64) {
 
 /// The icon of a row: its own, or a plain drawing.
 priv fn binding_art(r: BindingRow, light: bool) -> ArtSpec {
-    if r.icon.starts_with("/") { return ArtSpec { kind: .File, name: r.icon.clone(), size: TABLE_ICON } }
+    if is_rooted(r.icon) { return ArtSpec { kind: .File, name: r.icon.clone(), size: TABLE_ICON } }
     ArtSpec { size: TABLE_ICON, ..glyph(r.icon, 16.0, if light { 0x6E6E73u32 } else { INK_SOFT }) }
 }
 

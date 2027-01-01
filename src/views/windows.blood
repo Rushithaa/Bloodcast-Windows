@@ -797,7 +797,7 @@ priv fn name_app(mut w: OpenWindow, apps: Vec<AppEntry>) {
 
 pub fn take_windows(mut s: State, told: str) {
     s.windows.open = read_windows(told)
-    if s.os is .Linux { for w in mut s.windows.open { name_app(mut w, s.apps) } }
+    if !(s.os is .Mac) { for w in mut s.windows.open { name_app(mut w, s.apps) } }
     s.windows.waiting = false
     s.dirty = true
     if s.mode is .Windows { rebuild_around(mut s) }

@@ -254,6 +254,8 @@ extern service Native {
     fn pick_color() -> u64 = "bloodcast_pick_color"
     fn picked_color() -> i64 = "bloodcast_picked_color"
     fn all_apps(what: u64) -> u64 = "bloodcast_all_apps"
+    /// On Windows alone: the apps of the Start menu, see `windows_apps`. Returns how many bytes that is, and writes them when they fit.
+    fn installed_apps(mut out: [u8]) -> u64 = "bloodcast_installed_apps"
     fn login_item() -> u64 = "bloodcast_login_item"
     fn set_login_item(on: u64) -> u64 = "bloodcast_set_login_item"
     fn opened_at_login() -> u64 = "bloodcast_opened_at_login"
@@ -339,7 +341,7 @@ priv fn push_rect(mut out: Vec<f32>, w: ui.Scene<Msg>, id: ui.Id, radius: f32, s
 fn scrim_alpha(s: State) -> f32 {
     if s.more_contrast { return SCRIM_ALPHA_MORE }
     // On Linux the user chooses, and 25 looks like a Mac. Never so little that words get lost.
-    if s.os is .Linux { 1.0 - slid(s, "glass", s.prefs.glass).to_f32() * 0.008 } else { SCRIM_ALPHA }
+    if !(s.os is .Mac) { 1.0 - slid(s, "glass", s.prefs.glass).to_f32() * 0.008 } else { SCRIM_ALPHA }
 }
 
 /// How far from the bottom the rows start to fade: over controls, or at the margin, and further up while more follow.
@@ -378,7 +380,7 @@ fn sync_glass(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
 /// Lay the switches of macOS over the second step of the setup, or take them away. Returns whether one of them moved, which
 /// shows with `Native.films_go`.
 fn sync_switches(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
-    if s.os is .Linux || s.headless { return false }
+    if !(s.os is .Mac) || s.headless { return false }
     let lines: Vec<str> = []
     let rects: Vec<f32> = []
     if s.setup.on && s.setup.step == 1u64 {
@@ -395,7 +397,7 @@ fn sync_switches(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
 
 /// Do what the user did with them.
 fn poll_switches(mut s: State) needs { Native } {
-    if s.os is .Linux || s.headless { return }
+    if !(s.os is .Mac) || s.headless { return }
     loop {
         let event = text_from(256u64) { mut out => Native.switch_event(mut out) }
         if event.len() == 0u64 { return }
@@ -452,7 +454,7 @@ fn poll_around(mut s: State) needs { Native } {
 /// Give freshly scanned `apps` the names that macOS shows. Those in `known` keep theirs, which saves asking.
 fn show_names(mut apps: Vec<AppEntry>, known: Vec<AppEntry>, home: str) needs { Native } {
     // On Linux they are in the files the apps were found by.
-    if this_os() is .Linux { return note_letters(mut apps) }
+    if !(this_os() is .Mac) { return note_letters(mut apps) }
     let old: Map<str, str> = Map.new<str, str>()
     for a in known { old.insert(a.path.clone(), a.name.clone()) }
     let shown: Vec<str> = []

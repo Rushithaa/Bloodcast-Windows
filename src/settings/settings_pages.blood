@@ -148,7 +148,7 @@ priv fn clipboard_groups(s: State) -> Vec<FormGroup> {
     if s.pane.sure is .Some(.DropSkipped) { skipped.push(asking_row(s, .DropSkipped, FormRow { key: "skip:${s.pane.sure_app}", title: s.pane.sure_app.clone(), also: "ignored disabled apps" }, "", "Delete pinned copies too?", "Clear")) }
     for name in s.prefs.skip { skipped.push(FormRow { key: "skip:$name", title: name.clone(), also: "ignored disabled apps", controls: [button("unskip:$name", "Remove")] }) }
     if skipped.len() == 0u64 { skipped.push(FormRow { key: "skip_none", title: "No apps", also: "ignored disabled apps" }) }
-    let add = if s.os is .Linux { add_app(s) } else { button("skip_add", "Add App") }
+    let add = if !(s.os is .Mac) { add_app(s) } else { button("skip_add", "Add App") }
     let pins = pin_count(s.clipboard)
     let loose = s.clipboard.len() - pins
     let history = FormRow { key: "history", title: "Clear history", sub: if pins > 0u64 { "${count_of(loose, "item")}. Pinned ones stay" } else { count_of(loose, "item") }, also: "delete empty pins" }
@@ -163,13 +163,13 @@ priv fn files_groups(s: State) -> Vec<FormGroup> {
     let places = [(p.0.clone(), p.1.clone()) for p in places(s.os)]
     let left = [FormRow { key: "leave:$name", title: name.clone(), also: "exclude leave out hide folders", controls: [button("look_again:$name", "Remove")] } for name in s.prefs.leave_out]
     if left.len() == 0u64 { left.push(FormRow { key: "leave_none", title: "No folders", also: "exclude leave out hide folders" }) }
-    let own = s.os is .Linux || s.prefs.own_files
+    let own = !(s.os is .Mac) || s.prefs.own_files
     let by = FormRow { key: "files_by", title: "Find files with", sub: if own { "macOS asks once for each folder it guards" } else { "" }, also: "index list spotlight search turn off", controls: [Control.Choose { key: "files_by", value: files_by(s.prefs), choices: [("spotlight", "Spotlight"), ("bloodcast", "Bloodcast")] }] }
     let looks: Vec<FormRow> = [
         FormRow { key: "files_in", title: "Look in", also: "folder scope where search files", controls: [Control.Choose { key: "files_in", value: s.prefs.files_in.clone(), choices: places }] }
         FormRow { key: "files", title: "Show files in the main search", controls: [switch_of(s.prefs, .Files)] }
     ]
-    if !(s.os is .Linux) { looks.push(by) }
+    if s.os is .Mac { looks.push(by) }
     [
         FormGroup {
             stage: picture(s, .Places)
@@ -178,7 +178,7 @@ priv fn files_groups(s: State) -> Vec<FormGroup> {
         }
         FormGroup { title: "Never show files from", more: [button("leave_add", "Add Folder")], rows: left }
         FormGroup { title: "Screenshots", rows: [FormRow { key: "read", title: "Find screenshots by their text", sub: if s.look.no_reader { "Install Tesseract to use this. It reads them here, into a private file" } else { s.os.pick("Read on this Mac and kept in a private file. Turning this off deletes it", "Tesseract reads them here, into a private file. Turning this off deletes it") }, also: "ocr image words", controls: [switch_of(s.prefs, .ReadScreenshots)] }] }
-        if s.os is .Linux { FormGroup { rows: [] } } else { FormGroup { rows: [FormRow { key: "access", title: "Something missing?", sub: "macOS may keep some folders from Bloodcast", also: "permission full disk access privacy", controls: [button("access", "Open System Settings")] }] } }
+        if !(s.os is .Mac) { FormGroup { rows: [] } } else { FormGroup { rows: [FormRow { key: "access", title: "Something missing?", sub: "macOS may keep some folders from Bloodcast", also: "permission full disk access privacy", controls: [button("access", "Open System Settings")] }] } }
     ]
 }
 
