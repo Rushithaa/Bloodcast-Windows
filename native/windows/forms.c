@@ -332,6 +332,7 @@ typedef struct {
 } Asked;
 
 static volatile LONG choosing;
+static DWORD chooses; // its thread
 // Goes up when Settings closes. What is chosen after that is for nobody.
 static volatile LONG turn;
 
@@ -397,7 +398,7 @@ static void ask(Choice what) {
     HANDLE thread = NULL;
     if (a) {
         *a = (Asked){ .what = what, .over = settings(), .turn = turn };
-        thread = CreateThread(NULL, 0, chooser, a, 0, NULL);
+        thread = CreateThread(NULL, 0, chooser, a, 0, &chooses);
     }
     if (thread) {
         CloseHandle(thread);
@@ -422,8 +423,15 @@ uint64_t bloodcast_form_busy(void) {
     return w && IsIconic(w) ? 1 : 0;
 }
 
+static BOOL CALLBACK cancel(HWND w, LPARAM unused) {
+    (void)unused;
+    PostMessageW(w, WM_COMMAND, IDCANCEL, 0);
+    return TRUE;
+}
+
 // The window is gone already. A chooser goes with it.
 void bloodcast_form_close(void) {
     InterlockedIncrement(&turn);
+    if (choosing) EnumThreadWindows(chooses, cancel, 0);
     if (recording) bloodcast_form_record(0);
 }

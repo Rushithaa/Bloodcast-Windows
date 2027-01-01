@@ -114,7 +114,7 @@ static void answer(const wchar_t *path) {
         SendMessageW(edit, WM_SETTEXT, 0, (LPARAM)path);
         pump(200);
     }
-    PostMessageW(d, WM_COMMAND, path ? IDOK : IDCANCEL, 0);
+    PostMessageW(GetDlgItem(d, path ? IDOK : IDCANCEL), BM_CLICK, 0, 0);
     expect(!dialog(false), "it goes");
     for (int i = 0; i < 300 && bloodcast_form_busy(); i++) pump(10);
     expect(bloodcast_form_busy() == 0, "Settings is not busy afterwards");
