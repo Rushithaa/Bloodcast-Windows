@@ -146,7 +146,7 @@ fn write_private(folder: str, name: str, text: str) -> bool needs { std.sys.Fs }
     let got: Option<str> = try std.sys.Fs.read_text(path)
     if got is .None && (std.sys.Fs.exists(path) ?? true) { return false }
     let (pid, nonce) = std.sys.Fs.temp_seed(name)
-    let real: str = std.sys.Fs.resolve(path) ?? path
+    let real: str = resolved(path) ?? path
     let half = "${parent_of(real)}/.${file_name(real)}.$pid-$nonce.half"
     let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(half), .CreateNew, 384u32)
     let whole = match move opened {

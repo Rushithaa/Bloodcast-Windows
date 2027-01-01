@@ -33,18 +33,15 @@ priv fn whole_path(path: str, home: str) -> str {
     all
 }
 
-/// Where `path` leads once every link on the way is followed, if something is there.
-priv fn led_to(path: str) -> Option<str> needs { std.sys.Fs } { try { .Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None } }
-
 /// Where the file of `w` is put, or `None` when it may not be. Only what the user has done brings one: rows that are shown, or what runs by
 /// itself, leave nothing behind. A link is followed here, and where it leads has to be such a folder too.
 fn place_to_save(s: State, e: Extension, w: Want, t: Thinking) -> Option<str> needs { std.sys.Fs } {
     if !(w.kind is .Fetch) || !is_file_name(w.save) || !t.parts.starts_with("do\0") || t.rests || w.parts.len() > 0u64 || !may_save_in(e, w.into, s.home) { return .None }
-    let .Some(real) = led_to(whole_path(w.into, s.home)) else { return .None }
+    let .Some(real) = resolved(whole_path(w.into, s.home)) else { return .None }
     let there = try std.sys.Fs.stat(real)
     if !(there is .Ok(d) && d.kind is .Dir) { return .None }
-    let ours = std.sys.Fs.resolve(s.own_dir) ?? s.own_dir
-    let home = std.sys.Fs.resolve(s.home) ?? s.home
+    let ours = resolved(s.own_dir) ?? s.own_dir
+    let home = resolved(s.home) ?? s.home
     if is_place_for_files(real, home) && real != ours && !lies_in(real, ours) { .Some(real) } else { .None }
 }
 
