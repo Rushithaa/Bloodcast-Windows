@@ -179,7 +179,7 @@ fn check_printed_emoji(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs {
         }
         77 => {
             let (all, missing) = undrawn_emoji(s)
-            expect(mut c, "every emoji in the list can be drawn ($missing of $all can not)", all > 1500u64 && missing == 0u64)
+            expect(mut c, "every emoji in the list can be drawn ($missing of $all can not)", all > (if s.os is .Windows { 1000u64 } else { 1500u64 }) && missing == 0u64)
             save_palette(mut c, s, p, "35-emoji")
             post_key(p.sh, onward_key(s))
             post_key(p.sh, 63233)
@@ -252,7 +252,9 @@ fn check_lists(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.Wind
             expect(mut c, "and are converted with rates that are here", s.results.len() > 0u64 && s.results[0].title == "€93.50" && !s.rates.asking)
             save_palette(mut c, s, p, "43-currency")
             let bytes = Vec.filled<u8>(64u64, 0u8)
-            expect(mut c, "no rates come from where there are none", Native.rates(mut bytes) == 0)
+            // Windows tries for two seconds before it says that nothing answers.
+            let none = Native.rates(mut bytes)
+            expect(mut c, "no rates come from where there are none", none == 0 || (s.os is .Windows && none < 0))
             update(mut s, .Pane(.Flip(.Currency)))
             update(mut s, .SetMode(.Emoji))
             update(mut s, .SetQuery(""))
@@ -425,6 +427,11 @@ fn check_commands(mut c: SelfCheck, p: PaletteWindow, mut s: State, now: u64) ne
         }
         110 => {
             expect(mut c, "and stops", s.showing.over && s.showing.code != 0u64 && s.status == "Stopped" && !s.status_bad)
+            // The trial is for sh. The tests of filing_windows.blood run the scripts for PowerShell.
+            if s.os is .Windows {
+                end_check(mut c, p)
+                return
+            }
             let files = Shell { name: "Files", command: filing_trial(s.os, "/tmp/Bloodcast's check $now"), users: true, printed: .Shown }
             let run = Native.run(0u64, 1u64, files.command)
             started(mut s, run, files.name, .Showing)

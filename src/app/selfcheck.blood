@@ -69,7 +69,7 @@ fn made_up_files(mut s: State) {
             lines.push("/System/Library/PreferencePanes/$name.prefPane\ti\t${s.now}\t1200\t${9u64 + i}:41\t${if i < 5u64 { "Today" } else { "Yesterday" }}")
         }
     } else {
-        let there: Vec<(str, str)> = if !(s.os is .Mac) { [("/etc/os-release", "t"), ("/etc/hostname", "t"), ("/usr/share", "d"), ("/usr/share/fonts/Helvetica.ttc", "o")] } else { [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] }
+        let there: Vec<(str, str)> = if s.os is .Windows { [("C:/Windows/win.ini", "t"), ("C:/Windows/System32/drivers/etc/hosts", "t"), ("C:/Windows/Fonts", "d"), ("C:/Windows/HelpPane.exe", "o")] } else if !(s.os is .Mac) { [("/etc/os-release", "t"), ("/etc/hostname", "t"), ("/usr/share", "d"), ("/usr/share/fonts/Helvetica.ttc", "o")] } else { [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] }
         for f in there {
             if q.len() == 0u64 || has_words(plain(q), file_name(f.0)) { lines.push("${f.0}\t${f.1}\t${s.now}\t1200\t9:41\tToday") }
         }

@@ -38,6 +38,11 @@ jobs:
           blood build -o bloodcast.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./scripts/stamp-windows.ps1 bloodcast.exe
+      - name: Run the self-check without a window
+        shell: bash
+        run: |
+          mkdir frames
+          BLOODCAST_HEADLESS=1 BLOODCAST_VERIFY_DIR=$(cygpath -m "$PWD/frames") /usr/bin/timeout 200 ./bloodcast.exe
       - name: Pack
         shell: pwsh
         run: |
