@@ -200,5 +200,7 @@ test "a shortcut shows the latest downloads and hides them again" {
 }
 
 test "a path as Explorer copies it is walked" {
+    assert typed_path("\"C:\\Users\\ann\\\"", "C:/Users/ann") == "C:/Users/ann"
+    assert typed_path("file:///C:/a", "C:/Users/ann") == "C:/a"
     assert walk_of("C:\\Users\\ann\\le", "C:/Users/ann") is .Some(w) && w.folder == "C:/Users/ann" && w.rest == "le"
 }
