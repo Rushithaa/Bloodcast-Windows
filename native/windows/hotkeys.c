@@ -83,6 +83,13 @@ static void press_nothing(void) {
     SendInput(ARRAYSIZE(both), both, sizeof *both);
 }
 
+bool bc_hotkey_pressed(uint64_t id) {
+    if (!id || pressed_id) return false;
+    pressed_id = id;
+    bc_wake();
+    return true;
+}
+
 static LRESULT CALLBACK hear(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     if (message == WM_HOTKEY) {
         if (LOWORD(lp) & (MOD_ALT | MOD_WIN)) press_nothing();
