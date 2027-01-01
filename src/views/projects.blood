@@ -113,8 +113,7 @@ pub fn project_at(uri: str, home: str, scheme: str) -> Option<Project> {
     let project = Project { name: "", place: "", path: "", editor: "", app: "" }
     if uri.starts_with("file://") {
         std.enc.push_percent_decode_lossy(mut project.path, uri[7u64..])
-        // `file:///c%3A/Users/me/app` on Windows.
-        if project.path.len() > 1u64 && has_drive(project.path[1u64..]) { project.path = project.path[1u64..].clone() }
+        project.path = from_address(project.path)
         // Several folders that nobody has given a name yet.
         if project.path.ends_with("/workspace.json") { return .None }
     } else if uri.starts_with("vscode-remote://") {
