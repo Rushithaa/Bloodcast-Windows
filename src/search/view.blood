@@ -55,7 +55,7 @@ enum Ground {
     Paint
 }
 
-fn ground(s: State) -> Ground { if !is_light(s) { .Dark } else if s.native_glass || !(s.os is .Mac) { .Glass } else { .Paint } }
+fn ground(s: State) -> Ground { if !is_light(s) { .Dark } else if s.native_glass || s.os is .Linux { .Glass } else { .Paint } }
 
 /// Black at `alpha` as it looks over glass. On what `draw` paints it blends in linear light, where it takes more of it.
 priv fn black(g: Ground, alpha: f32) -> ui.Color {
@@ -465,7 +465,7 @@ fn inks_of(s: State) -> Inks {
 /// Without native glass the controls fall back to Blood's own lit pill.
 /// Control labels go on the overlay layer, above the native glass.
 priv fn float_glass(s: State, k: Inks) -> ui.Style {
-    if s.native_glass { ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: false } } else if !(s.os is .Mac) { glass_style(GLASS_REGULAR, FLOAT_RADIUS, 0.0) } else { ui.Style {
+    if s.native_glass { ui.Style { bg: .Some(ui.Color.clear()), overlay: true, blocks_input: false } } else if s.os is .Linux { glass_style(GLASS_REGULAR, FLOAT_RADIUS, 0.0) } else { ui.Style {
         overlay: true
         blocks_input: false
         frost: 0.92
@@ -659,6 +659,16 @@ priv fn field_keys(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// The panel scrim over the native glass: dark, translucent, rounded by the window layer.
+/// With native controls the scrim is a native layer too, below their glass.
+/// On Linux it is part of the glass, which `native/linux` draws under everything. Where Windows blurs nothing it is all there is,
+/// corners included.
+fn panel_style(s: State) -> ui.Style {
+    if s.native_glass || s.os is .Linux { return ui.Style { bg: .Some(ui.Color.clear()) } }
+    let bg: Option<ui.Color> = .Some(if is_light(s) { ui.Color.srgb(248u8, 247u8, 248u8, scrim_alpha(s)) } else { ui.Color.srgb(14u8, 11u8, 11u8, scrim_alpha(s)) })
+    if s.os is .Windows && !s.blurs_behind { ui.Style { bg, radius: PANEL_RADIUS, corners: .Squircle } } else { ui.Style { bg } }
+}
+
 /// Draw the whole palette from `s`: a translucent glass panel with a borderless search field, icon rows and
 /// a sheet beside texts. It is all greys, so that nothing pulls the eye from the results.
 fn draw(s: State, mut v: ui.View<Msg>) {
@@ -677,12 +687,8 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let grown = v.spring("grown_${s.shows}", if menu { 1.0 } else { 0.0 }, ui.motion.MORPH)
     let menu_in = arrived(v.spring("menus_${s.shows}", s.menus.to_f32(), ui.motion.SWIFT), s.menus)
 
-    // The panel scrim over the native glass: dark, translucent, rounded by the window layer.
-    // With native controls the scrim is a native layer too, below their glass.
-    // On Linux it is part of the glass, which `native/linux` draws under everything.
-    let linux = !(s.os is .Mac)
-    let scrim = if s.native_glass || linux { clear } else if k.light { ui.Color.srgb(248u8, 247u8, 248u8, scrim_alpha(s)) } else { ui.Color.srgb(14u8, 11u8, 11u8, scrim_alpha(s)) }
-    let root_st = v.style(ui.Style { bg: .Some(scrim) })
+    let linux = s.os is .Linux
+    let root_st = v.style(panel_style(s))
     let field_font = ui.Font.sized(20.0, TYPE_TEXT)
     let field_st = v.style(ui.Style {
         bg: .Some(clear)

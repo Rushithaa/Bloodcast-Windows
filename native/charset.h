@@ -3,7 +3,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#ifndef _WIN32
 #include <strings.h>
+#endif
 
 static bool is_utf8(const unsigned char *b, size_t len) {
     for (size_t i = 0; i < len;) {

@@ -225,7 +225,7 @@ extern service Native {
     /// Keep how the text on it looks, beside the pictures: its number, a tab and its bytes. Before `clipboard_text`, which hands over once. -2
     /// while the app that it was copied in is still busy with it.
     fn clipboard_style(stamp: i64, most: u64, mut out: [u8]) -> i64 = "bloodcast_clipboard_style"
-    /// Put `text` on it with how it looked. 0 when that is gone.
+    /// Put `text` on it with how it looked. 0 when that is gone. On Windows, without a look it goes there marked as a secret.
     fn style_copy(style: u64, text: [u8]) -> u64 = "bloodcast_style_copy"
     fn clipboard_picture(stamp: i64, mut out: [u8]) -> i64 = "bloodcast_clipboard_picture"
     fn clipboard_denied() -> u64 = "bloodcast_clipboard_denied"
@@ -339,6 +339,7 @@ priv fn push_rect(mut out: Vec<f32>, w: ui.Scene<Msg>, id: ui.Id, radius: f32, s
 }
 
 fn scrim_alpha(s: State) -> f32 {
+    if s.os is .Windows && !s.blurs_behind { return 1.0 }
     if s.more_contrast { return SCRIM_ALPHA_MORE }
     // On Linux the user chooses, and 25 looks like a Mac. Never so little that words get lost.
     if !(s.os is .Mac) { 1.0 - slid(s, "glass", s.prefs.glass).to_f32() * 0.008 } else { SCRIM_ALPHA }
@@ -354,9 +355,9 @@ fn rim_fade(s: State) -> f32 {
 /// Over how much of the top they fade: only under what is scrolled away.
 fn top_fade(s: State) -> f32 { if previewing(s) || !has_list(s) { 0.0 } else { std.f32.max(0.0, std.f32.min(TOP_FADE, s.scroll)) } }
 
-/// Move the native glass under the controls where the scene last laid them out. Returns false on
-/// systems without native glass, where `draw` paints its own scrim and controls instead.
-fn sync_glass(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
+/// Move the native glass under the controls where the scene last laid them out. Returns 1 when it is
+/// there, and else `draw` paints its own scrim and controls: 2 when the system blurs what is behind them, as Windows 11 does.
+fn sync_glass(s: State, w: ui.Scene<Msg>) -> u64 needs { Native } {
     let rects: Vec<f32> = []
     // A message takes the place of the key hints.
     let left = if w.rect_of(footer_id().child("say")) is .Some(_) { "say" } else { "hints" }
@@ -373,8 +374,7 @@ fn sync_glass(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
     let drop = drop_of(w)
     let edge: Vec<f32> = [HEADER_H, top_fade(s), if strip_h(s) == FOOTER_H { FOOTER_H / 2.0 } else { 0.0 }, list_w, EDGE, shape[0], shape[1], drop[0], drop[1], drop[2], drop[3], if is_bar(s) { 1.0 } else { 0.0 }, come_now(w)]
     for n in necks_of(s, w) { edge.push(n) }
-    let glass = Native.glass_sync(scrim_alpha(s), rim_fade(s), edge, rects) == 1u64
-    glass
+    Native.glass_sync(scrim_alpha(s), rim_fade(s), edge, rects)
 }
 
 /// Lay the switches of macOS over the second step of the setup, or take them away. Returns whether one of them moved, which

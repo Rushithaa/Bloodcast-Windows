@@ -1,5 +1,5 @@
 /// The menus of the app the palette was opened over, in a view of their own. Reading and using them is in
-/// `native/mac/menusearch.m`.
+/// `native/mac/menusearch.m` and `native/windows/windows.c`.
 namespace bloodcast
 
 /// How far it is known what the app in front has in its menus.
@@ -194,7 +194,21 @@ pub fn spoken_menu_item(s: State, item: ResultItem) -> str {
 }
 
 pub fn menu_item_keys(s: State, item: ResultItem) -> Vec<str> {
-    if s.app_menus.items.get_view(item.source) is .Some(m) { s.tongue.caps(m.keys) } else { [] }
+    if s.app_menus.items.get_view(item.source) is .Some(m) { s.tongue.caps(if s.os is .Mac { m.keys.clone() } else { [key_elsewhere(s.os, k.clone()) for k in m.keys] }) } else { [] }
+}
+
+/// What is written on a key that has only a sign on a Mac.
+priv fn key_elsewhere(o: Os, sign: str) -> str {
+    match sign {
+        "⎋" => "Esc"
+        "⌫" => "Backspace"
+        "⌦" => "Del"
+        "↖" => "Home"
+        "↘" => "End"
+        "⇞" => "PgUp"
+        "⇟" => "PgDn"
+        _ => if [c for c in sign.chars()].len() == 1u64 { o.press(sign) } else { sign.clone() }
+    }
 }
 
 /// What the empty view says, in a title and a line below it.

@@ -126,7 +126,7 @@ pub fn skip_name(app: str) -> str { app.replace(",", " ").replace("\n", " ").tri
 /// How the settings file names a folder, or `""` for one that can't stand there: the home folder itself, and one with a colon.
 pub fn left_name(path: str, home: str) -> str {
     let bare = std.text.strip_suffix(path.trim(), "/") ?? path.trim()
-    if !is_rooted(bare) || bare.contains(":") || bare.contains("\n") || bare == home { return "" }
+    if !is_rooted(bare) || (if has_drive(bare) { bare[2u64..].clone() } else { bare.clone() }).contains(":") || bare.contains("\n") || bare == home { return "" }
     if home.len() > 0u64 && bare.starts_with("$home/") { "~${bare[home.len()..]}" } else { bare.clone() }
 }
 
@@ -466,8 +466,16 @@ priv fn has_setting(text: str, name: str) -> bool {
 /// The folders of `files_skip`, with `:` between them. A comma before the next one is taken for it.
 priv fn folders_of(text: str, mut problems: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
-    for part in text.replace(", ~/", ":~/").replace(", /", ":/").split(":") {
-        let folder = part.trim()
+    // The letter of a disk, whose own ":" is none between two folders.
+    let disk = ""
+    let parts = text.replace(", ~/", ":~/").replace(", /", ":/").split(":")
+    for i in 0..parts.len() {
+        let folder = "$disk${parts[i].trim()}"
+        disk = ""
+        if i + 1u64 < parts.len() && folder.len() == 1u64 && has_drive("$folder:/") {
+            disk = "$folder:"
+            continue
+        }
         while folder.len() > 1u64 && folder.ends_with("/") { folder = folder[0u64..folder.len() - 1u64].clone() }
         if is_rooted(folder) || folder.starts_with("~/") { out.push(folder) } else if folder.len() > 0u64 {
             problems.push("settings.txt: files_skip should be folders such as ~/Work, with : between them")

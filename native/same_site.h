@@ -2,7 +2,9 @@
 #pragma once
 #include <stdbool.h>
 #include <string.h>
+#ifndef _WIN32
 #include <strings.h>
+#endif
 
 // An extension is led on so often by one question.
 enum { MOST_MOVES = 5 };

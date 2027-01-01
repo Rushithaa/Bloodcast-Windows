@@ -1,5 +1,8 @@
 // Hears the one answer that a browser brings back when somebody signs in, on 127.0.0.1 and nowhere else (RFC 8252). Whoever knocks
 // without the `state` of this sign-in gets nothing, not even a word. Each system includes it and says how to wake Bloodcast.
+#ifdef _WIN32
+#include "windows/sockets.h"
+#else
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -16,6 +19,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 // A browser opens connections that it may never use, so several can be there at once. None may stay for long.
 enum { KNOCKS = 16, KNOCK_SECONDS = 10, MOST_ASKED = 16384 };
