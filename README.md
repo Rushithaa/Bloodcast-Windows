@@ -20,7 +20,7 @@ To build it yourself:
 git clone https://github.com/Rushithaa/Bloodcast-Windows
 cd Bloodcast-Windows
 ./scripts/setup-windows.ps1
-$env:PATH = "$HOME	oolsin;$HOME	ools\llvmin;$env:PATH"
+$env:PATH = "$HOME\tools\bin;$HOME\tools\llvm\bin;$env:PATH"
 blood pkg fetch
 blood build -o bloodcast.exe
 ```
