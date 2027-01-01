@@ -397,3 +397,6 @@ uint64_t bloodcast_stop_process(int64_t pid, uint64_t force, const uint8_t *path
     if (app.activationPolicy == NSApplicationActivationPolicyRegular && [app terminate]) return 3;
     return kill((pid_t)pid, force ? SIGKILL : SIGTERM) == 0 ? 1 : errno == ESRCH ? 0 : 2;
 }
+
+// Only Windows lists its apps this way.
+uint64_t bloodcast_installed_apps(uint8_t *out, size_t cap) { return 0; }
