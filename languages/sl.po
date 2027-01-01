@@ -735,6 +735,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "Premik v koš ni uspel. Poskusite v upravljalniku datotek"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Dodajte jezik v nastavitvah sistema Windows"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "Za branje besedila na slikah namestite Tesseract"
 
@@ -788,6 +792,12 @@ msgstr "macOS je zavrnil bližnjico {1}. V nastavitvah izberite drugo"
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows je zavrnil bližnjico {1}. V nastavitvah izberite drugo"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "Namizno okolje je zavrnilo bližnjico {1}. V nastavitvah izberite drugo"
 
@@ -811,6 +821,11 @@ msgstr[3] "V uporabi je {1} bližnjic, več jih ni mogoče. Najprej eno odstrani
 #, fuzzy
 msgid "Your desktop"
 msgstr "Namizno okolje"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "Okna"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3315,6 +3330,11 @@ msgid "Could not install the extension"
 msgstr "Razširitve ni bilo mogoče namestiti"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1} ni dosegljivo"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "Datoteka je poškodovana"
 
@@ -4199,6 +4219,11 @@ msgstr "Pokaži v Finderju"
 msgid "Show in Files"
 msgstr "Pokaži v Datotekah"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Pokaži v Explorerju"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4550,11 +4575,6 @@ msgstr "Aplikacije"
 #, fuzzy
 msgid "Fourth"
 msgstr "Četrtina"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "Okna"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -5024,6 +5044,11 @@ msgstr "Namizno okolje je zavrnilo to bližnjico"
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows je zavrnil to bližnjico"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc prekliče, Delete odstrani"
 
@@ -5181,6 +5206,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS je zavrnil bližnjico {1}. Kliknite jo in posnemite drugo"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows je zavrnil bližnjico {1}. Kliknite jo in posnemite drugo"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "Namizno okolje je zavrnilo bližnjico {1}. Kliknite jo in posnemite drugo"
 
@@ -5191,6 +5220,11 @@ msgstr "Prikaže ali skrije Bloodcast iz katere koli aplikacije. Za spremembo kl
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "Prikaži v sistemski vrstici"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Sistem Windows tega ni mogel prikazati"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5343,6 +5377,10 @@ msgstr "Bloodcast vpraša Spotlight, ki svoj seznam hrani v tem Macu. Mape, ki j
 
 msgid "Add Folder"
 msgstr "Dodaj mapo"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows jih prebere tukaj in shrani v zasebno datoteko. Če to izklopite, se izbriše"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5691,10 +5729,6 @@ msgstr "Prijava je bila zavrnjena"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} zavrača: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1} ni dosegljivo"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6620,6 +6654,11 @@ msgstr "Preverjanje …"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub ni dosegljiv. Poskus bo ponovljen v eni uri"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "Nobena različica še ni izšla"
 
 #. What Settings says about it.
 #, fuzzy

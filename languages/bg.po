@@ -711,6 +711,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "Неуспешно преместване в кошчето. Опитайте от файловия мениджър"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Добавете език в настройките на Windows"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "Инсталирайте Tesseract, за да се чете текстът в изображения"
 
@@ -764,6 +768,12 @@ msgstr "macOS отказа {1}. Изберете друга комбинация
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows отказа {1}. Изберете друга комбинация в настройките"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "Работната среда отказа {1}. Изберете друга комбинация в настройките"
 
@@ -785,6 +795,11 @@ msgstr[1] "Всичките {1} комбинации са заети. Първо
 #, fuzzy
 msgid "Your desktop"
 msgstr "Работната среда"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "Прозорци"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3250,6 +3265,11 @@ msgid "Could not install the extension"
 msgstr "Разширението не може да се инсталира"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "Няма връзка с {1}"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "Файлът е повреден"
 
@@ -4134,6 +4154,11 @@ msgstr "Показване във Finder"
 msgid "Show in Files"
 msgstr "Показване във „Файлове“"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Показване във Explorer"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4481,11 +4506,6 @@ msgstr "Приложения"
 #, fuzzy
 msgid "Fourth"
 msgstr "Четвърт"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "Прозорци"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4955,6 +4975,11 @@ msgstr "Работната среда отказа тази комбинация
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows отказа тази комбинация"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc отказва, Delete премахва"
 
@@ -5102,6 +5127,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS отказа {1}. Щракнете върху комбинацията, за да запишете друга"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows отказа {1}. Щракнете върху комбинацията, за да запишете друга"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "Работната среда отказа {1}. Щракнете върху комбинацията, за да запишете друга"
 
@@ -5112,6 +5141,11 @@ msgstr "Показва и скрива Bloodcast от всяко приложе�
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "Показване в системната област"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows не успя да го покаже"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5262,6 +5296,10 @@ msgstr "Bloodcast пита Spotlight, който пази списъка си н
 
 msgid "Add Folder"
 msgstr "Добавяне на папка"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows ги чете тук, в личен файл. При изключване файлът се изтрива"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5610,10 +5648,6 @@ msgstr "Входът беше отказан"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} отказа: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "Няма връзка с {1}"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6535,6 +6569,11 @@ msgstr "Проверява се…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "Няма връзка с GitHub. До един час ще има нов опит"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "Все още няма издадена версия"
 
 #. What Settings says about it.
 #, fuzzy

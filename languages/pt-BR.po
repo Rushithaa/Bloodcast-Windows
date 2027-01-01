@@ -709,6 +709,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "Não foi possível mover para o Lixo. Tente no gerenciador de arquivos"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Adicione um idioma nas Configurações do Windows"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "Instale o Tesseract para ler o texto das imagens"
 
@@ -762,6 +766,12 @@ msgstr "O macOS recusou {1}. Escolha outro atalho nos Ajustes"
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "O Windows recusou {1}. Escolha outro atalho nos Ajustes"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "Seu ambiente gráfico recusou {1}. Escolha outro atalho nos Ajustes"
 
@@ -783,6 +793,11 @@ msgstr[1] "O limite de {1} atalhos foi atingido. Remova um antes"
 #, fuzzy
 msgid "Your desktop"
 msgstr "Seu ambiente gráfico"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "Janelas"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3248,6 +3263,11 @@ msgid "Could not install the extension"
 msgstr "Não foi possível instalar a extensão"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "Não foi possível acessar {1}"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "O arquivo está danificado"
 
@@ -4132,6 +4152,11 @@ msgstr "Mostrar no Finder"
 msgid "Show in Files"
 msgstr "Mostrar em Arquivos"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Mostrar no Explorer"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4479,11 +4504,6 @@ msgstr "Aplicativos"
 #, fuzzy
 msgid "Fourth"
 msgstr "Quarto"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "Janelas"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4953,6 +4973,11 @@ msgstr "Seu ambiente gráfico recusou este atalho"
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "O Windows recusou este atalho"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc cancela, Delete remove"
 
@@ -5100,6 +5125,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "O macOS recusou {1}. Clique no atalho para gravar outro"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "O Windows recusou {1}. Clique no atalho para gravar outro"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "Seu ambiente gráfico recusou {1}. Clique no atalho para gravar outro"
 
@@ -5110,6 +5139,11 @@ msgstr "Mostra e oculta em qualquer app. Clique nas teclas para mudar"
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "Mostrar na bandeja do sistema"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "O Windows não conseguiu mostrar"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5260,6 +5294,10 @@ msgstr "O Bloodcast consulta o Spotlight, que mantém o índice neste Mac. As pa
 
 msgid "Add Folder"
 msgstr "Adicionar pasta"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "O Windows as lê aqui mesmo e guarda o texto em um arquivo privado. Ao desativar, ele é apagado"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5608,10 +5646,6 @@ msgstr "O início de sessão foi recusado"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} recusou: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "Não foi possível acessar {1}"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6531,6 +6565,11 @@ msgstr "Buscando…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "Não foi possível acessar o GitHub. Nova tentativa em até uma hora"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "Nenhuma versão foi lançada ainda"
 
 #. What Settings says about it.
 #, fuzzy

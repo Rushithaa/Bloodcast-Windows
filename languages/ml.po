@@ -716,6 +716,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "ട്രാഷിലേക്ക് നീക്കാനായില്ല. നിങ്ങളുടെ ഫയൽ മാനേജറിൽ ശ്രമിക്കുക"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windows ക്രമീകരണങ്ങളിൽ ഒരു ഭാഷ ചേർക്കുക"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "ചിത്രങ്ങളിലെ ടെക്സ്റ്റ് വായിക്കാൻ Tesseract ഇൻസ്റ്റാൾ ചെയ്യുക"
 
@@ -769,6 +773,12 @@ msgstr "{1} macOS അനുവദിച്ചില്ല. ക്രമീകര
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "{1} Windows അനുവദിച്ചില്ല. ക്രമീകരണങ്ങളിൽ മറ്റൊരു ഷോർട്ട്കട്ട് തിരഞ്ഞെടുക്കുക"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "{1} നിങ്ങളുടെ ഡെസ്ക്ടോപ്പ് അനുവദിച്ചില്ല. ക്രമീകരണങ്ങളിൽ മറ്റൊരു ഷോർട്ട്കട്ട് തിരഞ്ഞെടുക്കുക"
 
@@ -790,6 +800,11 @@ msgstr[1] "{1} ഷോർട്ട്കട്ടുകളും ഉപയോഗ�
 #, fuzzy
 msgid "Your desktop"
 msgstr "നിങ്ങളുടെ ഡെസ്ക്ടോപ്പ്"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "വിൻഡോകൾ"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3255,6 +3270,11 @@ msgid "Could not install the extension"
 msgstr "വിപുലീകരണം ഇൻസ്റ്റാൾ ചെയ്യാനായില്ല"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1} എന്നതിൽ എത്താനായില്ല"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "ഫയൽ കേടായിരിക്കുന്നു"
 
@@ -4139,6 +4159,11 @@ msgstr "Finder-ൽ കാണിക്കുക"
 msgid "Show in Files"
 msgstr "ഫയലുകളിൽ കാണിക്കുക"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorer-ൽ കാണിക്കുക"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4486,11 +4511,6 @@ msgstr "ആപ്പുകൾ"
 #, fuzzy
 msgid "Fourth"
 msgstr "നാലിലൊന്ന്"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "വിൻഡോകൾ"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4960,6 +4980,11 @@ msgstr "ഈ ഷോർട്ട്കട്ട് നിങ്ങളുടെ ഡ
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows ഈ ഷോർട്ട്കട്ട് നിരസിച്ചു"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "റദ്ദാക്കാൻ Esc, നീക്കം ചെയ്യാൻ ഡിലീറ്റ്"
 
@@ -5107,6 +5132,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "{1} macOS അനുവദിച്ചില്ല. മറ്റൊന്ന് റെക്കോർഡ് ചെയ്യാൻ ഷോർട്ട്കട്ടിൽ ക്ലിക്ക് ചെയ്യുക"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "{1} Windows അനുവദിച്ചില്ല. മറ്റൊന്ന് റെക്കോർഡ് ചെയ്യാൻ ഷോർട്ട്കട്ടിൽ ക്ലിക്ക് ചെയ്യുക"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "{1} നിങ്ങളുടെ ഡെസ്ക്ടോപ്പ് അനുവദിച്ചില്ല. മറ്റൊന്ന് റെക്കോർഡ് ചെയ്യാൻ ഷോർട്ട്കട്ടിൽ ക്ലിക്ക് ചെയ്യുക"
 
@@ -5117,6 +5146,11 @@ msgstr "ഏത് ആപ്പിൽ നിന്നും കാണിക്ക
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "സിസ്റ്റം ട്രേയിൽ കാണിക്കുക"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows-ന് അത് കാണിക്കാനായില്ല"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5267,6 +5301,10 @@ msgstr "Bloodcast ചോദിക്കുന്നത് Spotlight-നോടാ
 
 msgid "Add Folder"
 msgstr "ഫോൾഡർ ചേർക്കുക"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows അവ ഇവിടെത്തന്നെ വായിച്ച് ഒരു സ്വകാര്യ ഫയലിൽ സൂക്ഷിക്കുന്നു. ഇത് ഓഫാക്കിയാൽ ആ ഫയൽ ഡിലീറ്റ് ആകും"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5615,10 +5653,6 @@ msgstr "സൈൻ ഇൻ നിരസിച്ചു"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} അത് നിരസിച്ചു: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1} എന്നതിൽ എത്താനായില്ല"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6540,6 +6574,11 @@ msgstr "പരിശോധിക്കുന്നു…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub-ൽ എത്താനായില്ല. ഒരു മണിക്കൂറിനുള്ളിൽ വീണ്ടും ശ്രമിക്കും"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "ഇതുവരെ ഒരു പതിപ്പും പുറത്തിറങ്ങിയിട്ടില്ല"
 
 #. What Settings says about it.
 #, fuzzy

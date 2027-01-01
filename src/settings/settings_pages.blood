@@ -93,7 +93,7 @@ priv fn general_groups(s: State) -> Vec<FormGroup> {
     ]
     out.push(FormGroup { rows: [
         FormRow { key: "login", title: "Open at login", sub: login, bad: s.pane.login == 2u64 || s.pane.login == 4u64, also: "start startup launch", controls: if s.pane.login >= 3u64 { [] } else { [Control.Toggle { key: "login", on: s.pane.login != 0u64 }] } }
-        FormRow { key: "menu_bar", title: s.os.pick("Show in the menu bar", "Show in the system tray"), sub: if s.pane.no_tray && s.os is .Windows { "Windows did not take the icon" } else if s.pane.no_tray { "This desktop has none. On GNOME, the AppIndicator extension adds one" } else { "A bolt that opens Bloodcast, a view or Settings" }, also: "icon", controls: [switch_of(s.prefs, .MenuBar)] }
+        FormRow { key: "menu_bar", title: s.os.pick("Show in the menu bar", "Show in the system tray"), sub: if s.pane.no_tray && s.os is .Windows { "Windows could not show it" } else if s.pane.no_tray { "This desktop has none. On GNOME, the AppIndicator extension adds one" } else { "A bolt that opens Bloodcast, a view or Settings" }, also: "icon", controls: [switch_of(s.prefs, .MenuBar)] }
         FormRow { key: "paste", title: "Paste into other apps", sub: paste_line(s), also: "permission accessibility windows media keys", controls: [Control.Toggle { key: "switch:paste", on: pastes(s) }] }
     ] })
     let words: Vec<FormRow> = []
@@ -177,7 +177,7 @@ priv fn files_groups(s: State) -> Vec<FormGroup> {
             foot: if own { "Bloodcast looks through your folders itself. Hidden folders are left out." } else { "Bloodcast asks Spotlight, which keeps its list on this Mac. Folders you hide from Spotlight stay hidden here." }
         }
         FormGroup { title: "Never show files from", more: [button("leave_add", "Add Folder")], rows: left }
-        FormGroup { title: "Screenshots", rows: [FormRow { key: "read", title: "Find screenshots by their text", sub: if s.os is .Windows { if s.look.no_reader { "Add a language in Windows Settings to use this. It reads them here, into a private file" } else { "Windows reads them here, into a private file. Turning this off deletes it" } } else if s.look.no_reader { "Install Tesseract to use this. It reads them here, into a private file" } else { s.os.pick("Read on this Mac and kept in a private file. Turning this off deletes it", "Tesseract reads them here, into a private file. Turning this off deletes it") }, also: "ocr image words", controls: [switch_of(s.prefs, .ReadScreenshots)] }] }
+        FormGroup { title: "Screenshots", rows: [FormRow { key: "read", title: "Find screenshots by their text", sub: if s.os is .Windows { if s.look.no_reader { "Add a language in Windows Settings" } else { "Windows reads them here, into a private file. Turning this off deletes it" } } else if s.look.no_reader { "Install Tesseract to use this. It reads them here, into a private file" } else { s.os.pick("Read on this Mac and kept in a private file. Turning this off deletes it", "Tesseract reads them here, into a private file. Turning this off deletes it") }, also: "ocr image words", controls: [switch_of(s.prefs, .ReadScreenshots)] }] }
         if !(s.os is .Mac) { FormGroup { rows: [] } } else { FormGroup { rows: [FormRow { key: "access", title: "Something missing?", sub: "macOS may keep some folders from Bloodcast", also: "permission full disk access privacy", controls: [button("access", "Open System Settings")] }] } }
     ]
 }

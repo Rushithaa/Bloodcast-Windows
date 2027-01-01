@@ -696,6 +696,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "휴지통으로 옮기지 못했습니다. 파일 관리자에서 시도해 보세요"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windows 설정에서 언어를 추가하세요"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "이미지 속 텍스트를 읽으려면 Tesseract를 설치하세요"
 
@@ -749,6 +753,12 @@ msgstr "macOS가 {1} 단축키를 거부했습니다. 설정에서 다른 단축
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows가 {1} 단축키를 거부했습니다. 설정에서 다른 단축키를 선택하세요"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "데스크탑 환경이 {1} 단축키를 거부했습니다. 설정에서 다른 단축키를 선택하세요"
 
@@ -769,6 +779,11 @@ msgstr[0] "단축키 {1}개를 모두 사용 중입니다. 먼저 하나를 제�
 #, fuzzy
 msgid "Your desktop"
 msgstr "데스크탑 환경"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "창"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3215,6 +3230,11 @@ msgid "Could not install the extension"
 msgstr "확장 프로그램을 설치하지 못했습니다"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1}에 연결할 수 없습니다"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "파일이 손상되었습니다"
 
@@ -4099,6 +4119,11 @@ msgstr "Finder에서 보기"
 msgid "Show in Files"
 msgstr "파일 관리자에서 보기"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorer에서 보기"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4444,11 +4469,6 @@ msgstr "응용 프로그램"
 #, fuzzy
 msgid "Fourth"
 msgstr "1/4"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "창"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4918,6 +4938,11 @@ msgstr "데스크탑 환경이 이 단축키를 거부했습니다"
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows에서 이 단축키를 거부했습니다"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc 키로 취소, Delete 키로 제거"
 
@@ -5060,6 +5085,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS가 {1} 단축키를 거부했습니다. 단축키를 클릭해 다시 입력하세요"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows가 {1} 단축키를 거부했습니다. 단축키를 클릭해 다시 입력하세요"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "데스크탑 환경이 {1} 단축키를 거부했습니다. 단축키를 클릭해 다시 입력하세요"
 
@@ -5070,6 +5099,11 @@ msgstr "어느 앱에서나 Bloodcast를 열고 닫습니다. 변경하려면 �
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "시스템 트레이에 표시"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows에서 표시하지 못했습니다"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5219,6 +5253,10 @@ msgstr "Bloodcast는 Spotlight를 통해 파일을 찾으며, Spotlight의 목�
 
 msgid "Add Folder"
 msgstr "폴더 추가"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows가 이 컴퓨터에서 읽어 비공개 파일에 저장합니다. 끄면 파일이 삭제됩니다"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5567,10 +5605,6 @@ msgstr "로그인이 거부되었습니다"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1}에서 거부함: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1}에 연결할 수 없습니다"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6487,6 +6521,11 @@ msgstr "확인 중…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub에 연결하지 못했습니다. 한 시간 안에 다시 시도합니다"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "아직 출시된 버전이 없습니다"
 
 #. What Settings says about it.
 #, fuzzy

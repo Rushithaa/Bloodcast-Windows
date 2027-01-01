@@ -48,7 +48,7 @@ pub fn walk_of(typed: str, home: str) -> Option<Walk> {
         break
     }
     if !(v.starts_with("~/") || is_rooted(v)) || v.starts_with("//") || v.len() > 1000u64 || v.contains("\n") { return .None }
-    v = v.replace("\\ ", " ")
+    v = if has_drive(v) { slashed(v) } else { v.replace("\\ ", " ") }
     let at = v.len()
     while v.byte(at - 1u64) != 47u8 { at -= 1u64 }
     let lead = v[0u64..at].clone()

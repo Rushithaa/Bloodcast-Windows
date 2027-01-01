@@ -198,3 +198,7 @@ test "a shortcut shows the latest downloads and hides them again" {
     press_shortcut(mut s, "view:downloads", true)
     assert s.toggle && !s.summon
 }
+
+test "a path as Explorer copies it is walked" {
+    assert walk_of("C:\\Users\\ann\\le", "C:/Users/ann") is .Some(w) && w.folder == "C:/Users/ann" && w.rest == "le"
+}

@@ -696,6 +696,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "無法移到垃圾桶，請嘗試在檔案管理程式中操作"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "在 Windows 設定中加入語言"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "安裝 Tesseract 後即可辨識圖片中的文字"
 
@@ -749,6 +753,12 @@ msgstr "macOS 拒絕了 {1}，請在「設定」中改用其他快捷鍵"
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows 拒絕了 {1}，請在「設定」中改用其他快捷鍵"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "你的桌面環境拒絕了 {1}，請在「設定」中改用其他快捷鍵"
 
@@ -769,6 +779,11 @@ msgstr[0] "全部 {1} 個快捷鍵都已用完，請先移除一個"
 #, fuzzy
 msgid "Your desktop"
 msgstr "你的桌面環境"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "視窗"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3215,6 +3230,11 @@ msgid "Could not install the extension"
 msgstr "無法安裝延伸功能"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "無法連接 {1}"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "檔案已損壞"
 
@@ -4099,6 +4119,11 @@ msgstr "在 Finder 中顯示"
 msgid "Show in Files"
 msgstr "在檔案管理程式中顯示"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "在 Explorer 中顯示"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4444,11 +4469,6 @@ msgstr "應用程式"
 #, fuzzy
 msgid "Fourth"
 msgstr "四分之一"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "視窗"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4918,6 +4938,11 @@ msgstr "你的桌面環境拒絕了此快捷鍵"
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows 拒絕了這個快捷鍵"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "按 Esc 取消，按 Delete 移除"
 
@@ -5060,6 +5085,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS 拒絕了 {1}。按一下快捷鍵可重新錄製"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows 拒絕了 {1}。按一下快捷鍵可重新錄製"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "你的桌面環境拒絕了 {1}。按一下快捷鍵可重新錄製"
 
@@ -5070,6 +5099,11 @@ msgstr "在任何 App 中顯示或隱藏。按一下按鍵即可更改"
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "在系統匣中顯示"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows 無法顯示"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5219,6 +5253,10 @@ msgstr "Bloodcast 會透過 Spotlight 尋找，其索引儲存在這部 Mac 上�
 
 msgid "Add Folder"
 msgstr "加入資料夾"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "由 Windows 在本機辨識，並存入私密檔案。關閉後會刪除該檔案"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5567,10 +5605,6 @@ msgstr "登入被拒"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} 拒絕了要求：{2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "無法連接 {1}"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6487,6 +6521,11 @@ msgstr "正在檢查…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "無法連接 GitHub，一小時內會再試"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "尚未發佈任何版本"
 
 #. What Settings says about it.
 #, fuzzy

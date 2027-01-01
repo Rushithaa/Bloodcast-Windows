@@ -97,7 +97,7 @@ fn poll_pane(mut s: State) -> bool needs { Native } {
             // The user may come back from System Settings.
             refresh_pane(mut s)
         } else if parts[0] == "no_chooser" {
-            pane_note(mut s, if s.os is .Windows { "Windows could not show a file chooser" } else { "Nothing here can show a file chooser. Install zenity or kdialog" }, true)
+            pane_note(mut s, if s.os is .Windows { "Windows could not show it" } else { "Nothing here can show a file chooser. Install zenity or kdialog" }, true)
             s.dirty = true
         } else { hear_pane(mut s, parts[0], value) }
         // A sheet has its button for that, so what comes from there is all of it.

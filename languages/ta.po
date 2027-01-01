@@ -709,6 +709,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "குப்பைத்தொட்டிக்கு நகர்த்த முடியவில்லை. கோப்பு மேலாளரில் முயலவும்"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windows அமைப்புகளில் ஒரு மொழியைச் சேர்க்கவும்"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "படங்களில் உள்ள உரையைப் படிக்க Tesseract-ஐ நிறுவவும்"
 
@@ -762,6 +766,12 @@ msgstr "macOS {1} ஷார்ட்கட்டை ஏற்கவில்ல�
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows {1} ஷார்ட்கட்டை ஏற்கவில்லை. அமைப்புகளில் வேறொன்றைத் தேர்ந்தெடுக்கவும்"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "உங்கள் டெஸ்க்டாப் {1} ஷார்ட்கட்டை ஏற்கவில்லை. அமைப்புகளில் வேறொன்றைத் தேர்ந்தெடுக்கவும்"
 
@@ -783,6 +793,11 @@ msgstr[1] "{1} ஷார்ட்கட்களும் பயன்பாட�
 #, fuzzy
 msgid "Your desktop"
 msgstr "உங்கள் டெஸ்க்டாப்"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "சாளரங்கள்"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3249,6 +3264,11 @@ msgid "Could not install the extension"
 msgstr "நீட்டிப்பை நிறுவ முடியவில்லை"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1}ஐ அணுக முடியவில்லை"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "கோப்பு சேதமடைந்துள்ளது"
 
@@ -4133,6 +4153,11 @@ msgstr "Finder-இல் காட்டு"
 msgid "Show in Files"
 msgstr "கோப்புகளில் காட்டு"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorer-இல் காட்டு"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4480,11 +4505,6 @@ msgstr "செயலிகள்"
 #, fuzzy
 msgid "Fourth"
 msgstr "நான்கில் ஒரு பங்கு"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "சாளரங்கள்"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4954,6 +4974,11 @@ msgstr "உங்கள் டெஸ்க்டாப் இந்த ஷார
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows இந்த ஷார்ட்கட்டை மறுத்தது"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc ரத்து செய்யும், Delete அகற்றும்"
 
@@ -5101,6 +5126,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS {1} ஷார்ட்கட்டை ஏற்கவில்லை. வேறொன்றைப் பதிவு செய்ய ஷார்ட்கட்டைக் கிளிக் செய்யவும்"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows {1} ஷார்ட்கட்டை ஏற்கவில்லை. வேறொன்றைப் பதிவு செய்ய ஷார்ட்கட்டைக் கிளிக் செய்யவும்"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "உங்கள் டெஸ்க்டாப் {1} ஷார்ட்கட்டை ஏற்கவில்லை. வேறொன்றைப் பதிவு செய்ய ஷார்ட்கட்டைக் கிளிக் செய்யவும்"
 
@@ -5111,6 +5140,11 @@ msgstr "எந்தச் செயலியிலிருந்தும் �
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "சிஸ்டம் ட்ரேயில் காட்டு"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows ஆல் அதைக் காட்ட முடியவில்லை"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5261,6 +5295,10 @@ msgstr "Bloodcast Spotlight மூலம் தேடும், அதன் ப
 
 msgid "Add Folder"
 msgstr "கோப்புறையைச் சேர்"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows இங்கேயே படித்து, தனிப்பட்ட கோப்பில் வைக்கும். இதை ஆஃப் செய்தால் அது நீக்கப்படும்"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5609,10 +5647,6 @@ msgstr "உள்நுழைவு மறுக்கப்பட்டது"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} மறுத்தது: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1}ஐ அணுக முடியவில்லை"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6534,6 +6568,11 @@ msgstr "சரிபார்க்கிறது…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub-ஐத் தொடர்புகொள்ள முடியவில்லை. ஒரு மணிநேரத்திற்குள் மீண்டும் முயலும்"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "இன்னும் எந்தப் பதிப்பும் வெளியாகவில்லை"
 
 #. What Settings says about it.
 #, fuzzy

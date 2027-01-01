@@ -291,8 +291,9 @@ static wchar_t *powershell_line(const wchar_t *flags, const wchar_t *script) {
         swprintf(short_script, 2 * MAX_PATH + 300, L"$c = [IO.File]::ReadAllText('%ls', [Text.Encoding]::Unicode); Remove-Item -LiteralPath '%ls'; . ([scriptblock]::Create($c))", quoted, quoted);
         text = base64_of(short_script);
     } else text = base64_of(script);
-    const wchar_t *parts[] = { L"powershell.exe -NoLogo -NoProfile ", flags, L" -EncodedCommand ", text };
-    for (int i = 0; i < 4; i++) wide_add(&out, &len, parts[i], wcslen(parts[i]));
+    // Not -EncodedCommand: with that it writes its errors as XML.
+    const wchar_t *parts[] = { L"powershell.exe -NoLogo -NoProfile ", flags, L" -Command . ([scriptblock]::Create([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('", text, L"'))))" };
+    for (int i = 0; i < 5; i++) wide_add(&out, &len, parts[i], wcslen(parts[i]));
     free(text);
     return out;
 }
@@ -344,7 +345,7 @@ uint64_t bloodcast_run(uint64_t own_rights, uint64_t keep, const uint8_t *comman
     (void)own_rights;
     wchar_t *text = command_of(command, len);
     if (!text) return 0;
-    wchar_t *all = joined(L"[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; $OutputEncoding = [Console]::OutputEncoding; $ProgressPreference = 'SilentlyContinue'\n", text,
+    wchar_t *all = joined(L"$ProgressPreference = 'SilentlyContinue'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $OutputEncoding = [Console]::OutputEncoding\n", text,
         L"\nif (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }; exit 0");
     wchar_t *line = powershell_line(L"-NonInteractive -OutputFormat Text", all);
     free(all), free(text);

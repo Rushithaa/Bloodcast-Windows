@@ -147,7 +147,8 @@ fn check_questions(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.
             expect(mut c, "and a bill is split", s.results.len() > 0u64 && s.results[0].title == "$$25.92 each" && s.results[0].note == "Total $$103.68 · Tip $$17.28")
             save_palette(mut c, s, p, "34-bill")
             update(mut s, .SetQuery(""))
-            let sh = Shell { name: "Free disk space", command: "echo 'Size   Used   Avail'; echo '460G   212G   231G'; echo oops >&2; exit 3", users: true, printed: .Shown }
+            let oops = if s.os is .Windows { "[Console]::Error.WriteLine('oops')" } else { "echo oops >&2" }
+            let sh = Shell { name: "Free disk space", command: "echo 'Size   Used   Avail'; echo '460G   212G   231G'; $oops; exit 3", users: true, printed: .Shown }
             // The one thing that runs here, because nothing else shows that what it prints arrives.
             let run = Native.run(1u64, 2u64, sh.command)
             started(mut s, run, sh.name, .Showing)

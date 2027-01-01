@@ -93,6 +93,15 @@ pub fn Os.written(o: Os, shortcut: str) -> str {
 /// A path of Windows the way Bloodcast keeps all of them: with `/` between folders, which Windows takes too.
 pub fn slashed(path: str) -> str { path.replace("\\", "/") }
 
+/// Where `path` leads once every link on the way is followed, if something is there. Windows says it with `\`, and some with `\\?\` in front.
+pub fn resolved(path: str) -> Option<str> needs { std.sys.Fs } {
+    let found: Option<str> = try { .Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(real) = found else { return .None }
+    if !(this_os() is .Windows) { return .Some(real) }
+    let way = slashed(real)
+    .Some(if way.starts_with("//?/UNC/") { "//${way[8u64..]}" } else if way.starts_with("//?/") { way[4u64..].clone() } else { way })
+}
+
 /// Whether `path` starts at the root of a disk: `/home`, and on Windows `C:/Users` or `//server/share`.
 pub fn is_rooted(path: str) -> bool { path.starts_with("/") || has_drive(path) }
 
