@@ -23,7 +23,5 @@ if (-not (Test-Path "$tools\bin\blood.exe")) {
     Expand-Archive $zip "$tools\blood" -Force
     $exe = Get-ChildItem "$tools\blood" -Recurse -Filter blood.exe | Select-Object -First 1
     Copy-Item "$($exe.Directory.FullName)\*" "$tools\bin" -Recurse -Force
-    # It looks for its library beside the folder it is in.
-    Copy-Item "$($exe.Directory.Parent.FullName)\share" $tools -Recurse -Force
 }
 Write-Output "Put $tools\llvm\bin and $tools\bin first in PATH, then run: blood build -o bloodcast.exe"
