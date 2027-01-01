@@ -725,7 +725,7 @@ pub fn binding_rows(s: State) -> Vec<BindingRow> {
     for i in 0..out.len() {
         let target = out[i].target.clone()
         if s.bindings.find_index(|b| b.target == target && (b.refused || b.kept)) is .Some(at) {
-            out[i].about = if s.bindings[at].kept { "Another app keeps this shortcut" } else if s.by_hand { "This desktop lets no app have shortcuts" } else { if s.os is .Windows { "Windows refused this shortcut" } else { s.os.pick("macOS refused this shortcut", "Your desktop refused this shortcut") } }
+            out[i].about = if s.bindings[at].kept { "Another app keeps this shortcut" } else if s.by_hand { "This desktop lets no app have shortcuts" } else { s.os.pick("macOS refused this shortcut", "Your desktop refused this shortcut") }
             out[i].bad = true
         }
         if s.pane.recording && s.pane.record_for == target {
