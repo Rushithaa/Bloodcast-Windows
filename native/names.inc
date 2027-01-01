@@ -2,7 +2,9 @@
 #include <ctype.h>
 #include <locale.h>
 #include <math.h>
+#ifndef _WIN32 // there files.c has what of it is needed
 #include <pthread.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
