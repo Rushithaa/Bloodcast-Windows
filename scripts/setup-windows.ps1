@@ -21,8 +21,7 @@ if (-not (Test-Path "$tools\bin\blood.exe")) {
     Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip -OutFile $zip
     if ((Get-FileHash $zip).Hash -ne '5db3eb5c56217271f373b0000e5e6f8943a2eb22bf043af9d9da8aa95a2869dc') { throw 'blood.zip is not the one expected' }
     Expand-Archive $zip "$tools\blood" -Force
-    $exe = Get-ChildItem "$tools\blood" -Recurse -Filter blood.exe | Select-Object -First 1
-    # Blood looks for its standard library in share, beside bin.
-    Copy-Item "$($exe.Directory.Parent.FullName)\bin", "$($exe.Directory.Parent.FullName)\share" $tools -Recurse -Force
+    # The compiler finds its standard library in `share`, next to `bin`.
+    Copy-Item "$tools\blood\*" $tools -Recurse -Force
 }
-Write-Output "Put $tools\llvm\bin and $tools\bin first in PATH, then run: blood build -o bloodcast.exe"
+Write-Output "Put $tools\llvm\bin and $tools\bin first in PATH, then run: blood pkg fetch; blood build -o bloodcast.exe"

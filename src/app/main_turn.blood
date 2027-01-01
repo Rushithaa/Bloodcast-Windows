@@ -258,6 +258,11 @@ priv fn turn_settings(mut s: State, mut p: PaletteWindow, mut panes: Vec<Setting
             }
             for q in mut panes { q.sh.set_visible(true) }
         }
+        if s.os is .Windows {
+            // In front first, or the keyboard would go to another app once the palette is gone.
+            Native.form_open("")
+            let _ = p.sh.set_visible(false)
+        }
     }
     if Native.flow_state() == 1u64 {
         if !p.visible { p.show(mut s) }
@@ -339,7 +344,7 @@ priv fn turn_window(mut s: State, mut p: PaletteWindow, mut panes: Vec<SettingsW
         if s.pane.close && s.pane.came && !p.visible && turn_into_palette(mut s, mut p) { s.pane.close = false }
     }
     if s.pane.close {
-        if s.setup.film { p.takes_over(mut s, if panes.len() > 0u64 { panes[0].sh.window_display() } else { .None }) }
+        if s.setup.film { p.takes_over(mut s, if panes.len() > 0u64 && !(s.os is .Windows) { panes[0].sh.window_display() } else { .None }) }
         for q in mut panes { q.sh.close() }
         panes.clear()
         close_pane(mut s)

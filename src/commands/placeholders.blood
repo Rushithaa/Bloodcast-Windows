@@ -587,6 +587,9 @@ priv fn changed_by(changes: Vec<str>, value: str) -> str {
 /// `text` as one word of a command line that is nothing but text.
 pub fn shell_quoted(text: str) -> str { "'${text.replace("'", "'\\''")}'" }
 
+/// The same for the shell of this computer, which is PowerShell on Windows.
+pub fn command_quoted(text: str) -> str { if this_os() is .Windows { powershell_quoted(text) } else { shell_quoted(text) } }
+
 /// Which quotes are open at the end of a piece of a command line: none (0), `'` or `"`.
 priv fn quotes_after(text: str, open: u8) -> u8 {
     let now = open
@@ -611,12 +614,14 @@ pub fn fill_in(pieces: Vec<Piece>, g: Given, into: Into) -> Filled {
     let names: u64 = 0
     let ids: u64 = 0
     let quotes: u8 = 0
+    let windows = this_os() is .Windows
+    let plain = windows && is_plain_powershell(pieces)
     let cursor: Option<u64> = .None
     for p in pieces {
         match p {
             .Plain(t) => {
                 out.push(t)
-                if into is .Shell { quotes = quotes_after(t, quotes) }
+                if into is .Shell { quotes = if windows { powershell_quotes_after(t, quotes) } else { quotes_after(t, quotes) } }
             }
             .Fill(m) => {
                 if m.word == "cursor" {
@@ -635,7 +640,14 @@ pub fn fill_in(pieces: Vec<Piece>, g: Given, into: Into) -> Filled {
                     .Shell => {
                         names += 1u64
                         // No command line can hold a zero byte.
-                        first.push("bc$names=${shell_quoted(done.replace("\0", ""))}; ")
+                        let word = command_quoted(done.replace("\0", ""))
+                        if windows {
+                            first.push("$$bc$names=$word; ")
+                            // Between ' stands no variable.
+                            out.push(if quotes == 34u8 { "$${bc$names}" } else if quotes == 39u8 && plain { word[1u64..word.len() - 1u64].clone() } else { "\"$${bc$names}\"" })
+                            continue
+                        }
+                        first.push("bc$names=$word; ")
                         out.push(if quotes == 34u8 { "$${bc$names}" } else if quotes == 39u8 { "'\"$${bc$names}\"'" } else { "\"$${bc$names}\"" })
                     }
                 }

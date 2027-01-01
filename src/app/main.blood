@@ -59,7 +59,7 @@ fn with_cmd(e: ui.engine.HostEvent, typed: u64) -> ui.engine.HostEvent {
 
 /// Whether the letter of `e` is one that Cmd can change.
 fn asks_layout(os: Os, e: ui.engine.HostEvent) -> bool {
-    os is .Mac && (e.kind == ui.engine.EV_KEY || e.kind == ui.engine.EV_KEY_UP) && (e.mods & 1u32) != 0u32 && e.a > 32 && e.a != ui.engine.HOST_KEY_BACKSPACE && e.a < 0xF700
+    !(os is .Linux) && (e.kind == ui.engine.EV_KEY || e.kind == ui.engine.EV_KEY_UP) && (e.mods & 1u32) != 0u32 && e.a > 32 && e.a != ui.engine.HOST_KEY_BACKSPACE && e.a < 0xF700
 }
 
 fn no_event() -> ui.engine.HostEvent { ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 } }
@@ -188,7 +188,10 @@ fn PaletteWindow.hide(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
     if !s.headless {
         Native.restore_input()
         let target = Native.target()
-        if !has_window(s) {
+        if s.os is .Windows {
+            // It goes back to the window before by itself. `Native.paste` sees to it that this is the right one.
+            p.sh.set_visible(false)
+        } else if !has_window(s) {
             // Hiding the whole app gives the keyboard back to the one before, which may be a message over the one to paste into.
             let _ = p.sh.hide_to_app(if s.want_paste && Native.target_covered() == 1u64 { target.to_i32() } else { 0i32 })
         } else if p.left || target <= 0 || p.lost_at != 0u64 && Native.keys_went() == 2u64 {

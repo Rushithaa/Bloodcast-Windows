@@ -1,8 +1,13 @@
 // A conversation with a device or a service that is no website: what is told and heard on one line that stays open while an extension
-// thinks between two sentences. Blood decides who may be spoken to (lines.blood). Both systems include this, and call `line_talk` beside
-// the search. Encryption and its certificates are left to the system's libcurl, which is only loaded for that.
+// thinks between two sentences. Blood decides who may be spoken to (lines.blood). The systems include this, and call `line_talk` beside
+// the search. Encryption and its certificates are left to the system's libcurl, which is only loaded for that, or to
+// Schannel on Windows (windows/tls.h).
 #pragma once
 #include "charset.h"
+#ifdef _WIN32
+#include "windows/sockets.h"
+#include "windows/tls.h"
+#else
 #include <arpa/inet.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -19,6 +24,7 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#endif
 
 #define LINE_MOST (4u << 20)
 enum { LINE_OPENS_MS = 5000, LINE_HEARS_MS = 10000, LINE_FINDS_MS = 1000, LINE_ALL_MS = 40000 };
@@ -65,6 +71,12 @@ static struct {
 static bool line_has_curl(void) {
     static atomic_int known;
     if (known) return known > 0;
+#ifdef _WIN32
+    line_curl.begin = tls_begin, line_curl.set = tls_set, line_curl.run = tls_run, line_curl.tell = tls_tell;
+    line_curl.send = tls_send, line_curl.recv = tls_recv, line_curl.end = tls_end;
+    known = 1;
+    return true;
+#else
 #ifdef __APPLE__
     void *lib = dlopen("/usr/lib/libcurl.4.dylib", RTLD_NOW | RTLD_LOCAL);
 #else
@@ -80,6 +92,7 @@ static bool line_has_curl(void) {
     bool all = lib && line_curl.begin && line_curl.set && line_curl.run && line_curl.tell && line_curl.send && line_curl.recv && line_curl.end;
     known = all ? 1 : -1;
     return all;
+#endif
 }
 
 // --- Opening
