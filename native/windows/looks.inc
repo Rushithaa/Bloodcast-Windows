@@ -152,7 +152,7 @@ uint64_t bloodcast_wallpaper(const uint8_t *name, size_t len, const uint8_t *fol
         if (!dots_fit(w, h, 8)) is = WALLPAPER_TOO_LARGE;
         else {
             FILETIME now;
-            GetSystemTimeAsFileTime(&now);
+            GetSystemTimePreciseAsFileTime(&now);
             SHCreateDirectoryExW(NULL, to, NULL);
             // Not every Windows shows the last two kinds.
             const bool plain = end < 5;

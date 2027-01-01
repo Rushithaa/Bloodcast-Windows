@@ -307,7 +307,7 @@ static void windows(void) {
     const char *to = in_home("palette.png");
     bool ok = bloodcast_photograph(0, T(to)) == 1 && thumb(to, 300, 200, 1) == 1;
     expect("a picture of the palette", ok && px[(100 * 300 + 150) * 4] == 210 && px[(100 * 300 + 150) * 4 + 1] == 40);
-    HWND other = CreateWindowExW(WS_EX_TOPMOST, L"STATIC", L"", WS_POPUP | WS_VISIBLE, 200, 200, 300, 200, NULL, NULL, kind.hInstance, NULL);
+    HWND other = CreateWindowExW(WS_EX_TOPMOST, L"BUTTON", L"", WS_POPUP | WS_VISIBLE, 200, 200, 300, 200, NULL, NULL, kind.hInstance, NULL);
     pump(300);
     to = in_home("behind.png");
     ok = bloodcast_photograph(0, T(to)) == 1 && thumb(to, 300, 200, 1) == 1;
