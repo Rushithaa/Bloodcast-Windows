@@ -23,6 +23,7 @@ cd Bloodcast-Windows
 $env:PATH = "$HOME\tools\bin;$HOME\tools\llvm\bin;$env:PATH"
 blood pkg fetch
 blood build -o bloodcast.exe
+./scripts/stamp-windows.ps1 bloodcast.exe
 ```
 
 Your own commands and scripts run in Windows PowerShell there. What else differs is in the [guide](docs/guide.md#on-windows).

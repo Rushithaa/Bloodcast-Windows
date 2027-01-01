@@ -51,7 +51,7 @@ priv fn row_paint(mut v: ui.View<Msg>, s: State, k: Inks, menu: bool, grown: f32
     let sum_font = ui.Font.sized(12.0, TYPE_NOTE)
     let answer_font = ui.Font.sized(28.0, TYPE_LARGE)
     let printed_font = ui.Font.sized(12.0, ui.FACE_MONO)
-    let linux = !(s.os is .Mac)
+    let linux = s.os is .Linux
     RowPaint {
         columns: note_columns(mut v, s, quiet_font)
         k: k.clone()

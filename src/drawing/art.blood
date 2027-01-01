@@ -275,7 +275,7 @@ fn ArtSpec.native_kind(a: ArtSpec) -> u64 { if a.kind is .File { 0u64 } else { (
 /// What the file of finished icons calls it, or `""` when it is not kept there: pictures are large, and nobody needs to know which
 /// files of the user were shown.
 priv fn ArtSpec.kept_as(a: ArtSpec, scale: f32, glass: bool) -> str {
-    let app = a.name.ends_with(".app") || a.name.ends_with(".appex") || a.name.ends_with(".prefPane")
+    let app = a.name.ends_with(".app") || a.name.ends_with(".appex") || a.name.ends_with(".prefPane") || a.name.ends_with(".lnk") || a.name.starts_with("shell:AppsFolder/")
     if a.kind is .Thumb | .Emoji | .Picture || a.size > KEPT_WIDEST || (a.kind is .File && !app) { return "" }
     let stands = if a.stands is .Left { 1u64 } else if a.stands is .Right { 2u64 } else { 0u64 }
     "${a.native_kind()} ${a.size} ${a.pt} ${a.ink} $stands ${a.off} $scale ${if glass { 1u64 } else { 0u64 }}"
@@ -300,7 +300,7 @@ priv fn ArtSpec.is_kept(a: ArtSpec, scale: f32, glass: bool) -> bool needs { Nat
 /// Have the icons that the search may show made by another Bloodcast that ends then, as far as they are not kept yet. So the first
 /// search that finds something has its icon already.
 fn make_ahead(mut s: State) needs { Native } {
-    if !(s.os is .Mac) || s.art.scale <= 0.0 || s.art.looked_at == s.scanned_at { return }
+    if s.os is .Linux || s.art.scale <= 0.0 || s.art.looked_at == s.scanned_at { return }
     s.art.looked_at = s.scanned_at
     let lines = ""
     for item in targets(s, "") {

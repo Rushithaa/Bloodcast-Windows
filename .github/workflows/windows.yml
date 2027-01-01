@@ -29,10 +29,15 @@ jobs:
           "$HOME\tools\bin", "$HOME\tools\llvm\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
       - run: blood pkg fetch
       - run: blood check
+      - run: blood lint --dead
       # Blood makes no links and sets no dates or modes of files on Windows, which those of "posix" are about.
       - run: blood test --skip-tag mac --skip-tag posix
       - name: Build
-        run: blood build -o bloodcast.exe
+        shell: pwsh
+        run: |
+          blood build -o bloodcast.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/stamp-windows.ps1 bloodcast.exe
       - name: Pack
         shell: pwsh
         run: |

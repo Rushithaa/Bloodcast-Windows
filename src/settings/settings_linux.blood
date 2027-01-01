@@ -1,4 +1,4 @@
-/// The settings window that Bloodcast draws itself, on Linux. What it holds is in `settings_view.blood`.
+/// The settings window that Bloodcast draws itself, on Linux and Windows. What it holds is in `settings_view.blood`.
 namespace bloodcast
 
 struct SettingsWindow {
@@ -50,6 +50,7 @@ fn open_settings_window(mut s: State) -> Option<SettingsWindow> needs { ui.Windo
     let q = SettingsWindow { sh, w, ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), light: pane_light(s), shade: scrim_alpha(s), table: table_shows(s), over: (0.0, 0.0), back_at: 0u64, lists: false }
     q.frame(mut s, true)
     follow_keyboard(mut s, mut q.w, false)
+    if s.os is .Windows { Native.form_open("") }
     q.sh.set_visible(true)
     .Some(q)
 }

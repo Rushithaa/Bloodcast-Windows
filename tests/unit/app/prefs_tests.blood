@@ -311,6 +311,7 @@ test "a line that does nothing is told" {
 test "folders are understood with commas between them, and what is no folder is told" {
     let bad: Vec<str> = []
     assert parse_prefs("files_skip = ~/Work, ~/Old:/Volumes/A, B, /x", mut bad).leave_out == ["~/Work", "~/Old", "/Volumes/A, B", "/x"] && bad.len() == 0u64
+    assert parse_prefs("files_skip = ~/Work:D:/Old, really:C:/A/:/x", mut bad).leave_out == ["~/Work", "D:/Old, really", "C:/A", "/x"] && bad.len() == 0u64
     assert parse_prefs("files_skip = Developer:~/Work", mut bad).leave_out == ["~/Work"] && bad.len() == 1u64
     let slash: Vec<str> = []
     assert parse_prefs("files_skip = ~/Work/:/Volumes/Old//\n", mut slash).leave_out == ["~/Work", "/Volumes/Old"] && slash.len() == 0u64
