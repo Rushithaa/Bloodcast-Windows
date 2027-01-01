@@ -212,6 +212,7 @@ test "notes are read from the folder, without what is none" {
     }
 }
 
+@tag("posix")
 test "notes in folders are read too, also behind a link, and go by their name alone" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let tmp = std.r#test.TempDir.new()?
@@ -353,6 +354,7 @@ test "ticking a box that leaves a full menu does not untick another" {
     assert !s.menu.open || (s.menu.sel < s.menu.items.len() && s.menu.items[s.menu.sel].act == MenuAct.Tick { line: "- [x] new", nth: 0 })
 }
 
+@tag("posix")
 test "a note that is a link to a text file is shown" {
     provide { std.sys.SystemFs, std.sys.SystemEnv } {
         let tmp = std.r#test.TempDir.new()?
@@ -366,6 +368,7 @@ test "a note that is a link to a text file is shown" {
     }
 }
 
+@tag("posix")
 test "a folder of notes that is gone or shut is not taken for one without notes" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
         let tmp = std.r#test.TempDir.new()?
