@@ -6,6 +6,12 @@ namespace bloodcast
 
 pub const RELEASES_URL: str = "https://github.com/ChloeVPin/Bloodcast/releases"
 const LATEST_URL: str = "https://api.github.com/repos/ChloeVPin/Bloodcast/releases/latest"
+/// The Windows build is released in a place of its own: the other one has only files for macOS and Linux.
+const WINDOWS_RELEASES_URL: str = "https://github.com/Rushithaa/Bloodcast-Windows/releases"
+const WINDOWS_LATEST_URL: str = "https://api.github.com/repos/Rushithaa/Bloodcast-Windows/releases/latest"
+
+/// Where a new version for this system is.
+pub fn releases_url(os: Os) -> str { if os is .Windows { WINDOWS_RELEASES_URL } else { RELEASES_URL } }
 /// How long to wait before asking again, in seconds: after an answer, and after none came.
 pub const ASK_EVERY_S: i64 = 14400
 pub const ASK_AGAIN_S: i64 = 3600
@@ -16,6 +22,8 @@ pub struct News {
     /// The latest one GitHub told of.
     pub latest: str = ""
     pub asking: bool = false
+    /// GitHub answered that nothing was released yet.
+    pub none: bool = false
     /// The last time no usable answer came.
     pub failed: bool = false
     /// When to ask next, in seconds since 1970.
@@ -103,7 +111,7 @@ pub fn pasting_row(s: State) -> Option<ResultItem> {
 pub fn update_row(s: State) -> Option<ResultItem> {
     let newer = newer_version(s)
     if newer.len() == 0u64 { return .None }
-    .Some(ResultItem { kind: .Command, title: "Update available", note: newer, payload: "external-link", action: .Open(RELEASES_URL), section: "Commands" })
+    .Some(ResultItem { kind: .Command, title: "Update available", note: newer, payload: "external-link", action: .Open(releases_url(s.os)), section: "Commands" })
 }
 
 /// Whether to ask now. A clock that was set back must not put it off for longer than that.
@@ -111,11 +119,16 @@ pub fn time_to_ask(s: State, now: i64) -> bool {
     s.prefs.updates && s.news.own.len() > 0u64 && !s.news.asking && (now >= s.news.ask_at || s.news.ask_at - now > ASK_EVERY_S)
 }
 
-/// Take GitHub's answer, `""` when none came. Only the numbers of a version are kept.
+/// Take GitHub's answer, `""` when none came, or `none` when nothing was released. Only the numbers of a version are kept.
 pub fn heard_latest(mut s: State, answer: str, now: i64) {
     s.news.asking = false
     s.dirty = true
-    if parse_version(answer) is .Some(n) {
+    s.news.none = answer == "none"
+    if s.news.none {
+        s.news.latest = ""
+        s.news.failed = false
+        s.news.ask_at = now + ASK_EVERY_S
+    } else if parse_version(answer) is .Some(n) {
         s.news.latest = "${n.0}.${n.1}.${n.2}"
         s.news.failed = false
         s.news.ask_at = now + ASK_EVERY_S
@@ -132,6 +145,7 @@ pub fn news_line(s: State) -> str {
     if !s.prefs.updates { return "New versions" }
     if s.news.asking { return "Checking…" }
     if s.news.failed { return "Could not reach GitHub. Trying again within the hour" }
+    if s.news.none { return "No version has been released yet" }
     if s.news.latest.len() > 0u64 { "You have the latest version" } else { "New versions" }
 }
 
@@ -145,6 +159,6 @@ fn poll_news(mut s: State, now: i64) needs { Native } {
         if n >= 0 { heard_latest(mut s, std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "", now) }
     } else if time_to_ask(s, now) {
         s.news.asking = true
-        Native.ask_latest(LATEST_URL)
+        Native.ask_latest(if s.os is .Windows { WINDOWS_LATEST_URL } else { LATEST_URL })
     }
 }

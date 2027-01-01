@@ -181,3 +181,15 @@ test "the first update of somebody whose Bloodcast did not note it yet offers it
     rebuild(mut s)
     assert in_section(s, "Suggestions").contains("Turn On Pasting") && in_section(s, "Suggestions").contains("New in 0.2.0")
 }
+
+test "Windows has releases of its own, and it is told when there is none yet" {
+    assert releases_url(.Windows) == "https://github.com/Rushithaa/Bloodcast-Windows/releases"
+    assert releases_url(.Mac) == RELEASES_URL && releases_url(.Linux) == RELEASES_URL
+    let s = fixture()
+    s.news.own = "0.1.1"
+    heard_latest(mut s, "none", 1000)
+    assert news_line(s) == "No version has been released yet" && newer_version(s) == ""
+    assert !s.news.failed && !time_to_ask(s, 1001) && time_to_ask(s, 1000 + ASK_EVERY_S)
+    heard_latest(mut s, "v0.1.2", 20000)
+    assert !s.news.none && newer_version(s) == "0.1.2"
+}

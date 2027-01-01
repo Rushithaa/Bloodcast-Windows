@@ -18,7 +18,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <tlhelp32.h>
-#include <uiautomation.h>
+#include "uia.h"
 
 int64_t bloodcast_target(void);
 void bloodcast_tell(const uint8_t *text, size_t len);
@@ -356,7 +356,7 @@ static bool is_desktop(HWND window) {
     return false;
 }
 
-bool bc_is_app_window(HWND window, bool *away) {
+bool bc_is_listed(HWND window, bool *away) {
     if (away) *away = false;
     if (!IsWindowVisible(window) || GetAncestor(window, GA_ROOT) != window || process_of(window) == GetCurrentProcessId() || is_desktop(window)) return false;
     LONG_PTR more = GetWindowLongPtrW(window, GWL_EXSTYLE);
@@ -377,7 +377,7 @@ typedef struct { Seen all[MOST_WINDOWS]; size_t count; } Sight;
 static BOOL CALLBACK see(HWND window, LPARAM data) {
     Sight *s = (Sight *)data;
     bool away;
-    if (s->count < MOST_WINDOWS && bc_is_app_window(window, &away)) s->all[s->count++] = (Seen){window, away};
+    if (s->count < MOST_WINDOWS && bc_is_listed(window, &away)) s->all[s->count++] = (Seen){window, away};
     return TRUE;
 }
 
