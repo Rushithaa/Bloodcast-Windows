@@ -1,8 +1,8 @@
 // The clipboard on Windows, with real windows of another process: this program again. It uses the clipboard and the keyboard, so nobody
 // should work on the computer meanwhile. Build it with clang and the flags and libraries of package.blood, and native/windows/host.c beside it.
-#define COPIES_ITEM L"Bloodcast/Test of kept copies"
 #define TEXTS_FOLDER L"Bloodcast test"
 #define HAS_RUNS
+#define HAS_COPIES
 #include "../../native/windows/clipboard.c"
 #include <aclapi.h>
 
@@ -153,6 +153,22 @@ static int64_t selected(void) {
     return n;
 }
 static uint64_t ids(const char *about) { return strtoull(about, NULL, 10); }
+
+// What net.c does, without a file.
+static uint8_t *kept_all;
+static size_t kept_len, kept_more;
+uint64_t bc_copies_keep(const uint8_t *path, size_t path_len, const uint8_t *text, size_t len, const uint8_t *packed, size_t more) {
+    (void)path, (void)path_len;
+    if (!(kept_all = malloc(len + more))) return 0;
+    memcpy(kept_all, text, len), memcpy(kept_all + len, packed, more);
+    kept_len = len, kept_more = more;
+    return 1;
+}
+const uint8_t *bc_copies_opened(size_t *len, const uint8_t **packed, size_t *more) {
+    if (kept_all) *len = kept_len, *packed = kept_all + kept_len, *more = kept_more;
+    return kept_all;
+}
+void bc_copies_let_go(void) { free(kept_all), kept_all = NULL; }
 
 static void test_copies(void) {
     expect("the clipboard may be used", !bloodcast_clipboard_denied());
@@ -377,49 +393,30 @@ static void test_pictures(void) {
     text = bloodcast_text_in(shot, changed_at(shot));
     expect("and is there after a restart", text && strstr(text, "second"));
     free(text);
+    PACL list_of = NULL;
+    PSECURITY_DESCRIPTOR about_file = NULL;
+    GetNamedSecurityInfoW(kept, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &list_of, NULL, &about_file);
+    SECURITY_DESCRIPTOR_CONTROL how = 0;
+    DWORD version;
+    GetSecurityDescriptorControl(about_file, &how, &version);
+    expect("where only this account can open it", list_of && list_of->AceCount == 1 && how & SE_DACL_PROTECTED);
+    LocalFree(about_file);
     bloodcast_texts_forget();
     expect("until it is forgotten, on the disk too", GetFileAttributesW(kept) == INVALID_FILE_ATTRIBUTES && !bloodcast_text_in(shot, changed_at(shot)));
     *wcsrchr(kept, '\\') = 0;
     RemoveDirectoryW(kept), free(kept);
 
     // Kept copies
-    char *path = in_folder(L"copies"), list[64];
-    wchar_t *wide = bc_wide_path(path, strlen(path));
+    char list[64];
     sprintf(list, " %llu 12 %llu", id, clear_id);
-    expect("copies are kept", bloodcast_copies_keep((uint8_t *)path, strlen(path), (uint8_t *)"words of mine", 13, (uint8_t *)list, strlen(list)) == 1 && bloodcast_copies_state() == COPIES_BUSY);
-    bloodcast_copies_wait();
-    expect("and that is told once", bloodcast_copies_state() == COPIES_DONE && bloodcast_copies_state() == COPIES_IDLE);
-    uint8_t *sealed = bytes_of_file(wide, 1 << 24, &len);
-    bool plain = false;
-    for (size_t i = 0; sealed && i + 8 < len; i++) plain |= !memcmp(sealed + i, "words of", 8) || !memcmp(sealed + i, "\211PNG\r\n\032\n", 8);
-    expect("nobody can read them in the file", sealed && !plain && len > 1000);
-    PACL list_of = NULL;
-    PSECURITY_DESCRIPTOR about_file = NULL;
-    GetNamedSecurityInfoW(wide, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &list_of, NULL, &about_file);
-    SECURITY_DESCRIPTOR_CONTROL how = 0;
-    DWORD version;
-    GetSecurityDescriptorControl(about_file, &how, &version);
-    expect("which only this account can open", list_of && list_of->AceCount == 1 && how & SE_DACL_PROTECTED);
-    LocalFree(about_file);
+    expect("copies are kept", bloodcast_copies_keep((uint8_t *)"copies", 6, (uint8_t *)"words of mine", 13, (uint8_t *)list, strlen(list)) == 1 && kept_more > 1000);
     bloodcast_pictures_keep((const uint8_t *)"0", 1);
-    bloodcast_copies_open((uint8_t *)path, strlen(path));
-    bloodcast_copies_wait();
-    expect("they are read again", bloodcast_copies_state() == COPIES_DONE && bloodcast_copies_opened(got, 2) == 13 && bloodcast_copies_opened(got, sizeof got) == 13 && !memcmp(got, "words of mine", 13));
+    expect("they are read again", bloodcast_copies_opened(got, 2) == 13 && !picture_count && bloodcast_copies_opened(got, sizeof got) == 13 && !memcmp(got, "words of mine", 13));
     size_t a = 0, b = 0;
     expect("with their pictures, and once", bloodcast_picture(id, &a) && bloodcast_picture(clear_id, &b) && !bloodcast_copies_opened(got, sizeof got));
-    sealed[len - 20] ^= 1;
-    write_file(path, sealed, len);
-    bloodcast_copies_open((uint8_t *)path, strlen(path));
-    bloodcast_copies_wait();
-    expect("a changed file is damaged", bloodcast_copies_state() == COPIES_DAMAGED && !bloodcast_copies_opened(got, sizeof got));
-    uint8_t key[SEAL_KEY];
-    expect("they are deleted, with their key", find_key(key) == 1 && bloodcast_copies_drop((uint8_t *)path, strlen(path)) == 1 && GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES && find_key(key) == 0);
-    bloodcast_copies_open((uint8_t *)path, strlen(path));
-    bloodcast_copies_wait();
-    expect("no file is no trouble", bloodcast_copies_state() == COPIES_DONE && !bloodcast_copies_opened(got, sizeof got));
     bloodcast_pictures_keep((const uint8_t *)"", 0);
     expect("no picture is left", !picture_count);
-    free(sealed), free(wide), free(path), free(shot), free(bad), free(dib);
+    free(shot), free(bad), free(dib);
 }
 
 static void test_selected(void) {

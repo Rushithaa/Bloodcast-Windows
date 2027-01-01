@@ -1,7 +1,6 @@
 // The clipboard: what was copied, pictures and looks that are kept in memory, and what Bloodcast puts on it. An app may only promise what
 // it copies, and hand it over when somebody reads it. When it hangs, whoever reads waits. So reading never happens on the main thread.
 #include "host.h"
-#include <bcrypt.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
