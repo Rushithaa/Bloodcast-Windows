@@ -7,8 +7,6 @@
 #include <mmsystem.h>
 #include <shobjidl.h>
 // Without its constants, which two files of one program would then both have.
-#define __UIA_OtherConstants_MODULE_DEFINED__
-#include "uia.h"
 #include "uia.h"
 
 #define SAID_CLASS L"BloodcastSaid"
