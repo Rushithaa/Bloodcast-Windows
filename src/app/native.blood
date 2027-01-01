@@ -225,7 +225,7 @@ extern service Native {
     /// Keep how the text on it looks, beside the pictures: its number, a tab and its bytes. Before `clipboard_text`, which hands over once. -2
     /// while the app that it was copied in is still busy with it.
     fn clipboard_style(stamp: i64, most: u64, mut out: [u8]) -> i64 = "bloodcast_clipboard_style"
-    /// Put `text` on it with how it looked. 0 when that is gone.
+    /// Put `text` on it with how it looked. 0 when that is gone. On Windows, without a look it goes there marked as a secret.
     fn style_copy(style: u64, text: [u8]) -> u64 = "bloodcast_style_copy"
     fn clipboard_picture(stamp: i64, mut out: [u8]) -> i64 = "bloodcast_clipboard_picture"
     fn clipboard_denied() -> u64 = "bloodcast_clipboard_denied"
