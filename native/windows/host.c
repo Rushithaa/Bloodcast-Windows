@@ -41,7 +41,8 @@ static BOOL CALLBACK is_palette(HWND window, LPARAM out) {
     DWORD process = 0;
     wchar_t title[32];
     GetWindowThreadProcessId(window, &process);
-    if (process != GetCurrentProcessId() || GetWindowTextW(window, title, 32) == 0 || wcscmp(title, L"Bloodcast") != 0) return TRUE;
+    // GetWindowTextW would wait for the thread of the window, which may itself wait for the one that asks.
+    if (process != GetCurrentProcessId() || InternalGetWindowText(window, title, 32) == 0 || wcscmp(title, L"Bloodcast") != 0) return TRUE;
     *(HWND *)out = window;
     return FALSE;
 }
