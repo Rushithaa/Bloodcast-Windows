@@ -12,6 +12,8 @@ float bloodcast_palette_x(void), bloodcast_palette_y(void);
 uint64_t bloodcast_glass_sync(float, float, const float *, size_t, const float *, size_t);
 void bloodcast_turn_frame(uint64_t, float, const float *, size_t, const void *, size_t, const void *, size_t, const void *, size_t, const void *, size_t, const void *, size_t, const void *, size_t);
 uint64_t bloodcast_opening(uint64_t, float, float, const uint8_t *, size_t);
+uint64_t bloodcast_film_known(const uint8_t *, size_t), bloodcast_films(const uint8_t *, size_t, const float *, size_t);
+void bloodcast_films_go(uint64_t), bloodcast_film_press(const uint8_t *, size_t);
 
 static int bad;
 static void expect(bool ok, const char *what) { if (!ok) bad++; printf("%s %s\n", ok ? "ok  " : "FAIL", what); fflush(stdout); }
@@ -166,6 +168,77 @@ static void plays(HWND palette, bool whole) {
     expect(!bc_opening_stage() && !FindWindowW(L"BloodcastOpening", NULL), "until the search is there");
 }
 
+// What can be seen of a part of the palette, as one number.
+static uint64_t look(HWND palette, int x, int y, int w, int h) {
+    RECT r;
+    GetWindowRect(palette, &r);
+    HDC screen = GetDC(NULL), dc = CreateCompatibleDC(screen);
+    BITMAPINFO info = { .bmiHeader = { .biSize = sizeof info.bmiHeader, .biWidth = w, .biHeight = -h, .biPlanes = 1, .biBitCount = 32 } };
+    uint32_t *px = NULL;
+    HBITMAP on = CreateDIBSection(screen, &info, DIB_RGB_COLORS, (void **)&px, NULL, 0);
+    HGDIOBJ was = SelectObject(dc, on);
+    BitBlt(dc, 0, 0, w, h, screen, r.left + x, r.top + y, SRCCOPY | CAPTUREBLT);
+    GdiFlush();
+    uint64_t sum = 1469598103934665603u;
+    for (int i = 0; i < w * h; i++) sum = (sum ^ (px[i] & 0xFFFFFF)) * 1099511628211u;
+    SelectObject(dc, was), DeleteObject(on), DeleteDC(dc), ReleaseDC(NULL, screen);
+    return sum;
+}
+
+static int changes(HWND palette, int ms) {
+    int n = 0;
+    uint64_t last = look(palette, 200, 150, 300, 200);
+    for (const ULONGLONG until = GetTickCount64() + (ULONGLONG)ms; GetTickCount64() < until;) {
+        turn(30);
+        const uint64_t now = look(palette, 200, 150, 300, 200);
+        n += now != last, last = now;
+    }
+    return n;
+}
+
+static void films(HWND palette) {
+    #define OURS "https://github.com/ChloeVPin/Bloodcast/releases/download/"
+    #define SAY(t) (const uint8_t *)(t), strlen(t)
+    static const char film[] = OURS "v0.1.5/answers.mp4";
+    expect(bloodcast_film_known(SAY(film)) == 1, "a film of a release is known");
+    static const char *const others[] = { "", "https://example.com/a.mp4", OURS "v0.1.5/a.webm", OURS "v0.1.5/../a.mp4", OURS "../x/a.mp4", OURS "v0.1.5/a b.mp4", OURS "v0.1.5/a/b.mp4", OURS "v0.1.5/.mp4", OURS "a.mp4" };
+    for (size_t i = 0; i < sizeof others / sizeof *others; i++) expect(bloodcast_film_known(SAY(others[i])) == 0, "and nothing else is");
+    const float edge[] = { 56, 0, 0 };
+    bloodcast_glass_sync(0.8f, 0, edge, 3, NULL, 0);
+    const float place[] = { 50, 100, 660, 371, 1 }, higher[] = { 50, 90, 660, 371, 1 };
+    const uint64_t bare = look(palette, 200, 150, 300, 200);
+    expect(bloodcast_films(SAY(film), place, 5) == 1, "a film comes");
+    bloodcast_films_go(0);
+    HWND screen = FindWindowW(L"BloodcastFilm", NULL);
+    RECT r, of;
+    GetWindowRect(palette, &of);
+    expect(screen && IsWindowVisible(screen) && GetWindowRect(screen, &r) && r.left == of.left + (LONG)lroundf(50 * bc_scale_of(palette)), "over the palette");
+    expect(look(palette, 200, 150, 300, 200) != bare, "and can be seen before its picture is there");
+    expect(WindowFromPoint((POINT){ (r.left + r.right) / 2, (r.top + r.bottom) / 2 }) == palette, "clicks go to the palette below it");
+    int moves = 0;
+    for (int i = 0; i < 30 && moves < 10; i++) moves = changes(palette, 1000);
+    printf("     %d pictures in a second\n", moves);
+    expect(moves >= 10, "it plays");
+    expect(bloodcast_films(SAY(film), place, 5) == 0 && bloodcast_films(SAY(film), higher, 5) == 1, "only what moves has to be shown");
+    bloodcast_films_go(0);
+    bloodcast_film_press(SAY(film));
+    turn(200);
+    expect(changes(palette, 1000) == 0, "a press stops it");
+    bloodcast_film_press(SAY(film));
+    expect(changes(palette, 1500) > 5, "and another plays it on");
+    SetWindowPos(palette, NULL, of.left + 20, of.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+    RECT moved;
+    GetWindowRect(screen, &moved);
+    expect(moved.left == r.left + 20, "it goes along with the palette");
+    ShowWindow(palette, SW_HIDE);
+    expect(!IsWindowVisible(screen), "and away with it");
+    ShowWindow(palette, SW_SHOW);
+    expect(bloodcast_films(SAY(film), higher, 5) == 1 && (bloodcast_films_go(0), IsWindowVisible(screen)), "and back");
+    bloodcast_films(NULL, 0, NULL, 0);
+    expect(!IsWindow(screen), "and ends with the notes");
+    SetWindowPos(palette, NULL, of.left, of.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+}
+
 int main(int count, char **words) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -182,6 +255,7 @@ int main(int count, char **words) {
     place(palette);
     stands(palette);
     folds(in);
+    films(palette);
     turns(palette);
     plays(palette, false);
     printf(bad ? "%d failed\n" : "all is well\n", bad);
