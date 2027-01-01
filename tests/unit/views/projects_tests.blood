@@ -195,3 +195,8 @@ test "the view is offered to whoever has such an editor" {
     update(mut s, .SetQuery("project bread"))
     assert s.results[0].action == Action.Look { mode: .Projects, text: "bread" }
 }
+
+test "a project on a drive of Windows has no slash before it" {
+    assert project_at("file:///c%3A/Users/me/app", "C:/Users/me", "vscode") is .Some(p) && p.path == "c:/Users/me/app" && p.name == "app"
+    if this_os() is .Windows { assert project_at("file://server/share/app", "C:/Users/me", "vscode") is .Some(p) && p.path == "//server/share/app" }
+}

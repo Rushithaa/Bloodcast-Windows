@@ -722,6 +722,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "Nu s-a putut muta în Coș. Încercați din managerul de fișiere"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Adăugați o limbă în Setările Windows"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "Instalați Tesseract pentru a citi textul din imagini"
 
@@ -775,6 +779,12 @@ msgstr "macOS a refuzat {1}. Alegeți altă scurtătură în Configurări"
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows a refuzat {1}. Alegeți altă scurtătură în Configurări"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "Mediul desktop a refuzat {1}. Alegeți altă scurtătură în Configurări"
 
@@ -797,6 +807,11 @@ msgstr[2] "Ați atins limita de {1} de scurtături. Eliminați întâi una"
 #, fuzzy
 msgid "Your desktop"
 msgstr "Mediul desktop"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "Ferestre"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3281,6 +3296,11 @@ msgid "Could not install the extension"
 msgstr "Extensia nu a putut fi instalată"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1} nu a putut fi contactat"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "Fișierul este deteriorat"
 
@@ -4165,6 +4185,11 @@ msgstr "Arată în Finder"
 msgid "Show in Files"
 msgstr "Arată în Fișiere"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Arată în Explorer"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4514,11 +4539,6 @@ msgstr "Aplicații"
 #, fuzzy
 msgid "Fourth"
 msgstr "Sfert"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "Ferestre"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4988,6 +5008,11 @@ msgstr "Mediul desktop a refuzat această scurtătură"
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows a refuzat această scurtătură"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc renunță, Delete o elimină"
 
@@ -5140,6 +5165,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS a refuzat {1}. Faceți clic pe scurtătură pentru a înregistra alta"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows a refuzat {1}. Faceți clic pe scurtătură pentru a înregistra alta"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "Mediul desktop a refuzat {1}. Faceți clic pe scurtătură pentru a înregistra alta"
 
@@ -5150,6 +5179,11 @@ msgstr "Îl arată și îl ascunde din orice aplicație. Faceți clic pe taste p
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "Arată în zona de notificare"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows nu a putut afișa"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5301,6 +5335,10 @@ msgstr "Bloodcast întreabă Spotlight, care își ține lista pe acest Mac. Dos
 
 msgid "Add Folder"
 msgstr "Adaugă un dosar"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows le citește aici, într-un fișier privat. Dezactivarea îl șterge"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5649,10 +5687,6 @@ msgstr "Autentificarea a fost refuzată"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} a refuzat: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1} nu a putut fi contactat"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6575,6 +6609,11 @@ msgstr "Se verifică…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "Nu s-a putut contacta GitHub. Se reîncearcă în cel mult o oră"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "Încă nu a apărut nicio versiune"
 
 #. What Settings says about it.
 #, fuzzy

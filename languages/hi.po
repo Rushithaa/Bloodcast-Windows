@@ -716,6 +716,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "रद्दी में नहीं डाला जा सका। अपने फ़ाइल मैनेजर में कोशिश करें"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windows सेटिंग्ज़ में कोई भाषा जोड़ें"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "इमेज का टेक्स्ट पढ़ने के लिए Tesseract इंस्टॉल करें"
 
@@ -769,6 +773,12 @@ msgstr "macOS ने {1} की अनुमति नहीं दी। से
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows ने {1} की अनुमति नहीं दी। सेटिंग्ज़ में दूसरा शॉर्टकट चुनें"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "आपके डेस्कटॉप ने {1} की अनुमति नहीं दी। सेटिंग्ज़ में दूसरा शॉर्टकट चुनें"
 
@@ -790,6 +800,11 @@ msgstr[1] "सभी {1} शॉर्टकट इस्तेमाल हो �
 #, fuzzy
 msgid "Your desktop"
 msgstr "आपका डेस्कटॉप"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "विंडो"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3256,6 +3271,11 @@ msgid "Could not install the extension"
 msgstr "एक्सटेंशन इंस्टॉल नहीं हुआ"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1} तक नहीं पहुँचा जा सका"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "फ़ाइल ख़राब है"
 
@@ -4140,6 +4160,11 @@ msgstr "Finder में दिखाएँ"
 msgid "Show in Files"
 msgstr "फ़ाइल मैनेजर में दिखाएँ"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorer में दिखाएँ"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4487,11 +4512,6 @@ msgstr "ऐप्लिकेशन"
 #, fuzzy
 msgid "Fourth"
 msgstr "चौथाई"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "विंडो"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4961,6 +4981,11 @@ msgstr "आपके डेस्कटॉप ने इस शॉर्टक�
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows ने यह शॉर्टकट नामंज़ूर किया"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc से रद्द करें, डिलीट से हटाएँ"
 
@@ -5108,6 +5133,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS ने {1} की अनुमति नहीं दी। दूसरा शॉर्टकट रिकॉर्ड करने के लिए शॉर्टकट पर क्लिक करें"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows ने {1} की अनुमति नहीं दी। दूसरा शॉर्टकट रिकॉर्ड करने के लिए शॉर्टकट पर क्लिक करें"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "आपके डेस्कटॉप ने {1} की अनुमति नहीं दी। दूसरा शॉर्टकट रिकॉर्ड करने के लिए शॉर्टकट पर क्लिक करें"
 
@@ -5118,6 +5147,11 @@ msgstr "इसे किसी भी ऐप से दिखाता और �
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "सिस्टम ट्रे में दिखाएँ"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows इसे नहीं दिखा सका"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5268,6 +5302,10 @@ msgstr "Bloodcast फ़ाइलों के लिए Spotlight से पू
 
 msgid "Add Folder"
 msgstr "फ़ोल्डर जोड़ें"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows टेक्स्ट यहीं पढ़कर एक निजी फ़ाइल में रखता है। इसे बंद करने पर वह फ़ाइल डिलीट हो जाती है"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5616,10 +5654,6 @@ msgstr "साइन इन अस्वीकार किया गया"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} ने इसे अस्वीकार किया: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1} तक नहीं पहुँचा जा सका"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6539,6 +6573,11 @@ msgstr "देखा जा रहा है…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub से संपर्क नहीं हो सका। एक घंटे के अंदर फिर कोशिश होगी"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "अभी तक कोई संस्करण जारी नहीं हुआ है"
 
 #. What Settings says about it.
 #, fuzzy

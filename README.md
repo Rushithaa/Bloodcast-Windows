@@ -12,7 +12,7 @@ A small launcher for Windows, macOS and Linux, written in [Blood](https://github
 
 ### Windows
 
-Download `bloodcast-windows-x64.zip` from [Releases](https://github.com/Rushithaa/Bloodcast-Windows/releases/latest), open it, and start `bloodcast.exe` from a folder where it may stay. It is for 64-bit Windows 10 and 11, and experimental, as is Blood on Windows. The app is not signed, so SmartScreen warns of it once: More info, then Run anyway.
+Download `bloodcast-windows-x64.zip` from [Releases](https://github.com/Rushithaa/Bloodcast-Windows/releases/latest), open it, and start `bloodcast.exe` from a folder where it may stay. It is for 64-bit Windows 10 and 11, and experimental, as is Blood on Windows. The app is not signed, so SmartScreen warns of it once: More info, then Run anyway. Where a company has locked PowerShell down to its Constrained Language mode, commands and scripts do not run.
 
 To build it yourself:
 

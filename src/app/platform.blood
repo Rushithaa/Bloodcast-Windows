@@ -90,6 +90,12 @@ pub fn Os.written(o: Os, shortcut: str) -> str {
     if o is .Windows { shortcut.replace("cmd+", "win+").replace("option+", "alt+") } else if o is .Linux { shortcut.replace("cmd+", "super+").replace("option+", "alt+") } else { shortcut.clone() }
 }
 
+/// What the address of a file has after `file://`, as a path: `/C:/app` is `C:/app` on Windows, and `server/share` is `//server/share`.
+pub fn from_address(path: str) -> str {
+    if path.len() > 1u64 && has_drive(path[1u64..]) { return path[1u64..].clone() }
+    if this_os() is .Windows && path.len() > 0u64 && !path.starts_with("/") { "//$path" } else { path.clone() }
+}
+
 /// A path of Windows the way Bloodcast keeps all of them: with `/` between folders, which Windows takes too.
 pub fn slashed(path: str) -> str { path.replace("\\", "/") }
 

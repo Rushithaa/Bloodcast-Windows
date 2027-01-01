@@ -710,6 +710,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "ట్రాష్‌కు తరలించడం కుదరలేదు. మీ ఫైల్ మేనేజర్‌లో ప్రయత్నించండి"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windows సెట్టింగ్‌లలో ఒక భాషను జోడించండి"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "ఇమేజ్‌లలోని టెక్స్ట్‌ను చదవడానికి Tesseract ఇన్‌స్టాల్ చేయండి"
 
@@ -763,6 +767,12 @@ msgstr "macOS {1}ను అంగీకరించలేదు. సెట్ట
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "Windows {1}ను అంగీకరించలేదు. సెట్టింగ్స్‌లో వేరే షార్ట్‌కట్ ఎంచుకోండి"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "మీ డెస్క్‌టాప్ {1}ను అంగీకరించలేదు. సెట్టింగ్స్‌లో వేరే షార్ట్‌కట్ ఎంచుకోండి"
 
@@ -784,6 +794,11 @@ msgstr[1] "మొత్తం {1} షార్ట్‌కట్‌లు వా
 #, fuzzy
 msgid "Your desktop"
 msgstr "మీ డెస్క్‌టాప్"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "విండోలు"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3249,6 +3264,11 @@ msgid "Could not install the extension"
 msgstr "పొడిగింపును ఇన్‌స్టాల్ చేయలేకపోయాం"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1}ను చేరుకోలేకపోయాం"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "ఫైల్ పాడైంది"
 
@@ -4133,6 +4153,11 @@ msgstr "Finderలో చూపండి"
 msgid "Show in Files"
 msgstr "ఫైల్ మేనేజర్‌లో చూపండి"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorerలో చూపండి"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4480,11 +4505,6 @@ msgstr "అప్లికేషన్‌లు"
 #, fuzzy
 msgid "Fourth"
 msgstr "నాలుగో వంతు"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "విండోలు"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4954,6 +4974,11 @@ msgstr "మీ డెస్క్‌టాప్ ఈ షార్ట్‌కట
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windows ఈ షార్ట్‌కట్‌ను తిరస్కరించింది"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Esc రద్దు చేస్తుంది, Delete తీసివేస్తుంది"
 
@@ -5101,6 +5126,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "macOS {1}ను అంగీకరించలేదు. వేరేది రికార్డ్ చేయడానికి షార్ట్‌కట్‌ను క్లిక్ చేయండి"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "Windows {1}ను అంగీకరించలేదు. వేరేది రికార్డ్ చేయడానికి షార్ట్‌కట్‌ను క్లిక్ చేయండి"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "మీ డెస్క్‌టాప్ {1}ను అంగీకరించలేదు. వేరేది రికార్డ్ చేయడానికి షార్ట్‌కట్‌ను క్లిక్ చేయండి"
 
@@ -5111,6 +5140,11 @@ msgstr "ఏ యాప్ నుండైనా దీన్ని చూపు�
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "సిస్టమ్ ట్రేలో చూపండి"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windows దాన్ని చూపలేకపోయింది"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5261,6 +5295,10 @@ msgstr "Bloodcast Spotlightను అడుగుతుంది, దాని �
 
 msgid "Add Folder"
 msgstr "ఫోల్డర్‌ను జోడించండి"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windows వాటిని ఇక్కడే చదివి, ప్రైవేట్ ఫైల్‌లో ఉంచుతుంది. దీన్ని ఆఫ్ చేస్తే ఆ ఫైల్ డిలీట్ అవుతుంది"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5609,10 +5647,6 @@ msgstr "సైన్ ఇన్ తిరస్కరించబడింది"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} దాన్ని తిరస్కరించింది: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1}ను చేరుకోలేకపోయాం"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6534,6 +6568,11 @@ msgstr "చూస్తోంది…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHub అందుబాటులో లేదు. గంటలోపు మళ్లీ ప్రయత్నిస్తుంది"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "ఇంకా ఏ వెర్షన్ విడుదల కాలేదు"
 
 #. What Settings says about it.
 #, fuzzy

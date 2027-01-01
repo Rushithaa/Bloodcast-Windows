@@ -704,6 +704,10 @@ msgid "It could not be moved to the Trash. Try it in your file manager"
 msgstr "ゴミ箱に入れられませんでした。ファイルマネージャでお試しください"
 
 #, fuzzy
+msgid "Add a language in Windows Settings"
+msgstr "Windowsの設定で言語を追加してください"
+
+#, fuzzy
 msgid "Install Tesseract to read the text in images"
 msgstr "画像内のテキストを読み取るには、Tesseractをインストールしてください"
 
@@ -757,6 +761,12 @@ msgstr "{1}はmacOSに拒否されました。設定で別のショートカッ�
 #. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
 #. {1} is a name or a text of the user’s, left as it is: caps
 #, fuzzy
+msgid "Windows refused {1}. Choose another shortcut in Settings"
+msgstr "{1}はWindowsに拒否されました。設定で別のショートカットを選んでください"
+
+#. Register the shortcut from the settings, or say that there is none, and those of the bindings. When another app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+#. {1} is a name or a text of the user’s, left as it is: caps
+#, fuzzy
 msgid "Your desktop refused {1}. Choose another shortcut in Settings"
 msgstr "{1}はデスクトップ環境に拒否されました。設定で別のショートカットを選んでください"
 
@@ -777,6 +787,11 @@ msgstr[0] "ショートカットは{1}個すべて使用中です。先にどれ
 #, fuzzy
 msgid "Your desktop"
 msgstr "デスクトップ環境"
+
+#. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+#, fuzzy
+msgid "Windows"
+msgstr "ウインドウ"
 
 #. Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
 #. {1} is a name or a text of the user’s, left as it is: caps
@@ -3237,6 +3252,11 @@ msgid "Could not install the extension"
 msgstr "拡張機能をインストールできませんでした"
 
 #. What to say when an extension could not be installed, and why when that is known.
+#. {1} is a name or a text of the user’s, left as it is: host_of(s.market.place)
+msgid "Could not reach {1}"
+msgstr "{1} に接続できませんでした"
+
+#. What to say when an extension could not be installed, and why when that is known.
 msgid "The file is damaged"
 msgstr "ファイルが壊れています"
 
@@ -4121,6 +4141,11 @@ msgstr "Finderに表示"
 msgid "Show in Files"
 msgstr "「ファイル」に表示"
 
+#. What to call a file manager.
+#, fuzzy
+msgid "Show in Explorer"
+msgstr "Explorerに表示"
+
 #. What it opens as.
 #, fuzzy
 msgid "Bar with List"
@@ -4466,11 +4491,6 @@ msgstr "アプリケーション"
 #, fuzzy
 msgid "Fourth"
 msgstr "1/4"
-
-#. The open windows, in the order in which they lie on top of each other.
-#, fuzzy
-msgid "Windows"
-msgstr "ウインドウ"
 
 #. The open windows, in the order in which they lie on top of each other.
 #, fuzzy
@@ -4940,6 +4960,11 @@ msgstr "このショートカットはデスクトップ環境に拒否されま
 
 #. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
 #, fuzzy
+msgid "Windows refused this shortcut"
+msgstr "Windowsがこのショートカットを拒否しました"
+
+#. What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+#, fuzzy
 msgid "Esc cancels, Delete removes it"
 msgstr "Escでキャンセル、Deleteで削除"
 
@@ -5082,6 +5107,10 @@ msgid "macOS refused {1}. Click the shortcut to record another"
 msgstr "{1}はmacOSに拒否されました。ショートカットをクリックして登録し直してください"
 
 #, fuzzy
+msgid "Windows refused {1}. Click the shortcut to record another"
+msgstr "{1}はWindowsに拒否されました。ショートカットをクリックして登録し直してください"
+
+#, fuzzy
 msgid "Your desktop refused {1}. Click the shortcut to record another"
 msgstr "{1}はデスクトップ環境に拒否されました。ショートカットをクリックして登録し直してください"
 
@@ -5092,6 +5121,11 @@ msgstr "どのアプリからでも表示/非表示を切り替えます。変�
 #, fuzzy
 msgid "Show in the system tray"
 msgstr "システムトレイに表示"
+
+#. Do what the user did in the window. Returns whether there was anything.
+#, fuzzy
+msgid "Windows could not show it"
+msgstr "Windowsで表示できませんでした"
 
 #, fuzzy
 msgid "This desktop has none. On GNOME, the AppIndicator extension adds one"
@@ -5241,6 +5275,10 @@ msgstr "BloodcastはSpotlightを使って検索します。Spotlightの索引は
 
 msgid "Add Folder"
 msgstr "フォルダを追加"
+
+#, fuzzy
+msgid "Windows reads them here, into a private file. Turning this off deletes it"
+msgstr "Windowsがこのコンピュータ上で読み取り、非公開のファイルに保存します。オフにすると削除されます"
 
 #, fuzzy
 msgid "Install Tesseract to use this. It reads them here, into a private file"
@@ -5589,10 +5627,6 @@ msgstr "サインインが拒否されました"
 #. {2} is a name or a text of the user’s, left as it is: head_of(one_line(why, 80u64), 80u64)
 msgid "{1} refused it: {2}"
 msgstr "{1} に拒否されました: {2}"
-
-#. {1} is a name or a text of the user’s, left as it is: host_of(a.tokens)
-msgid "Could not reach {1}"
-msgstr "{1} に接続できませんでした"
 
 #. Keep what there is now, and go on where it was asked for.
 msgid "Signed in"
@@ -6509,6 +6543,11 @@ msgstr "確認中…"
 #, fuzzy
 msgid "Could not reach GitHub. Trying again within the hour"
 msgstr "GitHubに接続できませんでした。1時間以内にもう一度試します"
+
+#. What Settings says about it.
+#, fuzzy
+msgid "No version has been released yet"
+msgstr "まだリリースされたバージョンはありません"
 
 #. What Settings says about it.
 #, fuzzy
