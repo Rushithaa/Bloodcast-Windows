@@ -1,0 +1,363 @@
+/// Clipboard history. It lives in memory only, unless the user has it kept, see kept_copies.blood.
+namespace bloodcast
+
+pub const MAX_CLIPBOARD: u64 = 60
+/// A longer text, in bytes, is a long one. It is not filled in anywhere, and it is searched and counted only so far.
+pub const MAX_CLIP: u64 = 100000
+
+/// All kept images and long texts together take at most this many bytes, not counting the newest one when it needs more.
+pub const MAX_IMAGE_BYTES: u64 = 16000000
+
+/// The most bytes of that newest image. A photo or a picture of a large display can have some 40 million.
+pub const MAX_PICTURE_BYTES: u64 = 64000000
+
+/// The same for how copied texts looked. The oldest are only plain text then.
+pub const MAX_STYLE_BYTES: u64 = 4000000
+
+/// The most pinned copies. They come on top of `MAX_CLIPBOARD`.
+pub const MAX_PINS: u64 = 40
+
+/// A copied picture. Its bytes stay on the native side, under `id`, which comes from what is in them: the same
+/// picture copied twice has the same one. 0 is no picture.
+@derive(Copy, Eq)
+pub struct Picture {
+    pub id: u64 = 0
+    pub w: u64 = 0
+    pub h: u64 = 0
+    pub bytes: u64 = 0
+}
+
+pub struct Clip {
+    /// What was copied, or for a picture what to call it.
+    pub text: str
+    /// When it was copied, in seconds since 1970.
+    pub at: i64 = 0
+    /// The app it was copied in, or empty when unknown.
+    pub from: str = ""
+    /// The clipboard change it came with, so that it can be found again when its mark comes late.
+    pub stamp: i64 = 0
+    pub image: Picture = Picture {}
+    /// These are files, and `text` has the path of each on a line.
+    pub files: bool = false
+    /// Its place among the pinned copies, counted from 1, or 0 when it is not pinned.
+    pub pin: u64 = 0
+    /// How the text looked where it was copied. That stays on the native side as pictures do, and 0 is a plain text.
+    pub style: u64 = 0
+    pub style_bytes: u64 = 0
+}
+
+/// What it takes of the room that images and long texts share.
+priv fn Clip.weight(c: Clip) -> u64 { if c.image.id != 0u64 { c.image.bytes } else if c.text.len() > MAX_CLIP { c.text.len() } else { 0u64 } }
+
+pub fn Clip.is_long(c: Clip) -> bool { c.is_words() && c.text.len() > MAX_CLIP }
+
+/// Whether two copies are of the same thing.
+pub fn Clip.same(a: Clip, b: Clip) -> bool { a.image.id == b.image.id && a.files == b.files && (a.image.id != 0u64 || a.text == b.text) }
+
+/// Whether it can be used wherever a text can.
+pub fn Clip.is_words(c: Clip) -> bool { c.image.id == 0u64 && !c.files }
+
+/// What the history calls it and finds it by.
+pub fn Clip.title(c: Clip) -> str {
+    if c.is_long() { return c.text[0u64..c.text.floor_char_boundary(MAX_CLIP)].clone() }
+    if !c.files { return c.text.clone() }
+    let names = [file_name(p) for p in c.text.lines()]
+    if names.len() == 1u64 { return names[0].clone() }
+    let all = "${names.len()} files: ${std.text.join(names, ", ")}"
+    all[0u64..all.floor_char_boundary(MAX_CLIP)].clone()
+}
+
+/// How well a copy fits: by what it says, or else by the app it was copied in. `safari` finds what came from there, and
+/// `safari bread` what of it is about bread. `q` is plain already.
+pub fn clip_score(q: str, text: str, from: str) -> i64 {
+    let words = plain(text)
+    let own = text_score(q, words)
+    // One letter begins too many names.
+    if own >= 0 || q.len() < 2u64 { return own }
+    let app = plain(from)
+    // Only how a word of the name begins, for which there are 700 or more, and below whatever says it itself.
+    if text_score(q, app) >= 700 { return 400 }
+    if !q.contains(" ") { return -1 }
+    if words_score(q, words, app) > 0 { 300 } else { -1 }
+}
+
+/// A number that most likely no other text has.
+pub fn text_number(text: str) -> i64 {
+    let n: u64 = 14695981039346656037
+    for i in 0..text.len() { n = (n ^ text.byte(i).to_u64()).wrapping_mul(1099511628211) }
+    (n >> 1u64).to_i64()
+}
+
+/// Put `clip` first, dropping an older copy of the same text and anything past the limit. Pinned copies stay,
+/// and one that is copied again keeps its pin, and where it came from if nobody knows that this time.
+pub fn clipboard_push(mut items: Vec<Clip>, move clip: Clip) {
+    if clip.text.trim().len() == 0u64 { return }
+    for c in items {
+        if !c.same(clip) { continue }
+        if c.pin > clip.pin { clip.pin = c.pin }
+        if clip.from.len() == 0u64 { clip.from = c.from.clone() }
+    }
+    items.retain(|c| !c.same(clip))
+    items.push(move clip)
+    let i = items.len() - 1u64
+    while i > 0u64 {
+        items.swap(i, i - 1u64)
+        i -= 1u64
+    }
+    let loose: u64 = 0
+    items.retain { c =>
+        if c.pin == 0u64 { loose += 1u64 }
+        c.pin > 0u64 || loose <= MAX_CLIPBOARD
+    }
+    let pinned = pinned_bytes(items)
+    let room = if pinned > MAX_IMAGE_BYTES { 0u64 } else { MAX_IMAGE_BYTES - pinned }
+    let full = false
+    let first = true
+    items.retain { c =>
+        let bytes = c.weight()
+        if bytes == 0u64 || c.pin > 0u64 { return true }
+        full = full || (!first && bytes > room)
+        first = false
+        if !full { room = if bytes > room { 0u64 } else { room - bytes } }
+        !full
+    }
+    let styles: u64 = 0
+    for c in mut items {
+        styles += c.style_bytes
+        if styles <= MAX_STYLE_BYTES { continue }
+        c.style = 0
+        c.style_bytes = 0
+    }
+}
+
+/// The bytes of the pinned pictures and long texts.
+priv fn pinned_bytes(items: Vec<Clip>) -> u64 {
+    let sum: u64 = 0
+    for c in items { if c.pin > 0u64 { sum += c.weight() } }
+    sum
+}
+
+pub fn pin_count(items: Vec<Clip>) -> u64 {
+    let n: u64 = 0
+    for c in items { if c.pin > 0u64 { n += 1u64 } }
+    n
+}
+
+/// Pin the copy at `at` after the ones that are pinned, or take its pin away. Returns why that can't be done, or
+/// `""`.
+pub fn flip_pin(mut items: Vec<Clip>, at: u64) -> str {
+    let place = items[at].pin
+    if place > 0u64 {
+        items[at].pin = 0
+        for c in mut items { if c.pin > place { c.pin -= 1u64 } }
+        return ""
+    }
+    let n = pin_count(items)
+    if n >= MAX_PINS { return "$MAX_PINS copies are pinned, which is the most. Unpin one first" }
+    let bytes = items[at].weight()
+    if bytes > 0u64 && n > 0u64 && pinned_bytes(items) + bytes > MAX_IMAGE_BYTES { return "Pinned images and long texts take at most ${MAX_IMAGE_BYTES / 1000000u64} MB together. Unpin one first" }
+    items[at].pin = n + 1u64
+    ""
+}
+
+/// Close the gaps that pinned copies left when they went.
+pub fn settle_pins(mut items: Vec<Clip>) {
+    let places: Vec<u64> = [c.pin for c in items if c.pin > 0u64]
+    places.sort()
+    for c in mut items { if c.pin > 0u64 { c.pin = (places.find_index(|p| p == c.pin) ?? 0u64) + 1u64 } }
+}
+
+/// Forget copies that are `hours` old. With 0 hours they stay, and pinned ones always do.
+pub fn drop_expired(mut items: Vec<Clip>, now: i64, hours: i64) {
+    if hours > 0 { items.retain(|c| c.pin > 0u64 || now - c.at < hours * 3600) }
+}
+
+pub fn is_link(text: str) -> bool {
+    let t = text.trim()
+    let host = if t.starts_with("https://") { 8u64 } else if t.starts_with("http://") { 7u64 } else { return false }
+    for i in host..t.len() { if t.byte(i) <= 32u8 { return false } }
+    t.len() > host
+}
+
+/// What a copy is: `image`, `file`, `link`, `color` or `text`.
+pub fn clip_kind(c: Clip) -> str {
+    if c.image.id != 0u64 { "image" } else if c.files { "file" } else if is_link(c.text) { "link" } else if hex_color(c.text) is .Some(_) { "color" } else { "text" }
+}
+
+/// Bytes as macOS counts them, in thousands.
+pub fn byte_size(n: u64) -> str {
+    if n < 1000u64 { "$n bytes" } else if n < 999500u64 { "${(n + 500u64) / 1000u64} KB" } else {
+        let tenths = (n + 50000u64) / 100000u64
+        if tenths >= 10000u64 { "${tenths / 10000u64}.${tenths / 1000u64 % 10u64} GB" } else { "${tenths / 10u64}.${tenths % 10u64} MB" }
+    }
+}
+
+/// The colour written as `#RGB` or `#RRGGBB`, as `0xRRGGBB`.
+pub fn hex_color(text: str) -> Option<u32> {
+    let t = text.trim()
+    if (t.len() != 4u64 && t.len() != 7u64) || t.byte(0u64) != 35u8 { return .None }
+    let rgb: u32 = 0
+    for i in 1..t.len() {
+        let b = ascii_lower(t.byte(i))
+        let digit = if b >= 48u8 && b <= 57u8 { b - 48u8 } else if b >= 97u8 && b <= 102u8 { b - 87u8 } else { return .None }
+        rgb = rgb * 16u32 + digit.to_u32()
+        if t.len() == 4u64 { rgb = rgb * 16u32 + digit.to_u32() }
+    }
+    .Some(rgb)
+}
+
+/// How long ago `at` was, in words. It does not say "yesterday", which the list's headers decide by the
+/// user's own days: noon on Monday is two days before one in the morning on Wednesday.
+pub fn ago(now: i64, at: i64) -> str {
+    let s = now - at
+    if s < 60 { return "just now" }
+    if s < 3600 { return count_ago(s / 60, "minute") }
+    if s < 86400 { return count_ago(s / 3600, "hour") }
+    count_ago(s / 86400, "day")
+}
+
+priv fn count_ago(n: i64, what: str) -> str { if n == 1 { "1 $what ago" } else { "$n ${what}s ago" } }
+
+/// The day a copy was made on, for the list's headers. Both times are in UTC, `offset` seconds behind
+/// the user's clock.
+pub fn day_name(now: i64, at: i64, offset: i64) -> str {
+    let days = (now + offset) / 86400 - (at + offset) / 86400
+    if days <= 0 { "Today" } else if days == 1 { "Yesterday" } else { "Earlier" }
+}
+
+/// The characters and the words in `text`. A family emoji or a letter with its accent is one character.
+pub fn text_counts(text: str) -> (u64, u64) {
+    let chars: u64 = 0
+    let words: u64 = 0
+    let inside = false
+    let at: u64 = 0
+    while at < text.len() {
+        at = std.text.next_grapheme(text, at)
+        chars += 1u64
+    }
+    for c in text.chars() {
+        let space = c == 32u32 || (c >= 9u32 && c <= 13u32)
+        if !space && !inside { words += 1u64 }
+        inside = !space
+    }
+    (chars, words)
+}
+
+/// The start of `text`, at most `max` characters, for the preview pane.
+pub fn head_of(text: str, max: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..max {
+        if end >= text.len() { break }
+        end = std.text.next_grapheme(text, end)
+    }
+    let out = text[0u64..end].clone()
+    if end < text.len() { out.push("…") }
+    out
+}
+
+/// Keep `text`, which Bloodcast copied for the user, among the copies: an answer may be wanted again. What is there
+/// already stays where it is while the history is open, and a password stays out.
+pub fn remember_copy(mut s: State, text: str) {
+    if !s.prefs.clipboard || s.paused || text.len() > MAX_IMAGE_BYTES || is_hidden(s, text) { return }
+    if s.mode is .Clipboard && s.clipboard.any(|c| !c.files && c.text == text) { return }
+    // It looks as it did when it was chosen from the history.
+    let was = s.clipboard.find_index(|c| c.style != 0u64 && c.text == text)
+    if was is .Some(i) { update(mut s, .StyledCaptured { text: text.clone(), from: "Bloodcast", style: s.clipboard[i].style, bytes: s.clipboard[i].style_bytes }) } else { update(mut s, .ClipboardCaptured { text: text.clone(), from: "Bloodcast" }) }
+}
+
+/// The same for the files at `paths`.
+pub fn remember_files(mut s: State, paths: str) {
+    if !s.prefs.clipboard || s.paused || (s.mode is .Clipboard && s.clipboard.any(|c| c.files && c.text == paths)) { return }
+    update(mut s, .FilesCaptured { paths: paths.clone(), from: "Bloodcast" })
+}
+
+/// Forget all copies but the pinned ones.
+pub fn clear_copies(mut s: State) { s.clipboard.retain(|c| c.pin > 0u64) }
+
+/// Forget copies that are too old by now.
+pub fn expire_clips(mut s: State) {
+    let hours = s.prefs.clip_hours
+    let now = s.now
+    // Copied while the clock was ahead, they would stay until it is as late again.
+    for c in mut s.clipboard { if c.at > now { c.at = now } }
+    if hours > 0 && s.clipboard.find_index(|c| c.pin == 0u64 && now - c.at >= hours * 3600) is .Some(_) {
+        change_clips(mut s) { mut items => drop_expired(mut items, now, hours) }
+        s.dirty = true
+    }
+}
+
+/// Room for what an app is called in all languages, in bytes.
+pub const NAMES_ROOM: u64 = 32000
+
+/// The app that the last copy is from, or empty when unknown.
+pub fn clip_source(s: State) -> str { s.clip_from.split("\n")[0].clone() }
+
+/// Whether the history leaves out what comes from the app in which it was copied last.
+pub fn is_skipped(s: State) -> bool { is_left_out(s, s.clip_from) }
+
+/// Whether no copies are kept from an app. `called` has a line for each of its names: the settings may have the one of
+/// another language, and `Passwords` stands there before anybody chose it.
+fn called_from(s: State, called: str, skip: str) -> bool {
+    let names = [skip_name(n) for n in called.lines() if n.len() > 0u64]
+    let files = [skip_name(a.file) for a in s.apps if a.file.len() > 0u64 && names.any(|n| n == skip_name(a.name))]
+    names.any(|n| same_alias(n, skip_name(skip))) || files.any(|n| same_alias(n, skip_name(skip)))
+}
+
+pub fn is_left_out(s: State, called: str) -> bool { s.prefs.skip.any(|skip| called_from(s, called, skip)) }
+
+/// How many pinned copies came from `app`.
+pub fn pinned_from(s: State, app: str) -> u64 {
+    let n: u64 = 0
+    for c in s.clipboard { if c.pin > 0u64 && called_from(s, c.from, app) { n += 1u64 } }
+    n
+}
+
+/// How long a new clipboard change must stand before its text is read, in milliseconds. An app may add
+/// its secret mark a moment after the text.
+priv const CLIP_SETTLE_MS: i64 = 120
+
+/// Look at the clipboard's change `stamp`, negative while marked secret, at time `ms`. Returns whether
+/// its text should be read now.
+pub fn clipboard_turn(mut s: State, stamp: i64, ms: i64, from: str) -> bool {
+    if !s.prefs.clipboard || s.paused {
+        // Never look back at what was copied meanwhile. An extension may ask for it, and then where it is from matters.
+        if stamp != s.clip_stamp { s.clip_from = from.clone() }
+        s.clip_stamp = stamp
+        return false
+    }
+    if stamp == s.clip_stamp { return false }
+    if stamp < 0 {
+        // The mark can come late: then the text may be in the history already.
+        if s.clip_stamp == -stamp { update(mut s, .ClipboardMarked(-stamp)) }
+        s.clip_stamp = stamp
+        return false
+    }
+    if stamp != s.clip_fresh {
+        s.clip_fresh = stamp
+        s.clip_since = ms
+        // Nobody knows where a text came from that was there before Bloodcast.
+        s.clip_from = if s.clip_stamp == 0 { "" } else { from.clone() }
+        return false
+    }
+    ms - s.clip_since >= CLIP_SETTLE_MS
+}
+
+/// Whether `text`, which is on the clipboard now, stays out of the history: it comes from a `skipped` app, or it is what
+/// such an app copied last. A Linux desktop goes on offering that by itself once the app is closed.
+pub fn passed_over(mut s: State, text: str, skipped: bool) -> bool {
+    if skipped {
+        s.clip_passed = if s.os is .Mac || text.len() == 0u64 { 0 } else { text_number(text) }
+        return true
+    }
+    if s.clip_passed == 0 { return false }
+    if text_number(text) == s.clip_passed { return true }
+    s.clip_passed = 0
+    false
+}
+
+/// Put what was copied just now first in the history.
+pub fn keep_clip(mut s: State, move clip: Clip) {
+    clip.at = s.now
+    clip.stamp = s.clip_stamp
+    change_clips(mut s) { mut items => clipboard_push(mut items, clip.clone()) }
+}

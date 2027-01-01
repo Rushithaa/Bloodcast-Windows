@@ -1,0 +1,197 @@
+/// The steps of the self-check in which somebody signs in and chooses a file. First only how it looks, and then in earnest: with
+/// a service of our own on this computer (tests/ui/service.c), a recipe that runs in its lock, and tokens that end.
+namespace bloodcast
+
+priv const ABOUT_DAYS: str = "name Days\nicon calendar\nneeds internet api.example.com\nneeds selection\nsetting account Example Account\nabout To see what is planned\nkind account\nsign-in https://accounts.example.com/auth\ntokens https://api.example.com/token\nlink https://console.example.com/apps\nmust\ncommand days My Days\n"
+
+fn check_account(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if c.step < 188u64 { show_account(mut c, p, mut s) } else { try_account(mut c, p, mut s) }
+    s.dirty = true
+}
+
+priv fn show_account(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        180 => {
+            update(mut s, .SetMode(.All))
+            if read_extension("days", ABOUT_DAYS) is .Some(e) { s.extensions = [e] }
+            update(mut s, .SetQuery("my days"))
+            update(mut s, .ActivateSelected)
+        }
+        181 => {
+            expect(mut c, "without a client ID it is asked for", is_setting_up(s) && !account_question(s))
+            save_palette(mut c, s, p, "110-account-client")
+            update(mut s, .SetQuery("1234.apps.example.com"))
+            update(mut s, .ActivateSelected)
+        }
+        182 => {
+            expect(mut c, "an extension asks to sign in", account_question(s) && s.results.len() == 1u64)
+            save_palette(mut c, s, p, "111-account-before")
+            update(mut s, .ActivateSelected)
+        }
+        183 => {
+            expect(mut c, "and waits for the browser", s.delivery.signing.step is .Begin && s.results.len() == 2u64)
+            save_palette(mut c, s, p, "112-account-waiting")
+            s.delivery.signing = Signing {}
+            s.delivery.settings = .None
+            rebuild_around(mut s)
+            complain(mut s, "Signing in was refused")
+        }
+        184 => {
+            save_palette(mut c, s, p, "113-account-refused")
+            read_settings(mut s.extensions[0], "account.client 1\n", "account T\naccount.who jo@example.org\n")
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("my days"))
+            update(mut s, .ActivateSelected)
+            take_told(mut s, asked_of(s), "row Monday\nbeside Dentist\nnote 9:30\ndo send\nlabel Send a File\nquestion file File\nkind file\nabout Its picture for the day\nrow Tuesday\nbeside Nothing yet\n", 0u64, false)
+            update(mut s, .OpenActions)
+        }
+        185 => {
+            expect(mut c, "the menu says who is signed in", s.menu.open && s.menu.items.any(|i| i.label == "Sign Out of jo@example.org"))
+            save_palette(mut c, s, p, "114-account-signed-in")
+            update(mut s, .CloseMenu)
+            s.extending.selected_files = ["${s.home}/Desktop/poster.png"]
+            update(mut s, .ActivateSelected)
+        }
+        186 => {
+            expect(mut c, "a file is chosen from what is selected first", asks_file(s) && s.results.len() > 0u64 && s.results[0].title == "poster.png")
+            save_palette(mut c, s, p, "115-file-selected")
+            update(mut s, .SetQuery("~/"))
+        }
+        _ => {
+            expect(mut c, "or by walking to it, past folders", s.results.len() == 7u64 && s.results[0].payload == "folder" && s.results[6].payload == "file-text")
+            save_palette(mut c, s, p, "116-file-walk")
+            update(mut s, .ActivateSelected)
+            expect(mut c, "a folder leads to what is in it", s.query == "~/Documents/")
+            s.extensions = []
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(""))
+        }
+    }
+}
+
+/// Stay at this step until `there`, or go on after ten seconds and say that it failed.
+fn await(mut c: SelfCheck, mut s: State, name: str, there: bool) -> bool needs { Native, std.sys.Stdio, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if !there && now - s.delivery.earnest < 10000000000u64 {
+        c.step -= 1u64
+        return false
+    }
+    s.delivery.earnest = now
+    expect(mut c, name, there)
+    if !there { std.sys.Stdio.eprintln("[verify] ${name}: ${s.status}, ${s.extending.told.nothing}, ${s.notice}") }
+    there
+}
+
+/// What the service says at `path`.
+priv fn service_says(path: str, port: str) -> str needs { Native } {
+    let talk = Native.talk_open()
+    Native.talk_fetch(talk, "${if path.starts_with("http") { path } else { "http://127.0.0.1:$port$path" }}\0GET\0\0\0\0\0")
+    for _ in 0..200 {
+        if Native.talk_ready(talk) == 1u64 { break }
+        Native.offscreen_turn()
+    }
+    let said = if Native.talk_failed(talk, 0u64) == 0u64 { talk_text(talk, 0u64) } else { "" }
+    Native.talk_close(talk)
+    said
+}
+
+priv fn try_account(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let port = std.sys.Env.var("BLOODCAST_SERVICE") ?? ""
+    if port.len() == 0u64 {
+        c.step = 200
+        return
+    }
+    let secrets = load_text("${own_path("secrets")}/days.txt")
+    match c.step {
+        188 => {
+            s.own_dir = config_dir()
+            s.home = home_dir()
+            s.reading = begin_reading()
+            read_all(mut s)
+            s.delivery.earnest = std.sys.Clock.now()
+            expect(mut c, "the extension of the self-check is there", s.extensions.len() == 2u64)
+            update(mut s, .SetQuery("real days"))
+            update(mut s, .ActivateSelected)
+            update(mut s, .ActivateSelected)
+        }
+        189 => {
+            if !await(mut c, mut s, "Bloodcast listens for the browser", s.delivery.signing.step is .Waits) { return }
+            let page = s.delivery.signing.page.clone()
+            c.dropped = if service_says(page, port) == "welcome" { 1u64 } else { 0u64 }
+            expect(mut c, "the browser is thanked, and nobody else hears a word", c.dropped == 1u64)
+        }
+        190 => {
+            // The first token is refused at once: it is renewed, and the rows come all the same.
+            if !await(mut c, mut s, "signed in, and the rows come with a renewed token", !is_asking(s) && s.results.len() == 2u64) { return }
+            save_palette(mut c, s, p, "117-account-in-earnest")
+            expect(mut c, "it is known who that is", s.extensions[0].settings[0].account.name == "jo@example.org")
+            expect(mut c, "the tokens are kept with the secrets, for the user alone", secrets.contains("account A") && !load_text("${s.own_dir}/extensions/days/settings.txt").contains("account A") && private_file("${own_path("secrets")}/days.txt"))
+            expect(mut c, "it was renewed once for that, and once more before it ran out", service_says("/log", port) == "tokens 2, renewed 1, refused 1")
+            s.extending.stale = true
+        }
+        191 => {
+            if !await(mut c, mut s, "a token that is about to run out is renewed first", secrets.contains("account A3") && !s.extending.stale && !s.thinking.waits && s.thinking.run == 0u64) { return }
+            expect(mut c, "without a refusal", service_says("/log", port) == "tokens 3, renewed 2, refused 1" && s.results.len() == 2u64)
+            update(mut s, .ActivateSelected)
+            s.look.found = [Found { path: "${s.home}/Documents/leaf.txt", kind: "text", at: 0, size: 6, time: "", day: "" }]
+            update(mut s, .SetQuery("leaf"))
+            expect(mut c, "a file is found by its name", asks_file(s) && s.results.len() == 1u64)
+            update(mut s, .ActivateSelected)
+        }
+        192 => {
+            if !await(mut c, mut s, "a file that was chosen is sent", s.status == "The leaf is there") { return }
+        }
+        193 => {
+            // What was said is drawn by now.
+            save_palette(mut c, s, p, "118-file-sent")
+            say(mut s, "")
+            s.extending.errand = .Some(ExtensionAct { kind: .Do, value: "take" })
+        }
+        194 => {
+            if !await(mut c, mut s, "one that nobody chose is not", s.status_bad) { return }
+            expect(mut c, "and the service did not hear of it", service_says("/log", port) == "tokens 3, renewed 2, refused 1")
+            say(mut s, "")
+            // The service takes the account back.
+            let _ = write_private(own_path("secrets"), "days.txt", with_tokens(secrets, "account", .Some(Tokens { access: "A3", renew: "gone", until: 5 })))
+            s.extending.stale = true
+        }
+        195 => {
+            if !await(mut c, mut s, "an account that is gone leads back to signing in", account_question(s)) { return }
+            expect(mut c, "and nothing of it is kept", !secrets.contains("account A") && s.status_bad)
+            save_palette(mut c, s, p, "119-account-gone")
+            for x in mut s.extensions[0].settings { x.account.client = "refused" }
+            update(mut s, .ActivateSelected)
+        }
+        196 => {
+            if !await(mut c, mut s, "one can try again", s.delivery.signing.step is .Waits) { return }
+            let page = s.delivery.signing.page.clone()
+            let _ = service_says(page, port)
+        }
+        197 => {
+            if !await(mut c, mut s, "a refusal is told at the question", s.status == "Signing in was refused" && account_question(s) && s.delivery.signing.step is .Idle) { return }
+            update(mut s, .ActivateSelected)
+        }
+        198 => {
+            if !await(mut c, mut s, "and again", s.delivery.signing.step is .Waits) { return }
+            s.sel = 1
+            update(mut s, .ActivateSelected)
+        }
+        199 => {
+            if !await(mut c, mut s, "or leave it", s.delivery.signing.step is .Idle && s.status == "Signing in was cancelled") { return }
+        }
+        _ => {
+            s.delivery.earnest = 0
+            s.extensions = []
+            s.own_dir = ""
+            s.home = "/Users/you"
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(""))
+        }
+    }
+}
+
+/// Whether only the user can read the file at `path`.
+priv fn private_file(path: str) -> bool needs { std.sys.Fs } {
+    let stat = try std.sys.Fs.stat(path)
+    if stat is .Ok(st) { st.mode.to_u32() % 512u32 == 384u32 } else { false }
+}

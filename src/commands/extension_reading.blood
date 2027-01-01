@@ -1,0 +1,114 @@
+/// Reading the extensions that are installed. There can be thousands, so nothing waits for it: a few are read at every turn, once the
+/// first picture is there, and those of before stay until all are read.
+namespace bloodcast
+
+/// So many at a turn, which takes about a millisecond.
+priv const AT_A_TURN: u64 = 24
+
+/// How far the reading is.
+@derive(std.Default)
+pub struct Reading {
+    pub on: bool = false
+    names: Vec<str> = []
+    at: u64 = 0
+    out: Vec<Extension> = []
+    problems: Vec<str> = []
+    /// Which have secrets, so that nothing is looked for that is not there.
+    secrets: Vec<str> = []
+}
+
+/// Begin to read all of them anew.
+pub fn begin_reading() -> Reading needs { std.sys.Fs, std.sys.Env } {
+    let out = Reading { on: true }
+    let dir = own_path("extensions")
+    if dir.len() == 0u64 { return out }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if out.names.len() >= MOST_EXTENSIONS { break }
+        if !e.name.starts_with(".") && e.kind is .Dir | .Symlink { out.names.push(e.name.clone()) }
+    }
+    if out.names.len() == 0u64 { return out }
+    let hidden: Vec<std.sys.DirEntry> = std.sys.Fs.list(own_path("secrets")) ?? []
+    out.secrets = [e.name.clone() for e in hidden]
+    out
+}
+
+/// Read `many` more. Whether that were the last ones.
+priv fn read_more(mut r: Reading, dir: str, secrets: str, many: u64) -> bool needs { std.sys.Fs } {
+    let to = std.num.min<u64>(r.at + many, r.names.len())
+    for i in r.at..to {
+        let name = r.names[i].clone()
+        let why = ""
+        if read_one("$dir/$name", name, if r.secrets.contains("$name.txt") { "$secrets/$name.txt" } else { "" }, mut why) is .Some(e) { r.out.push(e) } else { r.problems.push(why) }
+    }
+    r.at = to
+    if to < r.names.len() { return false }
+    r.out.sort_by { a, b => by_name(a.name, b.name) }
+    true
+}
+
+priv fn read_one(folder: str, name: str, secrets: str, mut why: str) -> Option<Extension> needs { std.sys.Fs } {
+    let about = "$folder/about.txt"
+    let stat = try std.sys.Fs.stat(about)
+    let size: u64 = if stat is .Ok(st) { st.len } else { 0u64 }
+    if size == 0u64 || size > MOST_ABOUT {
+        why = if size == 0u64 { missing_part(head_of(name, 60u64), "about.txt", "extensions/${head_of(name, 60u64)}") } else { "The extension “${head_of(name, 60u64)}” can’t be used" }
+        return .None
+    }
+    let e = read_about(name, without_mark(std.sys.Fs.read_text(about) ?? ""), mut why)?
+    e.from_market = std.sys.Fs.exists("$folder/.market") ?? false
+    if !["recipe.txt", "run"].any(|f| std.sys.Fs.exists("$folder/$f") ?? false) {
+        why = missing_part(name, "run / recipe.txt", "extensions/$name")
+        return .None
+    }
+    if e.settings.len() > 0u64 || secrets.len() > 0u64 { read_settings(mut e, load_text("$folder/settings.txt"), if secrets.len() > 0u64 { load_text(secrets) } else { "" }) }
+    .Some(e)
+}
+
+/// The user allows `now` what it says from now on, which may have been read before that.
+fn Reading.allow(mut r: Reading, now: Extension) {
+    for e in mut r.out {
+        if e.id != now.id { continue }
+        e.allowed = now.allowed.clone()
+        e.alone = now.alone
+    }
+}
+
+/// Take the one in the folder `id` as it is now, which is new or has changed.
+fn take_extension(mut s: State, id: str) needs { std.sys.Fs, std.sys.Env } {
+    s.extensions.retain(|e| e.id != id)
+    // What is being read may have been listed before.
+    if s.reading.on { s.reading = begin_reading() }
+    let why = ""
+    if read_one("${own_path("extensions")}/$id", id, "${own_path("secrets")}/$id.txt", mut why) is .Some(e) {
+        s.extensions.push(e)
+        s.extensions.sort_by { a, b => by_name(a.name, b.name) }
+    }
+}
+
+/// Everything anew, extensions too, for whoever asked for it and waits.
+fn reload_all(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    reload_files(mut s)
+    read_all(mut s)
+}
+
+/// Read on until all are there.
+fn read_all(mut s: State) needs { std.sys.Fs, std.sys.Env } { while s.reading.on { poll_reading(mut s) } }
+
+/// Read some more of them, and show them once all are there.
+fn poll_reading(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    if !s.reading.on || !read_more(mut s.reading, own_path("extensions"), own_path("secrets"), AT_A_TURN) { return }
+    let r = std.mem.take(mut s.reading)
+    let news = s.extensions != r.out
+    s.extensions = r.out
+    settle_left(mut s)
+    hide_typed(s)
+    if r.problems.len() > 0u64 {
+        for p in r.problems { s.problems.push(p.clone()) }
+        complain(mut s, problem_summary(s))
+    }
+    if news {
+        rebuild_around(mut s)
+        s.dirty = true
+    }
+}

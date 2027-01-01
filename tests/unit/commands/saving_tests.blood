@@ -1,0 +1,55 @@
+namespace bloodcast
+
+priv const FRAMES: str = "name Frames\nneeds internet a.example\nneeds folder {folder} save\nneeds folder ~/Movies write\nneeds folder ~/Music\nneeds tool cat locked\nneeds tool git\nsetting folder Folder\nkind folder\ncommand get Get\n"
+
+priv fn frames(folder: str) -> Extension {
+    let e = read_extension("frames", FRAMES) ?? Extension { id: "", name: "" }
+    read_settings(mut e, "folder $folder\n", "")
+    e
+}
+
+test "a file goes only into a folder that is there for it" {
+    let e = frames("~/Pictures")
+    for good in ["~/Pictures", "~/Pictures/", "/Users/jo/Pictures/Walls", "~/Movies/New"] { assert may_save_in(e, good, "/Users/jo") }
+    for bad in ["", "~", "/", "/Users/jo", "Pictures", "~/Pictures2", "~/Pictures/../Documents", "~/Pictures/./a", "~/Music", "~/Library/LaunchAgents", "~/.config", "{folder}"] { assert !may_save_in(e, bad, "/Users/jo") }
+    // Whatever stands in the setting, nothing that is started by itself lies there.
+    for bad in ["", "~", "/", "~/Library/LaunchAgents", "/Applications", "~/.zshrc.d"] { assert !may_save_in(frames(bad), if bad.len() == 0u64 { "~/Pictures" } else { bad }, "/Users/jo") }
+}
+
+test "the name of a file is a plain one, though it may be in any language" {
+    for good in ["a.jpg", "Mont Blanc 2.png", "Äpfel (1).pdf", "写真.jpg"] { assert is_file_name(good) }
+    for bad in ["", ".zshrc", "../a", "a/b", "a:b", "a\nb", " a", "a ", "a\u{200B}.jpg", "a".repeat(201u64)] { assert !is_file_name(bad) }
+}
+
+test "what an extension only saves into it does not read" {
+    assert folders_for(frames("~/Pictures"), "/Users/jo") == "w/Users/jo/Movies\0r/Users/jo/Music\0"
+}
+
+test "a file is saved only after the user did something, and never where a link leads out" {
+    provide { std.sys.MemFs } {
+        let s = State { home: "/Users/jo", own_dir: "/Users/jo/.bloodcast" }
+        for folder in ["/Users/jo/Pictures/Walls", "/Users/jo/.bloodcast/extensions", "/Users/jo/Library/LaunchAgents"] { let _ = try std.sys.Fs.make_dir_all(folder) }
+        let _ = try std.sys.Fs.symlink("/Users/jo/Library/LaunchAgents", "/Users/jo/Pictures/starts")
+        let _ = try std.sys.Fs.symlink("/Users/jo/.bloodcast/extensions", "/Users/jo/Pictures/ours")
+        let e = frames("~/Pictures")
+        let wants = read_wants("fetch https://a.example/a.jpg\nsave a.jpg\ninto ~/Pictures/Walls\n")
+        assert wants.len() == 1u64 && may_have(e, wants[0]) && wants[0].most > 0u64
+        let w = wants[0].clone()
+        let does = Thinking { extension: "frames", parts: "do\0get\0x\0" }
+        assert place_to_save(s, e, w, does) == .Some("/Users/jo/Pictures/Walls")
+        assert place_to_save(s, e, w, Thinking { parts: "rows\0get\0\0" }) is .None && place_to_save(s, e, w, Thinking { rests: true, ..does.clone() }) is .None
+        assert place_to_save(s, e, Want { into: "~/Pictures/starts", ..w.clone() }, does) is .None
+        assert place_to_save(s, e, Want { into: "~/Pictures/ours", ..w.clone() }, does) is .None
+        assert place_to_save(s, e, Want { into: "~/Pictures/none", ..w.clone() }, does) is .None
+        assert place_to_save(s, e, Want { into: "~/Documents", ..w.clone() }, does) is .None
+        assert place_to_save(s, e, Want { save: "", ..w.clone() }, does) is .None && place_to_save(s, e, Want { kind: .Tool, what: "git", ..w.clone() }, does) is .None
+        assert beside_answer(w, "").split("\n").any(|l| l == "new")
+    }
+}
+
+test "a tool in the lock is less than one outside, and gets what was chosen" {
+    let e = frames("~/Pictures")
+    assert is_tool_locked(e, "cat") && !is_tool_locked(e, "git") && !can_do_all("tool cat locked") && can_do_all("tool git")
+    assert may_have(e, read_wants("run cat\n")[0]) && may_have(e, read_wants("run git\n")[0]) && !may_have(e, read_wants("run cat locked\n")[0])
+    assert lock_for_tool(e, "/Users/jo", "/k/kept", ["/Users/jo/a.db", "b"]) == "w/k/kept\0w/Users/jo/Movies\0r/Users/jo/Music\0r/Users/jo/a.db\0r/Users/jo/a.db-wal\0r/Users/jo/a.db-shm\0"
+}

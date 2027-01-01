@@ -1,0 +1,38 @@
+namespace bloodcast
+
+priv fn arabic() -> Tongue { tongue_of("ar", "0\tToday\n0\tOpen Notes\n1\t\u{1}n1 days", "العربية\t1\t0\t0\t0\nاليوم\nNotes: فتح\n{1} يومًا") ?? Tongue {} }
+
+test "a line that begins with a Latin name runs from the right all the same" {
+    let t = arabic()
+    assert t.right && t.say("Today") == "اليوم" && t.say("12 days") == "12 يومًا"
+    assert t.say("Open Notes") == "\u{200F}Notes: فتح"
+    // What is not translated is left alone.
+    assert t.say("report.pdf") == "report.pdf"
+}
+
+/// How far a key moves a favorite in its line.
+priv fn order_step(s: State, key: ui.KeyIn) -> i64 {
+    for k in order_moves(s) { if k.0 == key && k.2 is .Order(by) { return by } }
+    0
+}
+
+test "the arrows that go sideways follow the way of the language" {
+    let s = State { mode: .Emoji }
+    assert order_step(s, .Right) == 1 && order_step(s, .Left) == -1 && order_step(s, .Down) == 1
+    s.tongue = arabic()
+    assert order_step(s, .Right) == -1 && order_step(s, .Left) == 1 && order_step(s, .Down) == 1
+}
+
+test "the way back points to where the line begins" {
+    let s = State {}
+    s.log.on = true
+    assert lead_art(s).name == "back"
+    s.tongue = arabic()
+    assert lead_art(s).name == "back-right" && tones(s).right
+}
+
+test "the keys of a shortcut keep their order" {
+    let caps: Vec<str> = ["⌘", "⇧", "K"]
+    assert in_key_order(false, caps) == caps
+    assert in_key_order(true, caps) == ["K", "⇧", "⌘"]
+}

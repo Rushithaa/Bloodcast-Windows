@@ -1,0 +1,183 @@
+namespace bloodcast
+
+priv fn with_versions(own: str, latest: str) -> State {
+    let s = State {}
+    s.news.own = own.clone()
+    heard_latest(mut s, latest, 1000)
+    s
+}
+
+test "versions are compared as numbers, and only plain ones count" {
+    assert is_newer("v0.1.10", "0.1.9") && is_newer("0.2.0", "0.1.99") && is_newer("1.0.0", "0.99.99")
+    assert !is_newer("v0.1.1", "0.1.1") && !is_newer("0.1.0", "0.1.1") && !is_newer("0.1.1", "")
+    let bad: Vec<str> = ["", "v", "latest", "0.1", "0.1.2.3", "0.1.x", "0..2", "-1.0.0", "0.1.2-beta", "0.1.9999999", " 0.1.2", "0.1.2\n", "https://example.com/0.1.2"]
+    for b in bad { assert parse_version(b) is .None }
+}
+
+test "a newer version is told, the same or an older one is not" {
+    assert newer_version(with_versions("0.1.1", "v0.1.2")) == "0.1.2"
+    assert newer_version(with_versions("0.1.1", "v0.1.1")) == "" && news_line(with_versions("0.1.1", "v0.1.1")) == "You have the latest version"
+    assert newer_version(with_versions("0.1.1", "v0.1.0")) == ""
+    // An answer that makes no sense is as good as none, and nothing of it is shown.
+    let odd = with_versions("0.1.1", "<b>9.9.9</b>")
+    assert newer_version(odd) == "" && odd.news.latest == "" && news_line(odd) == "Could not reach GitHub. Trying again within the hour"
+}
+
+test "GitHub is asked every four hours, again after an hour without an answer, and never when that is off" {
+    let s = State {}
+    assert !time_to_ask(s, 1000)
+    s.news.own = "0.1.1"
+    assert time_to_ask(s, 1000)
+    s.news.asking = true
+    assert !time_to_ask(s, 1000)
+    heard_latest(mut s, "", 1000)
+    assert !time_to_ask(s, 1000 + ASK_AGAIN_S - 1) && time_to_ask(s, 1000 + ASK_AGAIN_S)
+    heard_latest(mut s, "v0.1.2", 1000)
+    assert !time_to_ask(s, 1000 + ASK_EVERY_S - 1) && time_to_ask(s, 1000 + ASK_EVERY_S)
+    // The clock was set back a year.
+    assert time_to_ask(s, 1000 - 31536000)
+    // Losing the network does not take back what is known.
+    heard_latest(mut s, "", 2000)
+    assert newer_version(s) == "0.1.2"
+    update(mut s, .Pane(.Flip(.Updates)))
+    assert !time_to_ask(s, 999999999) && newer_version(s) == "" && s.changed[0].0 == "updates" && s.changed[0].1 == "off"
+    // Turned on again, it looks at once.
+    update(mut s, .Pane(.Flip(.Updates)))
+    assert time_to_ask(s, 2001)
+}
+
+test "Check Now asks at once, but not twice, and is there only while updates are on" {
+    let s = with_versions("0.1.3", "v0.1.3")
+    assert !time_to_ask(s, 1001)
+    update(mut s, .Pane(.CheckNow))
+    assert time_to_ask(s, 1001)
+    s.news.asking = true
+    update(mut s, .Pane(.CheckNow))
+    assert !time_to_ask(s, 1001) && news_line(s) == "Checking…"
+    heard_latest(mut s, "v0.1.4", 1002)
+    assert newer_version(s) == "0.1.4" && !time_to_ask(s, 1003)
+    s.pane.page = .About
+    assert form(s).contains("check_now")
+    update(mut s, .Pane(.Flip(.Updates)))
+    assert !form(s).contains("check_now")
+}
+
+test "the pill shows only for a newer version, and opens the releases page and nothing GitHub sent" {
+    let s = fixture()
+    let id = footer_id().child("news").child("update")
+    assert drawn(s).rect_of(id) is .None
+    s.news.own = "0.1.1"
+    heard_latest(mut s, "v0.1.2", 1000)
+    let modes: Vec<Mode> = [.All, .Clipboard, .Snippets]
+    for m in modes {
+        update(mut s, .SetMode(m))
+        let w = drawn(s)
+        let r = w.rect_of(id) ?? ui.Rect.zero()
+        assert r.w > 100.0 && r.x == EDGE && r.h == PILL_H && r.y + r.h < WIN_H
+        if w.rect_of(footer_id().child("facts")) is .Some(f) { assert m != .All && f.x == NARROW_W + 18.0 && r.x + r.w < f.x }
+        let arrow = w.rect_of(id.child("ic")) ?? ui.Rect.zero()
+        assert arrow.w == 12.0 && arrow.x == std.f32.round(arrow.x) && arrow.y == std.f32.round(arrow.y)
+        s.action = .None
+        click(mut s, r.x + 30.0, r.y + 16.0)
+        assert action_tag(s.action) == "open" && action_text(s.action) == "https://github.com/ChloeVPin/Bloodcast/releases" && s.mode == m
+    }
+    // A message goes first, and an open menu stands alone.
+    say(mut s, "Deleted")
+    assert drawn(s).rect_of(id) is .None
+    s.status = ""
+    update(mut s, .OpenActions)
+    assert s.menu.open && drawn(s).rect_of(id) is .None
+}
+
+test "a newer version is found in the search too, for the keyboard" {
+    let s = fixture()
+    s.news.own = "0.1.1"
+    update(mut s, .SetQuery("update"))
+    assert !s.results.any(|r| r.title == "Update available")
+    heard_latest(mut s, "v0.1.2", 1000)
+    for typed in ["update", "new version"] {
+        update(mut s, .SetQuery(typed.clone()))
+        let at = s.results.find_index(|r| r.title == "Update available" && r.note == "0.1.2") ?? 99u64
+        assert at < 3u64
+        s.action = .None
+        update(mut s, .Activate(at))
+        assert s.action == .Open(RELEASES_URL)
+    }
+}
+
+test "what is new is offered once, to whoever knew an older version" {
+    let s = State { now: 5000000, habits: [Habit { key: "app:/A.app", heat: 2.0, at: 4999999 }] }
+    greet(mut s)
+    assert s.habits.len() == 1u64 && !s.habits_dirty && !has_news(s) && notes_row(s) is .None
+    s.news.own = "0.2.0"
+    greet(mut s)
+    greet(mut s)
+    assert s.habits.len() == 2u64 && s.habits_dirty && has_news(s)
+    rebuild(mut s)
+    let .Some(at) = s.results.find_index(|r| r.section == "Suggestions" && r.title == "What’s New in 0.2.0") else { assert false }
+    assert s.results[at].action is .ShowLog
+    // It goes after some days, and stays in the search.
+    s.now += 3 * 86400
+    assert !has_news(s)
+    for typed in ["whats new", "what's new", "what is new", "changelog", "release notes"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results[0].title == "What’s New in 0.2.0"
+    }
+    s.now = 5000060
+    update(mut s, .ActivateSelected)
+    assert !has_news(s) && is_reading(s)
+    update(mut s, .Hide)
+    update(mut s, .SetQuery(""))
+    assert !in_section(s, "Suggestions").contains("New in")
+    let back = parse_habits(format_habits([Habit { key: "news:0.2.0", heat: 0.001, at: 5 }]))
+    assert back.len() == 1u64 && back[0].heat < 0.5
+    // Somebody new knows no older one.
+    let n = State { now: 5000000 }
+    n.news.own = "0.2.0"
+    greet(mut n)
+    assert !has_news(n) && is_new_here(n)
+}
+
+priv fn offers_pasting(s: State) -> bool { in_section(s, "Suggestions").contains("Turn On Pasting") }
+
+test "after an update that made macOS forget it, the search offers to turn pasting on again" {
+    let s = State { now: 5000000 }
+    s.news.own = "0.2.0"
+    greet(mut s)
+    // Somebody new who never allowed it is not asked here.
+    note_pasting(mut s, false)
+    rebuild(mut s)
+    assert !offers_pasting(s)
+    note_pasting(mut s, true)
+    s.habits_dirty = false
+    note_pasting(mut s, true)
+    assert !s.habits_dirty
+    note_pasting(mut s, false)
+    assert s.habits_dirty
+    rebuild(mut s)
+    assert offers_pasting(s)
+    let .Some(at) = s.results.find_index(|r| r.title == "Turn On Pasting") else { assert false }
+    assert s.results[at].action is .AllowPaste && at > 0u64
+    // It goes once it is allowed, when pasting is not wanted, and after some days.
+    let allowed = s.clone()
+    note_pasting(mut allowed, true)
+    rebuild(mut allowed)
+    assert !offers_pasting(allowed)
+    s.prefs.paste = false
+    rebuild(mut s)
+    assert !offers_pasting(s)
+    s.prefs.paste = true
+    s.now += 3 * 86400
+    note_pasting(mut s, false)
+    rebuild(mut s)
+    assert !offers_pasting(s)
+}
+
+test "the first update of somebody whose Bloodcast did not note it yet offers it too" {
+    let s = State { now: 5000000, habits: [Habit { key: "news:0.1.5", heat: 1.0, at: 4000000 }] }
+    s.news.own = "0.2.0"
+    greet(mut s)
+    note_pasting(mut s, false)
+    rebuild(mut s)
+    assert in_section(s, "Suggestions").contains("Turn On Pasting") && in_section(s, "Suggestions").contains("New in 0.2.0")
+}

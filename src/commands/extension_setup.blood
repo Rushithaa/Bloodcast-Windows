@@ -1,0 +1,163 @@
+/// Filling in what an extension has to know, such as the address of a server or a key. What it can't work without
+/// is asked when it is opened. Its menu leads to the rest.
+namespace bloodcast
+
+/// The answer that takes a secret away again. Nobody can type it.
+const FORGET: str = "\0"
+
+/// What `e` still has to be told before it can work.
+pub fn missing_settings(e: Extension) -> Vec<ExtensionSetting> { [x.clone() for x in e.settings if x.must && x.value.len() == 0u64] }
+
+/// `settings` as questions, with what they are set to as the answer that is there already.
+pub fn setup_questions(settings: Vec<ExtensionSetting>) -> Vec<Question> {
+    let out: Vec<Question> = []
+    for x in settings {
+        let secret = x.kind == "secret" || x.kind == "account"
+        let set = x.value.len() > 0u64
+        let q = Question { key: x.id.clone(), name: x.name.clone(), about: x.about.clone(), link: if x.kind == "account" { "" } else { x.link.clone() }, kind: x.kind.clone() }
+        if set || !x.must { q.otherwise = .Some(if secret { "" } else { x.value.clone() }) }
+        if secret && set { q.values = [FORGET] }
+        for (value, title) in x.choices {
+            if q.choices.contains(title) { continue }
+            q.values.push(value.clone())
+            q.choices.push(title.clone())
+        }
+        out.push(q)
+    }
+    out
+}
+
+/// Ask for the settings that `p` is about: the one it names, all of them, or only what is missing. Returns false when that is none.
+fn fill_settings(mut s: State, p: ExtensionPlace, inside: bool) -> bool {
+    let .Some(e) = extension_of(s, p.extension) else { return false }
+    let wanted = if !p.setup { missing_settings(e) } else { [x.clone() for x in e.settings if p.value.len() == 0u64 || x.id == p.value] }
+    let shows = p.setup && p.value.len() == 0u64
+    let asked = setup_questions(wanted)
+    // One without settings has nothing to ask. Then there is only what it may use.
+    if asked.len() == 0u64 && shows && uses_something(e) { asked.push(Question { key: "", name: s.tongue.word("Permissions") }) }
+    if asked.len() == 0u64 { return false }
+    begin_questions(mut s, Template { name: e.name.clone(), then: .SetUp }, asked)
+    s.asking.shows = shows
+    if s.asking.shows { rebuild(mut s) }
+    // Back leads to the search when nothing of it was seen yet.
+    if !inside { s.extending.view.before_asking = .None }
+    true
+}
+
+pub fn lacks_settings(s: State, p: ExtensionPlace) -> bool { if extension_of(s, p.extension) is .Some(e) { missing_settings(e).len() > 0u64 } else { false } }
+
+pub fn is_setting_up(s: State) -> bool { is_extending(s) && is_asking(s) && s.asking.what.then is .SetUp }
+
+/// Take the answers. They are written before the program is asked for anything.
+fn finish_setup(mut s: State, answers: Vec<(str, str)>) {
+    let p = extension_place(s)
+    s.delivery.settings = .Some((p.extension.clone(), answers.clone()))
+    let place = s.extending.view.before_asking.clone() ?? ReturnTo { query: "", sel: 0u64, scroll: 0.0 }
+    s.extending.view.before_asking = .Some(place)
+    end_questions(mut s)
+    s.extending.stale = true
+    if !p.quiet { return }
+    // It has nothing to show. It was meant to run, unless only its settings were.
+    let runs = !p.setup
+    enter(mut s, .All)
+    restart(mut s)
+    if runs { queue_quiet(mut s, p) }
+}
+
+priv fn has_settings(s: State, id: str) -> bool { if extension_of(s, id) is .Some(e) { e.settings.len() > 0u64 } else { false } }
+
+/// End a menu with the way to the settings of the extension that `p` is in, if it has any.
+fn add_setup(mut items: Vec<MenuItem>, s: State, p: ExtensionPlace) {
+    add_sign_out(mut items, s, p.extension)
+    add_forget(mut items, s, p.extension)
+    add_every(mut items, s, p.extension)
+    let label = if has_settings(s, p.extension) { "Settings" } else if extension_of(s, p.extension) is .Some(e) && uses_something(e) { "Permissions" } else { return }
+    items.push(MenuItem { label, act: .Run(.Enter(ExtensionPlace { value: "", setup: true, ..p.clone() })), apart: true })
+}
+
+pub fn set_up_here(s: State) -> bool { has_settings(s, extension_place(s).extension) }
+
+/// Whether the open extension shows nothing, so that only its settings are left to go to.
+pub fn only_settings(s: State) -> bool { is_extending(s) && !is_asking(s) && s.results.len() == 0u64 && !extension_page(s) && set_up_here(s) }
+
+fn open_settings_here(mut s: State) { let _ = fill_settings(mut s, ExtensionPlace { value: "", setup: true, ..extension_place(s) }, true) }
+
+/// What a secret can be answered with while nothing is typed: leave it as it is, or take it away.
+fn secret_answers(q: Question, section: str) -> Vec<ResultItem> {
+    if q.otherwise != .Some("") { return [] }
+    let there = q.values.len() > 0u64
+    let out = [ResultItem { kind: .Fallback, title: if there { "Keep it as it is" } else { "Leave it empty" }, payload: "lock", action: .Answer(""), section: section.clone(), score: 1 }]
+    if there { out.push(ResultItem { kind: .Fallback, title: "Remove", payload: "trash", action: .Answer(q.values[0u64].clone()), section: section.clone() }) }
+    out
+}
+
+/// Where to get what is asked for. It stands below the answers until something is typed.
+fn setup_link(q: Question, section: str) -> Option<ResultItem> {
+    let host = host_to_ask(q.link)?
+    .Some(ResultItem { kind: .Fallback, title: "Get it at $host", payload: "link", action: .Open(q.link.clone()), section: section.clone() })
+}
+
+/// The two files of settings after `answers`, from what was in them: the open one and the one of secrets.
+pub fn with_settings(e: Extension, answers: Vec<(str, str)>, text: str, secrets: str) -> (str, str) {
+    let open = text.clone()
+    let hidden = secrets.clone()
+    for (id, value) in answers {
+        if account_of(e, id) is .Some(_) {
+            // Its tokens don't come this way. They can only be taken away.
+            if value == FORGET { hidden = with_tokens(hidden, id, .None) }
+        } else if e.settings.any(|x| x.id == id && x.kind == "secret") {
+            if value.len() > 0u64 { hidden = with_pair(hidden, id, if value == FORGET { .None } else { .Some(value.clone()) }) }
+        } else {
+            open = with_pair(open, id, .Some(value.clone()))
+        }
+    }
+    (open, hidden)
+}
+
+/// The lines of a file of pairs with `id` set to `value`, or without it.
+pub fn with_pair(text: str, id: str, value: Option<str>) -> str {
+    let out = ""
+    for l in text.lines() { if word_and_text(l).0 != id { out.push("$l\n") } }
+    if value is .Some(v) { out.push("$id ${written(v)}\n") }
+    out
+}
+
+/// Keep what was answered, and use it from now on.
+fn keep_settings(mut s: State, id: str, answers: Vec<(str, str)>) needs { Native, std.sys.Fs } {
+    let .Some(at) = s.extensions.find_index(|e| e.id == id) else { return }
+    let folder = "${s.own_dir}/extensions/$id"
+    let secrets = "${s.own_dir}/secrets"
+    let old = load_text("$secrets/$id.txt")
+    let (open, hidden) = with_settings(s.extensions[at], answers, load_text("$folder/settings.txt"), old)
+    // The account on one server is none on another.
+    let next = s.extensions[at].clone()
+    read_settings(mut next, open, hidden)
+    for x in next.settings { if x.kind == "account" && account_address(next, x.account.tokens) != account_address(s.extensions[at], x.account.tokens) { hidden = with_tokens(hidden, x.id, .None) } }
+    let kept = write_private(folder, "settings.txt", open)
+    if hidden != old { kept = write_private(secrets, "$id.txt", hidden) && kept }
+    read_settings(mut s.extensions[at], open, hidden)
+    if !kept { errand_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}")) }
+}
+
+/// Write a file that only the user can read. It is whole before it takes the place of the old one.
+fn write_private(folder: str, name: str, text: str) -> bool needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(folder) ?? false) && (try std.sys.Fs.create_dir_mode(folder, 448u32)) is .Err { return false }
+    let path = "$folder/$name"
+    let got: Option<str> = try std.sys.Fs.read_text(path)
+    if got is .None && (std.sys.Fs.exists(path) ?? true) { return false }
+    let (pid, nonce) = std.sys.Fs.temp_seed(name)
+    let real: str = std.sys.Fs.resolve(path) ?? path
+    let half = "${parent_of(real)}/.${file_name(real)}.$pid-$nonce.half"
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(half), .CreateNew, 384u32)
+    let whole = match move opened {
+        .Err(_) => false
+        .Ok(fd) => {
+            let wrote = try std.sys.Fs.write_all(fd, text)
+            let closed = try std.sys.Fs.close(move fd)
+            wrote is .Ok && closed is .Ok
+        }
+    }
+    if whole && (try std.sys.Fs.rename(half, real)) is .Ok { return true }
+    if (try std.sys.Fs.remove(half)) is .Err { return false }
+    false
+}

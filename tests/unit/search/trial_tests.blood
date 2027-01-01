@@ -1,0 +1,86 @@
+namespace bloodcast
+
+priv fn typed_in(query: str, title: str) -> str { std.text.join(["${title[p.0..p.1]}" for p in typed_parts(query, title)], "|") }
+
+test "the letters that were typed are found where a word begins, then anywhere, then as initials" {
+    assert typed_in("no", "Notes") == "No" && typed_in("NOTES", "Notes") == "Notes" && typed_in("te", "Notes") == "te"
+    assert typed_in("co", "Falcon Code") == "Co" && typed_in("code visual", "Visual Studio Code") == "Visual|Code"
+    assert typed_in("vsc", "Visual Studio Code") == "V|S|C" && typed_in("vsx", "Visual Studio Code") == ""
+    assert typed_in("cafe", "Le Café") == "Café" && typed_in("", "Notes") == "" && typed_in("zz", "Notes") == "" && typed_in("a a", "Ab") == "A"
+}
+
+test "a trial is off until the settings file names it, and then moves nothing" {
+    let s = State {}
+    s.commands = [CommandEntry { name: "Say Hello", kind: "shell", value: "true" }, CommandEntry { name: "Say Bye", kind: "shell", value: "true" }]
+    update(mut s, .SetQuery("say"))
+    let before = shown(s)
+    let title = list_id().index(1u64).child("title")
+    assert text_at(before, title) == s.results[1].title
+    let problems: Vec<str> = []
+    s.prefs = parse_prefs("trial = letters, nonsense\n", mut problems)
+    assert problems.len() == 0u64 && s.prefs.trial == ["letters"]
+    let after = shown(s)
+    assert text_at(after, title.child("all")) == s.results[1].title && text_at(after, title.index(0u64).child("part")) == "Say"
+    let (a, b) = (before.rect_of(title) ?? ui.Rect.zero(), after.rect_of(title.child("all")) ?? ui.Rect.zero())
+    assert a.w > 0.0 && a.x == b.x && a.y == b.y && a.w == b.w
+    let part = after.rect_of(title.index(0u64).child("part")) ?? ui.Rect.zero()
+    assert part.x == b.x && part.y == b.y
+}
+
+test "the field says which part of a long list is on screen once its heading is gone" {
+    let s = State {}
+    s.apps = [AppEntry { name: "App $i", path: "/Applications/App $i.app" } for i in 0..60]
+    update(mut s, .SetMode(.Projects))
+    s.results = [ResultItem { kind: .Project, title: "P $i", payload: "code", action: .None, section: if i < 20u64 { "Today" } else { "Yesterday" } } for i in 0..40u64]
+    s.scroll = 200.0
+    assert scrolled_place(s) == ""
+    s.prefs.trial = ["place"]
+    assert scrolled_place(s) == "Today"
+    s.scroll = 0.0
+    assert scrolled_place(s) == ""
+    // Its own heading is still there.
+    s.scroll = item_top(s, 20u64)
+    assert scrolled_place(s) == ""
+    s.scroll = item_top(s, 25u64)
+    assert scrolled_place(s) == "Yesterday"
+}
+
+priv fn visited_twice(trial: str) -> State {
+    let s = State { now: 1000 }
+    s.prefs.trial = [trial.clone()]
+    s.extensions = [read_extension("prices", "name Prices\ncommand all Prices\n") ?? Extension { id: "", name: "" }]
+    update(mut s, .SetQuery("Prices"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), "say Hello\nrow Tea\nnote 2.50 · +1%\nrow Coffee\nnote 12.75 · -10%\n", 0u64, false)
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("Prices"))
+    update(mut s, .ActivateSelected)
+    s
+}
+
+test "the rows of the last visit stand there while the extension is asked again" {
+    assert visited_twice("letters").results.len() == 0u64
+    let s = visited_twice("last")
+    // They can be used, and it is asked all the same.
+    assert s.results.len() == 2u64 && s.results[1].title == "Coffee" && extension_works(s) && s.extending.told.say == ""
+    take_told(mut s, asked_of(s), "row Milk\n", 0u64, false)
+    assert s.results.len() == 1u64 && s.results[0].title == "Milk" && s.extending.last.len() == 1u64
+    // Later they are too old.
+    s.now += 700
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("Prices"))
+    update(mut s, .ActivateSelected)
+    assert s.results.len() == 0u64
+}
+
+test "the parts of notes stand below each other when every row has them" {
+    let s = State {}
+    s.prefs.trial = ["columns"]
+    s.extensions = [read_extension("prices", "name Prices\ncommand all Prices\n") ?? Extension { id: "", name: "" }]
+    update(mut s, .SetQuery("Prices"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), "row Milk\nnote 1 · 0%\nrow Tea\nnote 2.50 · +1%\nrow Coffee\nnote 12.75 · -10%\n", 0u64, false)
+    let w = shown(s)
+    let ends = [w.rect_of(list_id().index(i).index(0u64)) ?? ui.Rect.zero() for i in 1u64..3u64]
+    assert ends[0].w > 0.0 && ends[0].x + ends[0].w == ends[1].x + ends[1].w
+}

@@ -1,0 +1,196 @@
+/// What stands in one line, checked in every picture of the self-check. `scripts/guides.sh` finds out more and shows it.
+namespace bloodcast
+
+/// How far words may be off. Section names begin half a point before the rest, see `LABEL_PAD`.
+priv const ALIGN_SLACK: f32 = 0.6
+
+fn save_palette(mut c: SelfCheck, s: State, p: PaletteWindow, name: str) needs { Native, ui.WindowHost, std.sys.Stdio } {
+    for bad in astray(s, p.w) { expect(mut c, "$name: $bad", false) }
+    for bad in overrun(p.w) { expect(mut c, "$name: $bad", false) }
+    if !s.headless { save_window(mut c, name, false) }
+    else if p.visible { save_frame(mut c, p.sh, "$name.png") }
+    else { expect(mut c, "$name.png (palette hidden)", false) }
+}
+
+/// The words that keep to no line: all begin at `INSET` or later and end as far from the right, those in the pane beside the
+/// list fill it from `ROW_PAD` to `ROW_PAD`, and those of a menu begin that far in it. What stands in the middle of
+/// something, such as the sign on a key, has a place of its own.
+fn astray(s: State, w: ui.Scene<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.setup.on || is_bar(s) { return out }
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let menu = if s.menu.open && !s.menu.drops { w.rect_of(menu_id()) ?? ui.Rect.zero() } else { ui.Rect.zero() }
+    let pane = if s.mode.has_preview() && s.results.len() > 0u64 { NARROW_W } else { WIN_W }
+    // What is written before its title lies behind the menu.
+    let within = s.menu.title.len() == 0u64
+    for i in 0..d.len() {
+        if !(d.kind[i] is .Text) || d.text_len[i] == 0u32 || d.font[i].align is .Center { continue }
+        let r = shown.presented[i]
+        let seen = shown.clip[i]
+        // Scrolled away. Nothing at all means that nothing cuts it.
+        if r.w <= 0.0 || (seen.w > 0.0 && (r.y < seen.y || r.y + r.h > seen.y + seen.h)) { continue }
+        let end = r.x + r.w
+        let from = d.text_at[i].to_u64()
+        let said = std.text.from_utf8_lossy(d.bytes.view_of()[from..from + d.text_len[i].to_u64()])
+        if r.x < INSET - ALIGN_SLACK || end > WIN_W - INSET + ALIGN_SLACK { out.push("\"$said\" goes from ${r.x} to $end, over the margin") }
+        if menu.w > 0.0 && r.x >= menu.x && end <= menu.x + menu.w && r.y >= menu.y && r.y + r.h <= menu.y + menu.h {
+            within = within || said == said_menu_title(s)
+            if within && strays(r.x, menu.x + ROW_PAD) { out.push("\"$said\" begins at ${r.x} in the menu at ${menu.x}") }
+        } else if menu.w <= 0.0 && r.x > pane && r.y > HEADER_H && r.y < WIN_H - FOOTER_H {
+            if strays(r.x, pane + ROW_PAD) && strays(end, WIN_W - INSET) { out.push("\"$said\" goes from ${r.x} to $end in the pane at $pane") }
+        }
+    }
+    out
+}
+
+priv fn strays(a: f32, b: f32) -> bool { a > b + ALIGN_SLACK || a < b - ALIGN_SLACK }
+
+/// Words that are wider than the box they are drawn in, or cut by one.
+fn overrun(w: ui.Scene<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    let d = w.slab.v.decl
+    let seen = w.slab.shown
+    for f in ui.lint_layout(w, ui.LayoutLintConfig { overflow_tol_pt: 0.4 }) {
+        if !(f.rule is .ContentOverflow | .ClipSlice) { continue }
+        let i = f.node.to_u64()
+        if hidden_text(d, i) { continue }
+        out.push("${f.rule.slug()}: \"${node_text(d, i)}\" ${f.detail} (${f.measured} of ${f.limit})")
+    }
+    for i in 0..d.len() {
+        if !(d.kind[i] is .Text) || d.text_len[i] == 0u32 || hidden_text(d, i) { continue }
+        let r = seen.presented[i]
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        let c = seen.clip[i]
+        if c.w > 0.0 && (r.x + r.w <= c.x || r.x >= c.x + c.w || r.y + r.h <= c.y || r.y >= c.y + c.h) { continue }
+        let said = node_text(d, i)
+        if r.x < -0.5 || r.x + r.w > WIN_W + 0.5 { out.push("outside window: \"$said\" from ${r.x} to ${r.x + r.w}") }
+        let p = d.parent[i]
+        if p != ui.NO_NODE && p.to_u64() < i {
+            let pr = seen.presented[p.to_u64()]
+            if pr.w > 0.0 && (r.x < pr.x - 0.5 || r.x + r.w > pr.x + pr.w + 0.5) {
+                out.push("wider than parent: \"$said\" from ${r.x} to ${r.x + r.w} in ${pr.x} to ${pr.x + pr.w}")
+            }
+        }
+    }
+    out
+}
+
+fn hidden_text(d: ui.engine.Decl, i: u64) -> bool {
+    if i >= d.kind.len() { return false }
+    let st = d.style_of(i)
+    (st.color is .Some(c) && c.a <= 0.01) || st.opacity <= 0.01
+}
+
+fn node_text(d: ui.engine.Decl, i: u64) -> str {
+    if i >= d.text_len.len() { return "" }
+    let from = d.text_at[i].to_u64()
+    std.text.from_utf8_lossy(d.bytes.view_of()[from..from + d.text_len[i].to_u64()])
+}
+
+fn plain_trial(s: State) -> State {
+    let t = s.clone()
+    t.setup = Setup {}
+    t.menu = Menu {}
+    t.log = Changelog {}
+    t.asking = Asking {}
+    t.showing = Showing {}
+    t.mode = .All
+    t.query = ""
+    t.only = ""
+    t.status = ""
+    t.sel = 0
+    t.scroll = 0.0
+    t.scroll_push = false
+    t.dirty = true
+    t
+}
+
+fn see_trial(mut c: SelfCheck, mut p: PaletteWindow, s: State, name: str) needs { Native, ui.WindowHost, std.sys.Stdio } {
+    p.w.invalidate()
+    let _ = p.w.step_host_with(s, mut p.sh, draw)
+    let _ = p.w.step_host_with(s, mut p.sh, draw)
+    for bad in astray(s, p.w) { expect(mut c, "$name: $bad", false) }
+    for bad in overrun(p.w) { expect(mut c, "$name: $bad", false) }
+}
+
+/// The states that the steps do not reach: the setup at its other steps, an empty search, a thousand rows and long names.
+fn check_fits(mut c: SelfCheck, mut p: PaletteWindow, s: State) needs { Native, ui.WindowHost, std.sys.Stdio } {
+    for step in 0..SETUP_STEPS {
+        let t = s.clone()
+        t.setup = Setup { on: true, step, steps: step + 1u64 }
+        t.dirty = true
+        see_trial(mut c, mut p, t, "fits setup $step")
+    }
+    let long = "a name that goes on and on and says far more than anyone needs to know about what it is and where it came from"
+    let body = "first line of the text that was kept\nsecond line that also goes on for a while and has more to say than one line can hold\nthird line"
+    let empty = plain_trial(s)
+    for mode in [Mode.All, .Clipboard, .Files, .Snippets, .Notes, .Screenshots, .Apps] {
+        let t = empty.clone()
+        t.mode = mode
+        t.query = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+        t.results = []
+        t.look.waiting = false
+        t.notes.read = true
+        t.dirty = true
+        see_trial(mut c, mut p, t, "fits empty ${mode.title()}")
+    }
+    let many = empty.clone()
+    let rows: Vec<ResultItem> = []
+    for i in 0..1000u64 {
+        rows.push(ResultItem { kind: .App, title: "Application number $i with a name", note: "Applications", payload: "/Applications/Application$i.app", section: "Applications", key: "app:$i" })
+    }
+    many.results = rows.clone()
+    many.dirty = true
+    see_trial(mut c, mut p, many.clone(), "fits 1000 rows")
+    many.sel = 500
+    many.scroll = 500.0 * ROW_H
+    see_trial(mut c, mut p, many, "fits 1000 rows scrolled")
+    let names = empty.clone()
+    names.results = [
+        ResultItem { kind: .App, title: long.clone(), note: "Applications", payload: "/Applications/$long.app", section: "Applications", key: "app:a" }
+        ResultItem { kind: .Command, title: long.clone(), note: "Commands", payload: "true", action: .RunShell(Shell { name: long.clone(), command: "true", users: false }), section: "Commands", key: "cmd:a" }
+        ResultItem { kind: .File, title: "$long.pdf", note: "Today", payload: "/Users/you/$long/$long.pdf", section: "Files", key: "file:a" }
+        ResultItem { kind: .Snippet, title: long.clone(), note: "Snippet", payload: "file-text", source: 0, section: "Snippets", key: "snip:a" }
+        ResultItem { kind: .Note, title: long.clone(), note: "Notes", payload: "note", source: 0, section: "Notes", key: "note:a" }
+    ]
+    see_trial(mut c, mut p, names.clone(), "fits long names")
+    let chosen = names.clone()
+    chosen.sel = 3
+    see_trial(mut c, mut p, chosen.clone(), "fits long name chosen")
+    chosen.sel = 4
+    see_trial(mut c, mut p, chosen, "fits long note chosen")
+    let files = empty.clone()
+    files.mode = .Files
+    files.results = [ResultItem { kind: .File, title: "$long.pdf", note: "Today", payload: "/Users/you/$long/$long.pdf", section: "Files", key: "file:$long" }]
+    files.look.facts = [("Kind", "PDF document"), ("Where", "/Users/you/$long/one/more/folder/inside/another/$long"), ("Changed", "Today, 12:00"), ("Size", "12 MB")]
+    files.dirty = true
+    see_trial(mut c, mut p, files, "fits long file")
+    let snips = empty.clone()
+    snips.mode = .Snippets
+    snips.snippets = [
+        SnippetEntry { name: long.clone(), body: body.clone(), preview: preview_of(body.clone()) }
+        SnippetEntry { name: "Short", body: body.clone(), preview: preview_of(body.clone()) }
+    ]
+    snips.results = [
+        ResultItem { kind: .Snippet, title: long.clone(), note: "Snippet", payload: "file-text", source: 0, section: "Snippets", key: "snip:a" }
+        ResultItem { kind: .Snippet, title: "Short", note: "Snippet", payload: "file-text", source: 1, section: "Snippets", key: "snip:b" }
+    ]
+    snips.dirty = true
+    see_trial(mut c, mut p, snips.clone(), "fits long snippet")
+    snips.sel = 1
+    see_trial(mut c, mut p, snips, "fits long snippet chosen")
+    let notes = empty.clone()
+    notes.mode = .Notes
+    notes.notes = Notes { all: [Note { title: long.clone(), text: body.clone(), words: long.clone(), file: "note.md", at: notes.now }], read: true }
+    notes.results = [ResultItem { kind: .Note, title: long.clone(), note: "Notes", payload: "note", source: 0, section: "Notes", key: "note:a" }]
+    notes.dirty = true
+    see_trial(mut c, mut p, notes, "fits long note")
+    let ask = empty.clone()
+    update(mut ask, .SetQuery("restart"))
+    update(mut ask, .ActivateSelected)
+    ask.dirty = true
+    see_trial(mut c, mut p, ask, "fits two answers")
+    p.w.invalidate()
+    let _ = p.w.step_host_with(s, mut p.sh, draw)
+}

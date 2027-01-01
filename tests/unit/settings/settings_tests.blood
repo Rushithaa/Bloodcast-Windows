@@ -1,0 +1,724 @@
+namespace bloodcast
+
+priv fn opened() -> State {
+    let s = State {}
+    s.home = "/Users/me"
+    s.pane.open = true
+    s.clipboard = [Clip { text: "one", at: 100 }, Clip { text: "two", at: 9000 }]
+    s.habits = [Habit { key: "app:a", heat: 1.0, at: 1 }]
+    rebuild(mut s)
+    s
+}
+
+test "Back and Forward go through the pages that were shown" {
+    let s = opened()
+    for p in [Page.Clipboard, Page.Clipboard, Page.About] { update(mut s, .Pane(.Go(p))) }
+    assert s.pane.past.len() == 2u64
+    update(mut s, .Pane(.Back))
+    assert s.pane.page is .Clipboard
+    update(mut s, .Pane(.Back))
+    update(mut s, .Pane(.Back))
+    assert s.pane.page is .General && s.pane.future.len() == 2u64
+    update(mut s, .Pane(.Forward))
+    assert s.pane.page is .Clipboard
+    update(mut s, .Pane(.Go(.Search)))
+    assert s.pane.future.len() == 0u64
+    for i in 0..PAGE_COUNT { assert page_at(i).index() == i }
+}
+
+test "the pages before this one have a limit" {
+    let s = opened()
+    for i in 0..PAGE_COUNT * 10u64 { update(mut s, .Pane(.Go(page_at((i + 1u64) % PAGE_COUNT)))) }
+    assert s.pane.past.len() == MOST_PAGES
+    let last = s.pane.past[s.pane.past.len() - 1u64]
+    let here = s.pane.page
+    update(mut s, .Pane(.Back))
+    assert s.pane.page == last && s.pane.past.len() == MOST_PAGES - 1u64
+    update(mut s, .Pane(.Forward))
+    assert s.pane.page == here && s.pane.past.len() == MOST_PAGES
+}
+
+test "Settings that came out of the search leads back to it" {
+    let s = opened()
+    update(mut s, .Pane(.Back))
+    assert !s.pane.close
+    s.pane.came = true
+    for p in [Page.Clipboard, Page.About, Page.Clipboard] { update(mut s, .Pane(.Go(p))) }
+    assert [said_stop(s, x) for x in pane_stops(s)] == ["Bloodcast", "General", "About", "Clipboard"]
+    update(mut s, .Pane(.Walk(2u64)))
+    assert s.pane.page is .About && !s.pane.close && s.pane.future.len() == 1u64
+    update(mut s, .Pane(.Walk(1u64)))
+    assert s.pane.page is .General && s.pane.past.len() == 0u64
+    update(mut s, .Pane(.Back))
+    assert s.pane.close && s.pane.leave
+}
+
+test "What's New leads back to the page it was opened from" {
+    let s = opened()
+    s.pane.came = true
+    update(mut s, .Pane(.Go(.About)))
+    s.log.way = .Some(way_of(s.pane))
+    leave_pane(mut s)
+    read_log(mut s, "")
+    read_log(mut s, "0.1.4")
+    assert log_stops(s) == [Stop.Search, .Page(.General), .Page(.About), .News]
+    update(mut s, .Back)
+    assert s.pane.show && s.pane.back && s.pane.came && s.pane.page is .About && s.pane.past == [Page.General]
+}
+
+test "the list of the way goes straight to a place" {
+    let s = opened()
+    s.pane.came = true
+    update(mut s, .Pane(.Go(.About)))
+    s.log.way = .Some(way_of(s.pane))
+    leave_pane(mut s)
+    read_log(mut s, "")
+    list_way(mut s)
+    assert s.menu.open && s.menu.items.len() == 4u64 && s.menu.sel == 3u64
+    update(mut s, .Pick(1u64))
+    assert !s.menu.open && s.pane.show && s.pane.page is .General && s.pane.past.len() == 0u64
+    s.pane.show = false
+    read_log(mut s, "")
+    assert log_stops(s) == [Stop.Search, .News]
+    list_way(mut s)
+    update(mut s, .Pick(0u64))
+    assert !s.pane.show && !is_reading(s)
+}
+
+test "a page that is opened from elsewhere has no way back to what Settings showed before" {
+    let s = opened()
+    s.pane.open = false
+    open_page(mut s, .About)
+    assert s.pane.show && s.pane.page is .About && s.pane.past.len() == 0u64
+}
+
+test "recording takes a good shortcut and explains a bad one" {
+    let s = opened()
+    update(mut s, .Pane(.Record("")))
+    assert s.pane.recording
+    update(mut s, .Pane(.Recorded(.NeedsModifier)))
+    assert s.pane.recording && s.pane.note_bad && s.pane.try_hotkey == ""
+    update(mut s, .Pane(.Recorded(.Good("cmd+j"))))
+    assert !s.pane.recording && s.pane.try_hotkey == "cmd+j" && s.prefs.hotkey == "option+space"
+    update(mut s, .Pane(.Record("")))
+    update(mut s, .Pane(.Go(.About)))
+    assert !s.pane.recording
+}
+
+test "a recording that another window ends says so, and keeps the shortcut" {
+    let s = opened()
+    update(mut s, .Pane(.Record("")))
+    let msg = pane_event(s, "lost", "") ?? .Close
+    update(mut s, .Pane(msg))
+    assert !s.pane.recording && s.pane.note_bad && s.pane.note.contains("nothing changed")
+    assert s.pane.try_hotkey == "" && s.prefs.hotkey == "option+space" && s.changed.len() == 0u64
+    // Trying again clears it, and a stop of one's own needs no words.
+    update(mut s, .Pane(.Record("")))
+    assert s.pane.note == ""
+    update(mut s, .Pane(.StopRecording))
+    assert s.pane.note == ""
+}
+
+test "turning the history off empties it" {
+    let s = opened()
+    update(mut s, .Pane(.Flip(.Clipboard)))
+    assert !s.prefs.clipboard && s.clipboard.len() == 0u64
+    assert s.changed.len() == 1u64 && s.changed[0].0 == "clipboard" && s.changed[0].1 == "off"
+}
+
+test "turning the history off asks first when copies are pinned" {
+    let s = opened()
+    s.clipboard[0].pin = 1
+    update(mut s, .Pane(.Go(.Clipboard)))
+    let off = pane_event(s, "switch:clipboard", "0") ?? .Close
+    for no in [PaneMsg.StopRecording, PaneMsg.Leave, PaneMsg.Flip(.Images)] {
+        update(mut s, .Pane(off.clone()))
+        assert s.prefs.clipboard && s.clipboard.len() == 2u64 && form(s).contains("R\tclipboard\tClear all clipboard history?\t\t0\nC\tpush\tcancel\tCancel\t0\t\nC\tpush\tswitch:clipboard\tClear History\t1")
+        update(mut s, .Pane(no.clone()))
+        assert s.prefs.clipboard && s.clipboard.len() == 2u64 && form(s).contains("C\tswitch\tswitch:clipboard\t1") && !s.pane.close
+        assert s.pane.touch.seek == control_id(s, "switch:clipboard") && !s.pane.touch.seek.is_none()
+    }
+    update(mut s, .Pane(off.clone()))
+    update(mut s, .Pane(off.clone()))
+    assert !s.prefs.clipboard && s.clipboard.len() == 0u64
+    // Back on, without a question.
+    update(mut s, .Pane(off.clone()))
+    assert s.prefs.clipboard
+}
+
+test "not keeping images any more asks first when one is pinned" {
+    let s = opened()
+    s.clipboard.push(Clip { text: "A picture", image: Picture { id: 7, w: 2, h: 2, bytes: 16 }, at: 50 })
+    update(mut s, .Pane(.Go(.Clipboard)))
+    let off = pane_event(s, "switch:clipboard_images", "0") ?? .Close
+    // One that nobody pinned goes without a question, as it would by itself.
+    let loose = s.clone()
+    update(mut loose, .Pane(off.clone()))
+    assert !loose.prefs.images && loose.clipboard.len() == 2u64 && loose.pane.sure is .None
+    s.clipboard[2].pin = 1
+    for no in [PaneMsg.StopRecording, PaneMsg.Leave] {
+        update(mut s, .Pane(off.clone()))
+        assert s.prefs.images && s.clipboard.len() == 3u64 && form(s).contains("R\timages\tDelete pinned images too?\t\t0\nC\tpush\tcancel\tCancel\t0\t\nC\tpush\tswitch:clipboard_images\tDelete Images\t1")
+        assert s.pane.touch.seek == control_id(s, "cancel")
+        update(mut s, .Pane(no.clone()))
+        assert s.prefs.images && s.clipboard.len() == 3u64 && form(s).contains("C\tswitch\tswitch:clipboard_images\t1") && !s.pane.close
+    }
+    update(mut s, .Pane(off.clone()))
+    update(mut s, .Pane(off.clone()))
+    assert !s.prefs.images && s.clipboard.len() == 2u64
+}
+
+test "taking back that the history was turned on asks first when copies were pinned since" {
+    for (key, what) in [("switch:clipboard", Danger.DropPins), ("switch:clipboard_images", Danger.DropImages)] {
+        let s = opened()
+        s.clipboard.clear()
+        let turn = pane_event(s, key, "0") ?? .Close
+        update(mut s, .Pane(.Go(.Clipboard)))
+        for _ in 0..2u64 { update(mut s, .Pane(turn.clone())) }
+        s.clipboard.push(Clip { text: "A picture", image: Picture { id: 7, w: 2, h: 2, bytes: 16 }, at: 50, pin: 1 })
+        update(mut s, .Pane(.Go(.About)))
+        update(mut s, .Pane(.FindSetting("updates")))
+        update(mut s, .Pane(.Undo))
+        assert s.clipboard.len() == 1u64 && s.pane.sure == .Some(what) && s.pane.page is .Clipboard && s.pane.find == ""
+        update(mut s, .Pane(turn.clone()))
+        assert s.clipboard.len() == 0u64
+    }
+}
+
+test "the question before Cmd+Z deletes pinned copies shows wherever the change was made" {
+    for how in [Page.General, Page.About] {
+        let s = opened()
+        s.clipboard.clear()
+        put_line(mut s, "clipboard", "off")
+        update(mut s, .Pane(.Go(how)))
+        if how is .General {
+            update(mut s, .Pane(.FindSetting("clipboard")))
+            update(mut s, .Pane(.Flip(.Clipboard)))
+        } else { for _ in 0..2u64 { update(mut s, .Pane(.Dangerous(.ResetSettings))) } }
+        s.clipboard.push(Clip { text: "a", at: 50, pin: 1 })
+        update(mut s, .Pane(.Undo))
+        assert s.prefs.clipboard && s.pane.sure == .Some(.DropPins) && form(s).contains("Clear all clipboard history?")
+    }
+}
+
+test "the paste switch asks macOS first, then turns pasting off and on" {
+    let s = opened()
+    assert !pastes(s) && paste_line(s) == "Off until macOS allows it, like window commands and media keys"
+    update(mut s, .Pane(.Flip(.Paste)))
+    assert s.pane.want_paste && s.prefs.paste && s.changed.len() == 0u64
+    s.pane.want_paste = false
+    s.pane.asked = .Some(true)
+    assert paste_line(s) == "In System Settings, click + and choose Bloodcast"
+    s.os = .Linux
+    assert paste_line(s) == "Allow remote interaction in the window your desktop shows"
+    s.pane.rights = 2
+    assert paste_line(s) == "Enter pastes into the app you came from"
+    s.os = .Mac
+    assert pastes(s) && paste_line(s) == "Return pastes into the app you came from"
+    update(mut s, .Pane(.Flip(.Paste)))
+    assert !pastes(s) && !s.pane.want_paste && s.pane.asked is .None && paste_line(s) == "Return only copies"
+    update(mut s, .Pane(.Flip(.Paste)))
+    assert pastes(s) && !s.pane.want_paste
+    assert s.changed.len() == 2u64 && s.changed[0].0 == "paste" && s.changed[0].1 == "off" && s.changed[1].1 == "on"
+    s.pane.rights = 1
+    assert pastes(s) && paste_line(s) == "Only into the apps you chose in System Settings"
+}
+
+test "turning pasting on again asks when macOS does not allow it" {
+    let s = opened()
+    s.prefs.paste = false
+    update(mut s, .Pane(.Flip(.Paste)))
+    assert s.prefs.paste && s.pane.want_paste && s.changed[0].1 == "on"
+}
+
+test "a shorter memory applies at once" {
+    let s = opened()
+    s.now = 10000
+    update(mut s, .Pane(.KeepHours(1)))
+    assert s.clipboard.len() == 1u64 && s.clipboard[0].text == "two"
+    assert s.changed[0].0 == "clipboard_hours" && s.changed[0].1 == "1"
+}
+
+test "clearing and resetting ask first, with Cancel chosen" {
+    let s = opened()
+    s.pane.page = .Clipboard
+    s.prefs.clip_hours = 24
+    update(mut s, .Pane(.Dangerous(.ClearHistory)))
+    // The row is the question now. The keyboard is on Cancel, and neither that nor Esc changes anything.
+    assert s.clipboard.len() == 2u64 && form(s).contains("R\thistory\tClear all clipboard history?\t\t0\nC\tpush\tcancel\tCancel\t0") && form(s).contains("C\tpush\tclear\tClear History\t1")
+    assert s.pane.touch.seek == control_id(s, "cancel") && !s.pane.touch.seek.is_none()
+    update(mut s, .Pane(pane_event(s, "cancel", "") ?? .Close))
+    assert s.clipboard.len() == 2u64 && s.prefs.clip_hours == 24 && !form(s).contains("Clear all") && s.pane.touch.seek == control_id(s, "clear")
+    update(mut s, .Pane(.Dangerous(.ClearHistory)))
+    update(mut s, .Pane(.Leave))
+    assert s.clipboard.len() == 2u64 && !s.pane.close && s.pane.sure is .None
+    // Another question is another one, and going elsewhere is an answer too.
+    update(mut s, .Pane(.Dangerous(.ClearHistory)))
+    update(mut s, .Pane(.Dangerous(.ResetRanking)))
+    assert s.clipboard.len() == 2u64 && s.habits.len() == 1u64
+    update(mut s, .Pane(.Go(.Clipboard)))
+    update(mut s, .Pane(.Dangerous(.ClearHistory)))
+    assert s.clipboard.len() == 2u64
+    update(mut s, .Pane(.Dangerous(.ClearHistory)))
+    assert s.clipboard.len() == 0u64
+    update(mut s, .Pane(.Dangerous(.ResetRanking)))
+    update(mut s, .Pane(.Dangerous(.ResetRanking)))
+    assert s.habits.len() == 0u64 && s.habits_dirty
+}
+
+test "a question stays in what was found, and pinned copies are named without a number" {
+    let s = opened()
+    s.clipboard[0].pin = 1
+    s.pane.page = .Clipboard
+    assert form(s).contains("1 item. Pinned ones stay")
+    update(mut s, .Pane(.FindSetting("empty")))
+    update(mut s, .Pane(.Dangerous(.ClearHistory)))
+    assert form(s).contains("Clear all but pinned copies?")
+}
+
+test "what the settings file could not say is not taken from the window" {
+    let s = opened()
+    for bad in [("search_bar", ""), ("search_bar", "pill"), ("bubble:seven", "1"), ("appearance", "pink"), ("files_in", "moon"), ("web", "nonsense")] {
+        update(mut s, .Pane(pane_event(s, bad.0, bad.1) ?? .StopRecording))
+        assert s.changed.len() == 0u64 && settings_lines(s.prefs) == settings_lines(Prefs {})
+    }
+}
+
+/// The keys of every control the window shows, as they come back when it is used.
+priv fn control_keys(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in form(s).lines() {
+        let f = line.split("\t")
+        if f[0] != "C" { continue }
+        if f[1] == "tick" {
+            let i: u64 = 3
+            while i < f.len() {
+                out.push(("bubble:${f[i]}", "1"))
+                i += 4u64
+            }
+        } else if f[1] == "keys" { out.push(("record:${f[2]}", "")) } else { out.push((f[2].clone(), if f[1] == "choose" || f[1] == "pick" { f[3].clone() } else { "1" })) }
+    }
+    out
+}
+
+test "every control on every page, in every state, means something" {
+    let s = opened()
+    s.problems = ["one\ttab", "two\nlines"]
+    let seen: u64 = 0
+    for login in 0..5u64 {
+        s.pane.login = login
+        s.pane.rights = login % 3u64
+        s.pane.asked = if login == 0u64 { Option.Some(true) } else { Option.None }
+        s.pane.recording = login == 2u64
+        for i in 0..PAGE_COUNT {
+            s.pane.page = page_at(i)
+            for k in control_keys(s) {
+                assert pane_event(s, k.0, k.1) is .Some(_)
+                seen += 1u64
+            }
+            for line in form(s).lines() { assert "WSTPGRCFHBNEVY".contains(line.split("\t")[0]) && line.split("\t").len() > 1u64 }
+        }
+    }
+    assert seen > 80u64 && pane_event(s, "nonsense", "") is .None && pane_event(s, "switch:nonsense", "1") is .None
+}
+
+test "a search in the sidebar looks through every page" {
+    let s = opened()
+    s.pane.page = .About
+    for q in [("dark mode theme", "Appearance"), ("LOGIN", "General"), ("ocr", "Files › Screenshots"), ("hotkey apps", "Shortcuts"), ("duckduckgo", "Search"), ("ignored", "Clipboard › Never keep copies from")] {
+        update(mut s, .Pane(.FindSetting(q.0.clone())))
+        let groups = found_settings(s)
+        assert groups.len() == 1u64 && groups[0].title == q.1
+        assert form(s).contains("G\t${q.1}\t\n")
+    }
+    update(mut s, .Pane(.FindSetting("clipboard")))
+    let titles: Vec<str> = [g.title.clone() for g in found_settings(s)]
+    assert titles[0] == "Clipboard" && titles[1] == "Clipboard › Never keep copies from"
+    // A heading is there once, whatever stands between its rows on the page.
+    for i in 0..titles.len() { for j in 0..i { assert titles[i] != titles[j] } }
+    update(mut s, .Pane(.FindSetting("zzz")))
+    assert found_settings(s).len() == 0u64 && form(s).contains("E\tNo settings found")
+    update(mut s, .Pane(.Go(.Clipboard)))
+    assert s.pane.find == "" && s.pane.page is .Clipboard
+}
+
+test "copies from an app that is never kept go at once, and come back into the settings file" {
+    let s = opened()
+    s.prefs.skip = names_of("Passwords, Wallet")
+    s.clipboard[0].from = "Mail"
+    update(mut s, .Pane(.SkipApp("Mail")))
+    update(mut s, .Pane(.SkipApp("Mail")))
+    assert s.clipboard.len() == 1u64 && s.prefs.skip.len() == 3u64
+    assert s.changed.len() == 1u64 && s.changed[0].0 == "clipboard_skip" && s.changed[0].1 == "Passwords, Wallet, Mail"
+    for name in ["Passwords", "Wallet", "Mail"] { update(mut s, .Pane(.KeepApp(name.clone()))) }
+    let bad: Vec<str> = []
+    assert parse_prefs("clipboard_skip = ${s.changed[3].1}\n", mut bad).skip.len() == 0u64
+    assert parse_prefs("", mut bad).skip == names_of(default_skip(this_os()))
+}
+
+test "what is chosen in a menu is saved" {
+    let s = opened()
+    update(mut s, .Pane(.Set { name: "files_in", value: "mac" }))
+    update(mut s, .Pane(.SearchWith("kagi")))
+    assert s.prefs.files_in == "mac" && engine_of(s.prefs).1 == "Kagi" && s.changed.len() == 2u64
+    let bad: Vec<str> = []
+    let p = parse_prefs("files_in = moon\nweb = altavista\n", mut bad)
+    assert p.files_in == "home" && p.web == "google" && bad.len() == 2u64
+}
+
+test "closing the window right after a choice keeps the choice" {
+    let s = opened()
+    update(mut s, .Pane(.Go(.About)))
+    update(mut s, .Pane(.Login(true)))
+    update(mut s, .Pane(.Record("view:clipboard")))
+    update(mut s, .Pane(.Recorded(.Good("cmd+j"))))
+    update(mut s, .Pane(.SetAlias { target: "view:files", text: "f" }))
+    update(mut s, .Pane(.Close))
+    leave_pane(mut s)
+    assert !s.pane.open && !s.pane.close && !s.pane.recording && s.pane.page is .About
+    assert s.pane.want_login == .Some(true) && s.pane.try_hotkey == "cmd+j" && s.pane.record_for == "view:clipboard"
+    assert s.binding_edits.len() == 1u64
+}
+
+test "an app with a comma in its name is skipped as one app" {
+    let s = opened()
+    s.prefs.skip = names_of("Passwords, Wallet")
+    s.clipboard[0].from = "Acme, Inc"
+    s.clipboard[1].from = "acme"
+    update(mut s, .Pane(.SkipApp("Acme, Inc")))
+    assert s.clipboard.len() == 1u64 && s.clipboard[0].from == "acme"
+    let bad: Vec<str> = []
+    let p = parse_prefs("clipboard_skip = ${s.changed[0].1}\n", mut bad)
+    assert p.skip.len() == 3u64 && p.skip[2] == skip_name("Acme, Inc")
+}
+
+test "shortcuts that came with a reload or an import are listed as in use" {
+    let s = opened()
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    update(mut s, .Pane(.Show(1)))
+    assert binding_rows(s).len() == 0u64 && form(s).contains("E\tNothing here yet\n")
+    s.bindings = [Binding { target: "view:clipboard", alias: "c" }]
+    assert binding_rows(s).len() == 1u64 && !form(s).contains("E\t")
+    update(mut s, .Pane(.Go(.About)))
+    s.bindings.push(Binding { target: "app:/Applications/Gone.app", alias: "g" })
+    update(mut s, .Pane(.Back))
+    assert s.pane.page is .Shortcuts && binding_rows(s).len() == 2u64
+    update(mut s, .Pane(.Find("zzz")))
+    assert form(s).contains("E\tNo results\n")
+}
+
+test "the row that records says how to stop and how to remove" {
+    let s = opened()
+    s.bindings = [Binding { target: "view:clipboard", shortcut: "cmd+j", refused: true }]
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    assert binding_rows(s)[0].bad
+    update(mut s, .Pane(.Record("view:clipboard")))
+    assert !binding_rows(s)[0].bad && binding_rows(s)[0].about == "Esc cancels, Delete removes it"
+    update(mut s, .Pane(.StopRecording))
+    assert binding_rows(s)[0].bad
+}
+
+test "where no app can have shortcuts, the settings say what to do instead" {
+    let s = opened()
+    assert form(s).contains("Shows and hides it from any app") && form(s).contains("\nC\tkeys\t")
+    tell_refusal(mut s, "Another app keeps ⌥ Space. Choose another shortcut in Settings")
+    assert form(s).contains("Another app keeps ⌥ Space. Click the shortcut to record another") && !form(s).contains("Shows and hides")
+    tell_refusal(mut s, "")
+    assert form(s).contains("Shows and hides it from any app")
+    s.by_hand = true
+    assert form(s).contains("runs “bloodcast toggle”") && !form(s).contains("\nC\tkeys\t")
+    s.bindings = [Binding { target: "view:clipboard", shortcut: "cmd+j", refused: true }]
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    assert binding_rows(s)[0].about == "This desktop lets no app have shortcuts"
+}
+
+test "Edit in Settings names the file for the editor, with what is wrong in it" {
+    let s = State { own_dir: "/own", problems: ["commands.tsv: line 2 is not name, tab, kind, tab, value"] }
+    s.pane.page = .Search
+    let sent = form(s)
+    assert sent.contains("\nC\tpush\tedit_commands\tEdit\t0\t/own/commands.tsv\n")
+    assert sent.contains("\nP\tcommands.tsv: line 2 is not name, tab, kind, tab, value\tcommands.tsv\t2\n")
+}
+
+test "the palette layout is opt-in and saved by source ID on a Mac" {
+    let s = opened()
+    s.os = .Mac
+    s.pane.input_sources = [("org.example.us", "English"), ("org.example.ua", "Ukrainian")]
+    let bad: Vec<str> = []
+    s.prefs = parse_prefs("", mut bad)
+    assert s.prefs.input_source == "keep"
+    assert form(s).contains("choose\tinput_source\tkeep\tkeep\tKeep current\tlatin\tSwitch to Latin\torg.example.us\tEnglish")
+    // Only the shortcut stands large above the rest.
+    let groups = page_groups(s, .General)
+    assert groups[0].lead && groups[0].rows.len() == 1u64 && groups[2].rows[0].key == "input_source"
+    for choice in ["org.example.us", "latin", "keep"] {
+        let .Some(event) = pane_event(s, "input_source", choice) else { assert false; return }
+        update(mut s, .Pane(event))
+        let edit = s.changed[s.changed.len() - 1u64]
+        assert edit.0 == "input_source" && edit.1 == choice
+        let saved = with_setting("input_source = old\n", edit.0, edit.1)
+        assert parse_prefs(saved, mut bad).input_source == choice
+    }
+    s.prefs = parse_prefs("input_source = org.example.missing\n", mut bad)
+    assert form(s).contains("org.example.missing\tUnavailable")
+    s.os = .Linux
+    assert !form(s).contains("input_source")
+    // Whoever has one layout never sees it.
+    s.os = .Mac
+    s.prefs.input_source = "keep"
+    s.pane.input_sources = [("org.example.us", "English")]
+    assert !form(s).contains("input_source")
+}
+
+test "every language in the list goes by its own name" {
+    let s = opened()
+    s.tongue = tongue_of("zh-Hans", "0\tEnglish\n0\tLanguage\n0\tSame as the system\n0\tLock Screen Settings", "简体中文\t0\t0\t0\t0\n英语\n语言\n与系统相同\n锁屏设置") ?? Tongue {}
+    s.tongue.all = [("zh-Hans", "简体中文")]
+    s.pane.page = .General
+    let sent = form(s)
+    assert sent.contains("\tauto\t与系统相同\ten\tEnglish\tzh-Hans\t简体中文")
+    assert sent.contains("语言") && !sent.contains("英语")
+    // Elsewhere it is a language like any other.
+    assert s.tongue.say("English") == "英语"
+    // The page of System Settings is not the command that locks the screen.
+    assert mac_panes().any(|p| s.tongue.say(p.name) == "锁屏设置")
+}
+
+test "the search opens as what is chosen, and bubbles are only asked for beside bubbles" {
+    let s = opened()
+    s.pane.page = .Appearance
+    assert form(s).contains("pick\tsearch_bar\toff\t") && !form(s).contains("tick\tbubble")
+    for to in ["bubbles", "list", "off"] {
+        update(mut s, .Pane(pane_event(s, "search_bar", to) ?? .Close))
+        let last = s.changed[s.changed.len() - 1u64].clone()
+        assert s.prefs.bar == to && last.0 == "search_bar" && last.1 == to
+        assert form(s).contains("tick\tbubble\tclipboard\t") == (s.prefs.bar == "bubbles")
+        // The picture knows the choice, what is typed in it and all views.
+        let line = scene_line(s, .Look)
+        assert line[3] == to && line[4] == "no" && line[8] == "3" && line[9u64 + 2u64 * DROPS.len()] == "|"
+    }
+    // Linux has neither.
+    s.os = .Linux
+    assert !form(s).contains("search_bar") && !form(s).contains("\nV\t") && form(s).contains("slide\tglass")
+}
+
+test "a bubble that is chosen comes last, and the last one stays" {
+    let s = opened()
+    s.pane.page = .Appearance
+    s.prefs.bar = "bubbles"
+    for step in [("emoji", "clipboard, files, screenshots, emoji"), ("files", "clipboard, screenshots, emoji"), ("files", "clipboard, screenshots, emoji, files")] {
+        update(mut s, .Pane(pane_event(s, "bubble:${step.0}", "1") ?? .Close))
+        let last = s.changed[s.changed.len() - 1u64].clone()
+        assert last.0 == "bubbles" && last.1 == step.1
+    }
+    // They stand in the picture as they stand beside the bar.
+    let line = scene_line(s, .Look)
+    assert line[8] == "4" && line[9] == Mode.Clipboard.symbol() && line[13] == Mode.Emoji.symbol() && line[15] == Mode.Files.symbol()
+    for name in ["clipboard", "screenshots", "emoji"] { update(mut s, .Pane(.Bubble(name.clone()))) }
+    let n = s.changed.len()
+    update(mut s, .Pane(.Bubble("files")))
+    assert s.prefs.bubbles == [Mode.Files].to_vec() && s.changed.len() == n
+}
+
+/// The rows of a picture that are there, by what they say.
+priv fn in_picture(s: State, scene: Scene) -> Vec<str> {
+    let line = scene_line(s, scene)
+    let out: Vec<str> = []
+    let i = (line.find_index(|f| f == "|") ?? 0u64) + 1u64
+    while i < line.len() {
+        if line[i + 3u64] != "0" { out.push(line[i + 1u64].clone()) }
+        i += 4u64
+    }
+    out
+}
+
+test "each choice for the clipboard and for files shows in its picture" {
+    let s = opened()
+    // The shorter the time, the fewer copies are left.
+    let most: u64 = 9
+    for h in [0i64, 168, 24, 8, 1] {
+        update(mut s, .Pane(.KeepHours(h)))
+        let n = in_picture(s, .Copies).len()
+        assert n < most && n > 0u64
+        most = n
+    }
+    update(mut s, .Pane(.Flip(.Images)))
+    assert in_picture(s, .Copies).len() == most - 1u64
+    update(mut s, .Pane(.Flip(.Clipboard)))
+    assert in_picture(s, .Copies).len() == 0u64
+    most = 0
+    for place in ["documents", "home", "mac"] {
+        update(mut s, .Pane(.Set { name: "files_in", value: place.clone() }))
+        let n = in_picture(s, .Places).len()
+        assert n == most + 1u64
+        most = n
+    }
+    // Nothing of the user is in them.
+    assert !scene_line(s, .Copies).contains("one") && !scene_line(s, .Copies).contains("two")
+}
+
+test "a Mac can look for files without Spotlight, and Linux has no choice" {
+    let s = opened()
+    s.os = .Mac
+    update(mut s, .Pane(.Go(.Files)))
+    assert form(s).contains("files_by") && !form(s).contains("asks once")
+    assert pane_event(s, "files_by", "bloodcast") is .Some(.Set { name: "files_by", .. })
+    update(mut s, .Pane(.Set { name: "files_by", value: "bloodcast" }))
+    assert s.prefs.own_files && form(s).contains("asks once") && !form(s).contains("asks Spotlight")
+    s.os = .Linux
+    assert !form(s).contains("files_by")
+}
+
+test "what is wrong in a file stands above everything else on its page" {
+    let s = opened()
+    s.problems = ["commands.tsv: line 2 is not name, tab, kind, tab, value"]
+    assert page_groups(s, .Search)[0].title == "In your files"
+}
+
+test "a page has the same name in the sidebar and above it" {
+    let s = opened()
+    s.tongue = tongue_of("de", "0\tSearch\n0\tSearch (page)", "Deutsch\t0\t0\t0\t0\nSuchen\nSuche") ?? s.tongue
+    s.pane.page = .Search
+    assert form(s).contains("S\tSuche\t") && !form(s).contains("S\tSuchen\t") && form(s).contains("\tSuche\t0\t")
+    // The search in Settings calls it that too, and finds it by that name.
+    s.tongue = tongue_of("de", "0\tSearch\n0\tSearch (page)", "Deutsch\t0\t0\t0\t0\nFinden\nSuche") ?? s.tongue
+    update(mut s, .Pane(.FindSetting("suche duckduckgo")))
+    assert form(s).contains("G\tSuche\t") && !form(s).contains("G\tFinden")
+    update(mut s, .Pane(.FindSetting("currencies")))
+    assert form(s).contains("G\tSuche › Calculator\t")
+}
+
+test "folders are left out of Files, and looked at again" {
+    let s = fixture()
+    s.home = "/home/tester"
+    for path in ["/home/tester/Developer", "/home/tester/Developer/", "/Volumes/Old", "/home/tester", "/odd:name", "relative"] { update(mut s, .Pane(.LeaveOut(path.clone()))) }
+    assert s.pane.note == "This folder can’t be left out" && s.pane.note_bad
+    let bad: Vec<str> = []
+    let text = "files_skip = ${s.changed[s.changed.len() - 1u64].1}\n"
+    assert text == "files_skip = ~/Developer:/Volumes/Old\n" && parse_prefs(text, mut bad).leave_out == ["~/Developer", "/Volumes/Old"] && bad.len() == 0u64
+    s.prefs = parse_prefs(text, mut bad)
+    update(mut s, .SetMode(.Files))
+    update(mut s, .SetQuery("plan"))
+    assert wanted_files(s) == "files\n-\nhome\u{1F}/home/tester/Developer\u{1F}/Volumes/Old\n0\nplan"
+    update(mut s, .Pane(.LookAgain("~/Developer")))
+    assert s.changed[s.changed.len() - 1u64] == ("files_skip", "/Volumes/Old")
+}
+
+test "a question goes with its row and does not come back by itself" {
+    let s = opened()
+    s.pane.page = .Clipboard
+    s.clipboard = [Clip { text: "one", at: 100, stamp: 5 }]
+    update(mut s, .Pane(.Dangerous(.ClearHistory)))
+    assert s.pane.sure == .Some(.ClearHistory) && form(s).contains("Clear all clipboard history?")
+    update(mut s, .ClipboardMarked(5))
+    assert s.clipboard.len() == 0u64 && s.pane.sure is .None
+    update(mut s, .ClipboardCaptured { text: "again", from: "" })
+    assert !form(s).contains("Clear all clipboard history?") && form(s).contains("Clear")
+}
+
+test "opening the editor leaves no question behind it" {
+    let s = State { os: .Linux, own_dir: "/own" }
+    s.pane.open = true
+    s.pane.page = .Search
+    s.habits = [Habit { key: "app:a", heat: 1.0, at: 1 }]
+    update(mut s, .Pane(.Dangerous(.ResetRanking)))
+    assert s.pane.sure == .Some(.ResetRanking)
+    update(mut s, .Pane(.Write { msg: .Open("/own/commands.tsv"), cell: 0.0 }))
+    assert s.pane.editor.open() && s.pane.sure is .None
+}
+
+test "a paused history goes on from Settings, also when the icon that paused it is hidden" {
+    let s = opened()
+    menu_chosen(mut s, .Pause)
+    update(mut s, .Pane(.Flip(.MenuBar)))
+    update(mut s, .SetMode(.Clipboard))
+    s.clipboard.clear()
+    assert empty_subtitle(s).contains("Settings")
+    s.clipboard = [Clip { text: "kept", at: 1 }]
+    update(mut s, .Pane(.Go(.Clipboard)))
+    assert form(s).contains("\tresume\tResume\t")
+    update(mut s, .Pane(pane_event(s, "resume", "") ?? .Close))
+    assert !s.paused && s.clipboard.len() == 1u64 && !form(s).contains("\tresume\t")
+}
+
+test "adding an app asks first when pinned copies are among those it keeps no longer" {
+    let s = opened()
+    s.prefs.skip = names_of("Passwords, Wallet")
+    s.clipboard[0].from = "Mail"
+    s.clipboard[0].pin = 1
+    update(mut s, .Pane(.Go(.Clipboard)))
+    update(mut s, .Pane(.SkipApp("Mail")))
+    assert s.pane.sure == .Some(.DropSkipped) && s.pane.sure_app == "Mail" && !s.prefs.skip.contains("Mail")
+    assert s.clipboard.len() == 2u64 && form(s).contains("Delete pinned copies too?")
+    // Nothing else keeps the question open.
+    update(mut s, .Pane(.StopRecording))
+    assert s.pane.sure is .None && !s.prefs.skip.contains("Mail") && s.clipboard.len() == 2u64
+    update(mut s, .Pane(.SkipApp("Mail")))
+    let confirm = pane_event(s, "skip_anyway", "") ?? .Close
+    assert confirm is .SkipApp("Mail")
+    update(mut s, .Pane(confirm))
+    assert s.prefs.skip.contains("Mail") && s.clipboard.len() == 1u64 && s.pane.sure is .None
+    // One without a pinned copy goes at once.
+    s.clipboard[0].from = "Calendar"
+    update(mut s, .Pane(.SkipApp("Calendar")))
+    assert s.pane.sure is .None && s.prefs.skip.contains("Calendar") && s.clipboard.len() == 0u64
+}
+
+test "taking back the removal of an app asks first when a copy was pinned since" {
+    let s = opened()
+    s.prefs.skip = names_of("Passwords, Wallet")
+    s.clipboard.clear()
+    update(mut s, .Pane(.Go(.Clipboard)))
+    update(mut s, .Pane(.SkipApp("Mail")))
+    update(mut s, .Pane(.KeepApp("Mail")))
+    s.clipboard.push(Clip { text: "A note", from: "Mail", at: 50, pin: 1 })
+    update(mut s, .Pane(.Go(.About)))
+    update(mut s, .Pane(.Undo))
+    assert s.pane.sure == .Some(.DropSkipped) && s.pane.sure_app == "Mail" && s.pane.page is .Clipboard
+    assert !s.prefs.skip.contains("Mail") && s.clipboard.len() == 1u64
+    update(mut s, .Pane(pane_event(s, "skip_anyway", "") ?? .Close))
+    assert s.prefs.skip.contains("Mail") && s.clipboard.len() == 0u64
+    // Redo does the same once a copy was pinned in between.
+    let t = opened()
+    t.prefs.skip = names_of("Passwords, Wallet")
+    t.clipboard.clear()
+    update(mut t, .Pane(.Go(.Clipboard)))
+    update(mut t, .Pane(.SkipApp("Mail")))
+    update(mut t, .Pane(.Undo))
+    assert !t.prefs.skip.contains("Mail")
+    t.clipboard.push(Clip { text: "A note", from: "Mail", at: 50, pin: 1 })
+    update(mut t, .Pane(.Redo))
+    assert t.pane.sure == .Some(.DropSkipped) && t.pane.sure_app == "Mail" && !t.prefs.skip.contains("Mail") && t.clipboard.len() == 1u64
+    update(mut t, .Pane(pane_event(t, "skip_anyway", "") ?? .Close))
+    assert t.prefs.skip.contains("Mail") && t.clipboard.len() == 0u64
+}
+
+test "playing the setup again asks first when it would turn the history off with pinned copies" {
+    let s = opened()
+    s.clipboard[0].pin = 1
+    begin_setup(mut s, false)
+    s.setup.step = 1
+    let off = pane_event(s, "switch:clipboard", "0") ?? .Close
+    update(mut s, .Pane(off.clone()))
+    assert s.setup.on && s.pane.sure == .Some(.DropPins) && s.prefs.clipboard && s.clipboard.len() == 2u64
+    assert setup_rows(s).any(|r| r is .Ask { .. })
+    update(mut s, .Pane(off))
+    assert !s.prefs.clipboard && s.clipboard.len() == 0u64 && s.pane.sure is .None
+}
+
+
+test "opening at login says when turning it off did not stick either" {
+    assert login_refused(true, 0u64) && !login_refused(true, 1u64) && !login_refused(true, 2u64)
+    assert !login_refused(false, 0u64) && login_refused(false, 1u64) && login_refused(false, 2u64)
+}
+
+
+test "a note said again has a new turn for the reader" {
+    let s = opened()
+    pane_note(mut s, "Could not save", true)
+    let first = s.pane.note_turn
+    pane_note(mut s, "Could not save", true)
+    assert first == 1u64 && s.pane.note_turn == 2u64
+    pane_note(mut s, "", false)
+    assert s.pane.note_turn == 2u64
+}

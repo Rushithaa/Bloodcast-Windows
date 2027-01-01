@@ -1,0 +1,548 @@
+/// The talk with an extension that nobody sees: what it is told, what it wants first, what it may have, and when it is asked
+/// again. Its program runs in a lock (native/mac/talk.m) and ends each time, so all that it knows it is told.
+namespace bloodcast
+
+/// How long one may think, and wait for what it wants, and how long typing has to rest before one is asked that goes to the
+/// internet. In nanoseconds.
+priv const MAY_THINK_NS: u64 = 20000000000
+priv const MAY_WAIT_NS: u64 = 60000000000
+/// A large file takes a while.
+priv const MAY_SEND_NS: u64 = 620000000000
+priv const REST_NS: u64 = 180000000
+/// The largest file that comes to be kept, in MB, and into a folder that the user chose. That one is never in memory.
+priv const MOST_LOADED: u64 = 64
+priv const MOST_SAVED: u64 = 1024
+/// The same for one that is read at once and not kept as a file.
+priv const MOST_IN_MIND: u64 = 8
+priv const METHODS: [str; 7] = ["GET", "POST", "PUT", "PATCH", "DELETE", "REPORT", "PROPFIND"]
+
+/// The program that thinks now, or 0, and what it was asked.
+@derive(Eq)
+pub struct Thinking {
+    pub run: u64 = 0
+    /// Of which extension, and with what it was started.
+    pub extension: str = ""
+    pub parts: str = ""
+    /// The question on screen that this answers, or `""` for something that it does.
+    pub asked: str = ""
+    pub since: u64 = 0
+    /// What it wanted so far, natively kept, or 0. It waits for some of it.
+    pub talk: u64 = 0
+    pub waits: bool = false
+    pub rounds: u64 = 0
+    /// What it wants, with which of it is still to be sent, and how many answers were there before (wants.blood).
+    pub wants: Vec<Want> = []
+    pub left: Vec<u64> = []
+    pub came: u64 = 0
+    /// It waits for a token that is renewed, each only once, and then asks for something that was refused again.
+    pub held: bool = false
+    /// It waits for the user to allow something.
+    pub asks: bool = false
+    pub again: bool = false
+    pub renewed: Vec<str> = []
+    /// It makes the next page of what is on screen.
+    pub further: bool = false
+    /// Nobody asked for it: its time came.
+    pub rests: bool = false
+    /// It loads something large to keep, and is not begun anew for each letter that is typed meanwhile.
+    pub heavy: bool = false
+    /// What was copied, selected and answered when it was asked, as facts.
+    pub given: str = ""
+    /// The files that the user chose for it by then.
+    pub files: Vec<str> = []
+    /// The secrets that were typed for what it does. Its program is told only their names.
+    pub typed: Vec<TypedSecret> = []
+}
+
+@derive(Copy, Eq)
+pub enum WantKind { Fetch, Tool, Script, Image, Line }
+
+/// Something that an extension can't get by itself.
+@derive(Eq)
+pub struct Want {
+    pub kind: WantKind
+    /// The address, the name of a command line tool, a script, a picture, or who is spoken to.
+    pub what: str
+    pub method: str = "GET"
+    /// The headers, what the tool is given, or what is told and heard (lines.blood).
+    pub with: Vec<str> = []
+    /// What is sent, or what the tool reads.
+    pub body: str = ""
+    /// The file that keeps the answer, in place of handing it over.
+    pub save: str = ""
+    /// The folder of the user's that it is put into, as a new file, in place of its own (saving.blood).
+    pub into: str = ""
+    /// What is sent in place of a body, see uploads.blood.
+    pub parts: Vec<Part> = []
+    /// The headers of the answer that it wants to know, and whether it wants to hear why a site refuses.
+    pub heads: Vec<str> = []
+    pub tells: bool = false
+    /// What is made of a picture (altered.blood).
+    pub altering: Altering = Altering {}
+    /// How many MB may come to be kept in a file, or 0 for as many as usual.
+    pub most: u64 = 0
+}
+
+/// Read what the program wants before it can answer. Empty when it answered.
+pub fn read_wants(text: str) -> Vec<Want> {
+    let out: Vec<Want> = []
+    for line in text.lines() {
+        let (word, rest) = word_and_text(line)
+        let said = unwritten(rest)
+        let kind: Option<WantKind> = match word {
+            "fetch" => .Some(.Fetch)
+            "run" => .Some(.Tool)
+            "script" => .Some(.Script)
+            "image" => .Some(.Image)
+            "talk" => .Some(.Line)
+            _ => .None
+        }
+        if kind is .Some(k) {
+            out.push(Want { kind: k, what: said })
+            continue
+        }
+        if out.len() == 0u64 { continue }
+        let last = out.len() - 1u64
+        if out[last].kind is .Fetch && read_part(mut out[last], word, rest) { continue }
+        if out[last].kind is .Image && read_altering(mut out[last].altering, word, said) { continue }
+        if out[last].kind is .Line && read_step(mut out[last], word, said) { continue }
+        match word {
+            "method" => out[last].method = said
+            "header" | "with" => out[last].with.push(said)
+            "body" | "input" => out[last].body = said
+            "save" => out[last].save = said
+            "into" => out[last].into = said
+            "most" => out[last].most = std.num.parse_u64(said) ?? 0u64
+            "answer-header" => out[last].heads.push(said.lower())
+            "refusals" => for w in mut out { w.tells = true }
+            _ => {}
+        }
+    }
+    for w in mut out { if w.into.len() > 0u64 && w.most == 0u64 { w.most = MOST_SAVED } }
+    out
+}
+
+/// Whether `host` is this computer or can only be in the same network: nobody else is reached by that name.
+pub fn in_network(host: str) -> bool {
+    if host == "localhost" || host == "127.0.0.1" || (host.ends_with(".local") && host.len() > 6u64) { return true }
+    let parts = host.split(".")
+    if parts.len() != 4u64 { return false }
+    let n: Vec<u64> = []
+    // With a zero in front some read it as another number.
+    for p in parts { n.push(if p.len() > 0u64 && p.len() < 4u64 && (p.len() == 1u64 || !p.starts_with("0")) { std.num.parse_u64(p) ?? 999u64 } else { 999u64 }) }
+    n.all(|x| x < 256u64) && (n[0] == 10u64 || (n[0] == 192u64 && n[1] == 168u64) || (n[0] == 172u64 && n[1] >= 16u64 && n[1] < 32u64))
+}
+
+/// The computer that `url` asks, if it is one that an extension may name: without a user or a sign that someone else could read
+/// in another way, and with its port if it has one. What is sent there is encrypted. Only one that is near can do without, and has
+/// `http://` in front.
+pub fn host_to_ask(url: str) -> Option<str> {
+    let open = url.starts_with("http://")
+    let rest = std.text.strip_prefix(url, if open { "http://" } else { "https://" }) ?? ""
+    let end: u64 = 0
+    let colon: Option<u64> = .None
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == 47u8 || b == 63u8 || b == 35u8 { break }
+        let digit = b >= 48u8 && b <= 57u8
+        if b == 58u8 && colon is .None { colon = .Some(end) } else if !(digit || (colon is .None && ((b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8))) { return .None }
+        end += 1u64
+    }
+    let all = rest[0u64..end].clone()
+    let host = if colon is .Some(at) { all[0u64..at].clone() } else { all.clone() }
+    if colon is .Some(at) { if end - at < 2u64 || end - at > 6u64 { return .None } }
+    if open { return if in_network(host) { .Some("http://$all") } else { .None } }
+    if host.contains(".") && !host.starts_with(".") && !host.ends_with(".") { .Some(all) } else { .None }
+}
+
+/// The site that someone typed as `site`: with or without what stands before and after it in an address.
+pub fn typed_site(typed: str) -> str {
+    let t = typed.trim().lower()
+    if t.starts_with("https://") { return host_to_ask(t) ?? "" }
+    let bare = std.text.strip_prefix(t, "http://") ?? t
+    host_to_ask("http://$bare") ?? host_to_ask("https://$bare") ?? ""
+}
+
+/// Whether `site`, as `about.txt` of `e` names one, stands for `host`.
+pub fn site_fits(e: Extension, site: str, host: str) -> bool {
+    let open = host.starts_with("http://")
+    // A device in the network is one that the user named.
+    if site == host { return !open || ["http://localhost", "http://127.0.0.1"].any(|n| host == n || host.starts_with("$n:")) }
+    // All below it, and not what only ends the same.
+    if !open && site.starts_with("*.") && site[2u64..].contains(".") && host.ends_with(site[1u64..]) { return true }
+    if !site.starts_with("{") || !site.ends_with("}") { return false }
+    let id = site[1u64..site.len() - 1u64]
+    // One that was typed without `https://` can have it all the same.
+    e.settings.any(|x| x.id == id && x.kind == "site" && (typed_site(x.value) == host || (!open && typed_site(x.value) == "http://$host")))
+}
+
+/// Whether `e` said that it asks the site of `url`.
+pub fn may_ask(e: Extension, url: str) -> bool {
+    let .Some(host) = host_to_ask(url) else { return false }
+    e.needs.any(|n| n.starts_with("internet ") && site_fits(e, n[9u64..], host))
+}
+
+/// Whether `name` can be a file in its own folder.
+priv fn is_plain_name(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 100u64 || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !((b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 46u8 || b == 95u8) { return false }
+    }
+    true
+}
+
+/// Whether `line` is a header that an extension may send. `Host` would lead to another site behind the same address, and how
+/// long something is or who else sends it on is not for it to say.
+priv fn is_header(line: str) -> bool {
+    let name = line[0u64..std.text.find(line, ":") ?? 0u64].lower()
+    if name.len() == 0u64 || ["host", "connection", "content-length", "transfer-encoding", "upgrade"].any(|n| n == name) || name.starts_with("proxy-") { return false }
+    for i in 0..line.len() {
+        let b = line.byte(i)
+        let letter = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
+        if if i < name.len() { !letter } else { (b < 32u8 && b != 9u8) || b == 127u8 } { return false }
+    }
+    true
+}
+
+/// Whether `e` said that it needs what it wants now.
+pub fn may_have(e: Extension, w: Want) -> bool {
+    if w.what.contains("\0") || w.body.contains("\0") || w.with.len() > 100u64 || w.with.any(|x| x.contains("\0")) { return false }
+    match w.kind {
+        .Fetch => (may_ask(e, w.what) || (is_typed(e, w.what) && !names_a_secret(w))) && METHODS.any(|m| m == w.method) && (w.save.len() == 0u64 || is_plain_name(w.save) || (w.into.len() > 0u64 && is_file_name(w.save))) && w.with.all(|h| is_header(h)) && sends_well(w) && well_named(w.heads) && w.most <= (if w.into.len() > 0u64 { MOST_SAVED } else if w.save.len() > 0u64 { MOST_LOADED } else { MOST_IN_MIND })
+        .Tool => has_tool(e, w.what)
+        .Script => e.needs.any(|n| n.starts_with("app "))
+        .Line => may_talk(e, w.what)
+        .Image => alters_well(e, w) && (w.save.len() == 0u64 || is_plain_name(w.save))
+    }
+}
+
+/// What Bloodcast works out of a text, as sites want it from who signs in or signs what is sent. The hashes are in hexadecimal.
+priv const WORKED_OUT: [str; 10] = ["base64", "bytes64", "encode", "md5", "sha1", "sha256", "sha512", "hmac-sha1", "hmac-sha256", "hmac-sha512"]
+
+/// So many can stand within each other. Every Base64 makes a text a third longer, and signing takes about six.
+priv const MOST_DEEP: u64 = 8
+
+/// `text` with `{secret:ID}` and what is worked out, such as `{base64:TEXT}`, filled in from `secrets`, pairs of a name and a value.
+/// It is gone through once for each depth, however it is made: after a bracket that is not closed nobody looks for the end of the next.
+pub fn with_secrets(text: str, secrets: Vec<(str, str)>) -> str { filled_in(text, secrets, MOST_DEEP) }
+
+priv fn worked_name_at(text: str, at: u64) -> Option<u64> {
+    if at + 2u64 >= text.len() || text.byte(at) != 123u8 { return .None }
+    let first = text.byte(at + 1u64)
+    if !(first == 98u8 || first == 101u8 || first == 109u8 || first == 115u8 || first == 104u8) { return .None }
+    for i in 0..WORKED_OUT.len() {
+        let name = WORKED_OUT[i]
+        if at + name.len() + 2u64 <= text.len() && text.byte(at + name.len() + 1u64) == 58u8 && std.text.matches_at(text, at + 1u64, name) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn filled_in(text: str, secrets: Vec<(str, str)>, deep: u64) -> str {
+    if !text.contains("}") { return text.clone() }
+    let out = ""
+    let closes = deep > 0u64
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        if text.byte(at) != 123u8 { at = text.find_from("{", at) ?? text.len(); continue }
+        if std.text.matches_at(text, at, "{secret:") {
+            let .Some(end) = (try text.find_from("}", at + 8u64)).ok() else { break }
+            out.push(text[from..at])
+            let id = text[at + 8u64..end]
+            for (name, value) in secrets { if name == id { out.push(value) } }
+            at = end + 1u64
+            from = at
+            continue
+        }
+        if closes {
+            if worked_name_at(text, at) is .Some(which) {
+                let end = closing_at(text, at)
+                closes = end is .Some(_)
+                if end is .Some(end) {
+                    out.push(text[from..at])
+                    out.push(worked_out(text[at..end + 1u64].clone(), WORKED_OUT[which], secrets, deep - 1u64))
+                    at = end + 1u64
+                    from = at
+                    continue
+                }
+            }
+        }
+        at += 1u64
+    }
+    out.push(text[from..])
+    out
+}
+
+/// What `text` is worked out to, a whole bracket that begins with `how`. What stands in it can go `deep` more.
+priv fn worked_out(text: str, how: str, secrets: Vec<(str, str)>, deep: u64) -> str {
+    let inner = text[how.len() + 2u64..text.len() - 1u64].clone()
+    if !how.starts_with("hmac") { return worked(how, "", filled_in(inner, secrets, deep)) }
+    // A key stands before the text that it signs. It is split before the secrets are in, as one can have any sign in it.
+    let bar = bar_in(inner) ?? return text.clone()
+    worked(how, filled_in(inner[0u64..bar].clone(), secrets, deep), filled_in(inner[bar + 1u64..].clone(), secrets, deep))
+}
+
+priv fn worked(how: str, key: str, said: str) -> str {
+    // What one hash gave can be the key of the next.
+    let raw = if key.starts_with("hex:") { std.enc.hex_decode_vec(key[4u64..]) ?? [] } else { std.bytes.of_str(key) }
+    match how {
+        "base64" => std.enc.base64_str(said, .Standard)
+        "bytes64" => std.enc.base64_str(std.enc.hex_decode_vec(said) ?? [], .Standard)
+        "encode" => url_encode(said)
+        "md5" => std.enc.hex_str(std.crypto.md5(said))
+        "sha1" => std.enc.hex_str(std.crypto.sha1(said))
+        "sha256" => std.enc.hex_str(std.crypto.sha256(said))
+        "sha512" => std.enc.hex_str(std.crypto.sha512(said))
+        "hmac-sha1" => std.enc.hex_str(std.crypto.hmac_sha1(raw, said))
+        "hmac-sha256" => std.enc.hex_str(std.crypto.hmac_sha256(raw, said))
+        _ => std.enc.hex_str(std.crypto.hmac_sha512(raw, said))
+    }
+}
+
+/// Where the first `|` is that no bracket holds.
+priv fn bar_in(text: str) -> Option<u64> {
+    let open: u64 = 0
+    for i in 0u64..text.len() {
+        let b = text.byte(i)
+        if b == 123u8 { open += 1u64 }
+        if b == 125u8 && open > 0u64 { open -= 1u64 }
+        if b == 124u8 && open == 0u64 { return .Some(i) }
+    }
+    .None
+}
+
+priv fn closing_at(text: str, from: u64) -> Option<u64> {
+    let open: u64 = 0
+    for i in from..text.len() {
+        if text.byte(i) == 123u8 { open += 1u64 }
+        if text.byte(i) == 125u8 {
+            open -= 1u64
+            if open == 0u64 { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Where the bracket that `text` begins with is closed, or 0.
+pub fn closing(text: str) -> u64 { closing_at(text, 0u64) ?? 0u64 }
+
+// --- Settings
+
+/// Lines of a name and a value.
+pub fn pairs_in(text: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in text.lines() {
+        let (name, rest) = word_and_text(l)
+        if name.len() > 0u64 { out.push((name, unwritten(rest))) }
+    }
+    out
+}
+
+/// Take what the user has set. `secrets` only tells which there are.
+pub fn read_settings(mut e: Extension, text: str, secrets: str) {
+    let set = pairs_in(text)
+    let hidden = pairs_in(secrets)
+    take_allowed(mut e, hidden)
+    for x in mut e.settings {
+        if x.kind == "secret" || x.kind == "account" {
+            x.account.name = one_of(hidden, "${x.id}.who")
+            x.value = if hidden.any(|h| h.0 == x.id && h.1.len() > 0u64) { "yes" } else { "" }
+            continue
+        }
+        for (id, value) in set { if id == x.id { x.value = value.clone() } }
+    }
+}
+
+/// `text` on one line, as `unwritten` reads it.
+pub fn written(text: str) -> str { text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "") }
+
+// --- Asking
+
+/// What every extension is told: how it is set, and where and when it is.
+pub fn talk_facts(s: State, e: Extension) -> str {
+    let out = "now ${s.now}\nzone ${s.utc_offset}\nlanguage ${if s.tongue.code.len() > 0u64 { s.tongue.code.clone() } else { "en" }}\nhome ${written(s.home)}\nsystem ${s.os.pick("macos", "linux")}\n"
+    for x in e.settings { if x.value.len() > 0u64 && !is_inner(x.id) { out.push("set ${x.id} ${written(if x.kind == "site" { typed_site(x.value) } else { x.value.clone() })}\n") } }
+    out
+}
+
+/// Whether `e` is told what was `"clipboard"` or `"selection"`.
+pub fn is_told(e: Extension, what: str) -> bool { e.needs.contains(what) }
+
+/// What was copied last and what is selected in the app in front, as facts for `e` if it needs them. `None` while the app that it
+/// is from has not handed it over. A text that was marked secret, or copied in an app that the history skips, is not told.
+fn given_facts(mut s: State, e: Extension) -> Option<str> needs { Native } {
+    if facts_handed(s) is .Some(handed) { return .Some(handed) }
+    let out = ""
+    if is_told(e, "selection") {
+        // Asked once each time that Bloodcast opens: it may have to make way for the app.
+        if s.extending.asked_for != s.shows + 1u64 {
+            s.extending.asked_for = s.shows + 1u64
+            s.extending.selected = .None
+            s.extending.selected_files = []
+            Native.selected_ask()
+        }
+        if s.extending.selected is .None {
+            if Native.selected_ready() == 0u64 { return .None }
+            let bytes = Vec.filled<u8>(MAX_CLIP, 0u8)
+            let n = Native.selected_text(mut bytes)
+            if n == -1 { complain(mut s, "Reading what is selected needs the permission that pasting needs") }
+            s.extending.selected = .Some(if n > 0 { std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "" } else { "" })
+            // Finder selects files, and no text.
+            if n == 0 {
+                let there = Native.selected_files(mut bytes)
+                if there > 0 { s.extending.selected_files = [p.clone() for p in (std.text.from_utf8_slice(bytes.view_of()[0u64..there.to_u64()]) ?? "").split("\0") if p.starts_with("/")] }
+            }
+        }
+        let text = s.extending.selected.clone() ?? ""
+        if text.len() > 0u64 { out.push("selection ${written(text)}\n") }
+        for path in s.extending.selected_files { out.push("file ${written(path)}\n") }
+    }
+    if is_told(e, "clipboard") {
+        let stamp = Native.clipboard_stamp()
+        // Where it is from is found out by the turn after it was copied.
+        if !s.sandbox && stamp > 0 && stamp != s.clip_stamp && stamp != s.clip_fresh { return .None }
+        if stamp > 0 && !is_skipped(s) {
+            let ready = Native.clipboard_ready(stamp, 0u64)
+            if ready == 0u64 { return .None }
+            let text = if ready == 1u64 { copied_text(stamp, MAX_CLIP) ?? "" } else { "" }
+            if text.len() > 0u64 { out.push("clipboard ${written(text)}\n") }
+        }
+    }
+    .Some(out)
+}
+
+/// The folders that `e` said it needs, for its lock: `r` or `w` in front of each.
+pub fn folders_for(e: Extension, home: str) -> str {
+    let out = ""
+    for n in e.needs {
+        let f = std.text.strip_prefix(n, "folder ") ?? ""
+        if f.len() == 0u64 { continue }
+        // Where it only saves something it sees nothing.
+        if f.ends_with(SAVES) { continue }
+        let writes = f.ends_with(" write")
+        let bare = if writes { f[0u64..f.len() - 6u64].clone() } else { f }
+        let path = if bare.starts_with("{") { set_folder(e, bare) } else { bare }
+        let full = if path == "~" || path.starts_with("~/") { "$home${path[1u64..]}" } else { path }
+        // One that leads back up is not where it seems to be.
+        if starts_things(full, home) { writes = false }
+        if full.starts_with("/") && !full.split("/").any(|p| p == ".." || p == ".") && !is_all_files(full, home) { out.push("${if writes { "w" } else { "r" }}$full\0") }
+    }
+    out
+}
+
+/// The folder in the setting that `text` names in brackets.
+fn set_folder(e: Extension, text: str) -> str {
+    for x in e.settings { if x.kind == "folder" && text == "{${x.id}}" { return x.value.clone() } }
+    ""
+}
+
+/// Start the program of the extension that `t` says, with what came for it so far.
+fn begin_thinking(mut s: State, t: Thinking, now: u64) needs { Native } {
+    let .Some(e) = extension_of(s, t.extension) else { return }
+    let run = Native.talk_start(t.talk, folders_for(e, s.home), "${s.own_dir}/extensions/${e.id}\0${t.parts}", "${talk_facts(s, e)}moment ${now / 1000000u64}\n${t.given}")
+    if run == 0u64 {
+        if t.talk > 0u64 { Native.talk_close(t.talk) }
+        if t.rests { return }
+        if t.asked.len() == 0u64 { errand_problem(mut s, "Could not start it. Try again") } else { heard_from(mut s, t, "nothing Could not start it. Try again", 1u64) }
+        return
+    }
+    if t.rounds == 0u64 { note_start(mut s, e, t) }
+    s.thinking = Thinking { run, extension: t.extension.clone(), parts: t.parts.clone(), asked: t.asked.clone(), since: now, talk: t.talk, rounds: t.rounds, came: t.came + t.wants.len(), renewed: t.renewed.clone(), given: t.given.clone(), files: t.files.clone(), typed: t.typed.clone(), further: t.further, rests: t.rests, heavy: t.heavy }
+}
+
+/// Stop what thinks now.
+fn stop_thinking(mut s: State) needs { Native } {
+    if s.thinking.run > 0u64 { let _ = Native.run_stop(s.thinking.run, 1u64) }
+    if s.thinking.talk > 0u64 { Native.talk_close(s.thinking.talk) }
+    s.thinking = Thinking {}
+}
+
+/// Ask the open extension for what is on screen, and stop one that nobody waits for any more.
+fn poll_extension(mut s: State, visible: bool) needs { Native, std.sys.Clock, std.sys.Fs } {
+    if s.delivery.settings.clone() is .Some((id, answers)) {
+        s.delivery.settings = .None
+        if !only_shows(s) { keep_settings(mut s, id, answers) }
+    }
+    if !only_shows(s) {
+        poll_forgetting(mut s)
+        poll_turning(mut s)
+    }
+    poll_browsers(mut s)
+    poll_uses(mut s)
+    let open = visible && is_extending(s) && !is_asking(s) && s.extending.view.from_row is .None
+    let now = std.sys.Clock.now()
+    let t = s.thinking.clone()
+    if t.asks { return go_on_asking(mut s, t) }
+    // Who is there goes first.
+    if t.rests && (open || s.delivery.quiet is .Some(_)) {
+        stop_thinking(mut s)
+        t = Thinking {}
+    }
+    if t.run > 0u64 || t.waits {
+        let does = t.asked.len() == 0u64
+        let late = now - t.since >= if t.waits && t.wants.any(|w| w.parts.len() > 0u64 || w.most > 0u64) { MAY_SEND_NS } else if t.waits { MAY_WAIT_NS } else { MAY_THINK_NS }
+        // What it was sent to do is done to its end.
+        let wanted = open && s.extending.errand is .None && t.asked == asked_of(s) || goes_on_loading(s, t, open)
+        if !late && (does || wanted) {
+            if t.waits && go_on_waiting(mut s, t) { begin_thinking(mut s, t, now) }
+            return
+        }
+        stop_thinking(mut s)
+        if t.rests { return }
+        if late && does { errand_problem(mut s, "${s.delivery.name} does not answer. Try again in a moment"); return }
+        if late && t.heavy && !open { return }
+        if late && wanted && t.further { heard_from(mut s, t, "", 1u64); return }
+        if late && wanted {
+            s.extending.told = Told { nothing: "${owner_name(s)} does not answer. Try again in a moment", failed: true }
+            s.extending.answered = asked_of(s)
+            s.extending.stale = false
+            s.dirty = true
+            rebuild_around(mut s)
+            return
+        }
+    }
+    if only_shows(s) { return }
+    if s.delivery.quiet.clone() is .Some(p) {
+        let .Some(e) = extension_of(s, p.extension) else {
+            s.delivery.quiet = .None
+            errand_problem(mut s, "Could not start it. Try again")
+            return
+        }
+        let .Some(given) = given_facts(mut s, e) else { return }
+        s.delivery.quiet = .None
+        let request = extension_request(mut s, p, given, .Some(""))
+        begin_thinking(mut s, request, now)
+        return
+    }
+    if !visible && is_due(mut s) {
+        if next_due(mut s) is .Some(request) { begin_thinking(mut s, request, now) }
+        return
+    }
+    if !open { return }
+    let p = extension_place(s)
+    let .Some(e) = extension_of(s, p.extension) else { return }
+    if s.extending.errand.clone() is .Some(act) {
+        let .Some(given) = given_facts(mut s, e) else { return }
+        let request = extension_request(mut s, p, given, .Some(act.value.clone()))
+        begin_thinking(mut s, request, now)
+        return
+    }
+    let asked = asked_of(s)
+    let further = if s.extending.answered == asked && !s.extending.stale { wanted_further(s) } else { "" }
+    if further.len() == 0u64 && s.extending.answered == asked && !s.extending.stale && !extension_due(mut s, now) { return }
+    if s.extending.seen != asked {
+        s.extending.seen = asked.clone()
+        s.extending.since = now
+    }
+    let far = e.needs.any(|n| n.starts_with("internet"))
+    if far && s.query.len() > 0u64 && is_live(s) && now - s.extending.since < REST_NS { return }
+    let .Some(given) = given_facts(mut s, e) else { return }
+    s.extending.stale = false
+    let request = extension_request(mut s, p, given, .None)
+    if further.len() > 0u64 {
+        request.further = true
+        request.given.push("more ${written(further)}\n")
+    }
+    begin_thinking(mut s, request, now)
+}

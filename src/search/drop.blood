@@ -1,0 +1,163 @@
+/// The views as part of the bar: its glass runs down on the left into a list, with the bar's own sign at its top. The rest of
+/// the bar stays a bar. `native/mac/glass.m` melts both into one glass. Where there is no such glass it is an ordinary menu.
+namespace bloodcast
+
+/// All but the search itself, which is the bar.
+const DROPS: [Mode; 6] = [Mode.Clipboard, Mode.Files, Mode.Screenshots, Mode.Snippets, Mode.Emoji, Mode.Apps]
+const DROP_ROW_H: f32 = 34.0
+/// How round every corner is, also the one where the glass turns from the bar into the list: like the ends of the bar.
+const DROP_ROUND: f32 = HEADER_H / 2.0
+/// Around the light of the selected row. With it the light is as round as the glass around it.
+const DROP_EDGE: f32 = DROP_ROUND - DROP_ROW_H / 2.0
+/// Over how many points a row comes in once the glass is below it.
+const DROP_FADE: f32 = 14.0
+
+fn drop_id() -> ui.Id { ui.key("root").child("drop") }
+fn drop_glass_id() -> ui.Id { drop_id().child("glass") }
+
+/// Where choice `i` of the open menu is.
+fn choice_id(s: State, i: u64) -> ui.Id { if s.menu.drops { drop_id().child("rows").index(i) } else { menu_id().index(i) } }
+
+pub fn drop_art(m: Mode, right: bool) -> ArtSpec { ArtSpec { stands: if right { .Right } else { .Left }, tile: true, pt: TILE_GLYPH, ..glyph_row(m.symbol()) } }
+
+/// What a click on the sign at the start of the field does, and what VoiceOver calls it. The bubbles are the list while
+/// they stand beside it.
+fn lead_does(s: State) -> Option<(str, Msg)> {
+    if leads_back(s) { return .Some(("Back", .Back)) }
+    if s.menu.drops { return .Some(("Close Menu", .CloseMenu)) }
+    if bubbles_of(s) > 0u64 && is_bar(s) { return .None }
+    .Some(("Views, ${s.mode.title()}", .OpenViews))
+}
+
+/// Instead of the sign while the list is open. It stands around the same middle.
+pub fn cross_art(right: bool) -> ArtSpec { ArtSpec { size: 24.0, stands: if right { .Right } else { .Left }, off: LEAD_OUT + 1.5, ..glyph("cross", 20.0, INK_SOFT) } }
+
+fn draw_lead(s: State, mut v: ui.View<Msg>, press: ui.StyleId) {
+    // One goes before the other comes, or it would look like a search that is crossed out.
+    let crossed = std.f32.max(0.0, std.f32.min(1.0, v.spring("crossed_${s.shows}", if s.menu.drops { 1.0 } else { 0.0 }, ui.motion.SWIFT)))
+    v.stack("lead", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 } }) { mut v =>
+        let sign = v.style(ui.Style { opacity: std.f32.max(0.0, 1.0 - 2.0 * crossed) })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, s, "ic", lead_art(s), sign) }
+        if crossed > 0.0 {
+            let cross = v.style(ui.Style { opacity: std.f32.max(0.0, 2.0 * crossed - 1.0) })
+            v.row("cross", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, s, "ic", cross_art(s.tongue.right), cross) }
+        }
+        if lead_does(s) is .Some(does) { v.button_box("press", s.tongue.say(does.0), .Fill, .Fill, press, does.1.clone()) }
+    }
+}
+
+/// Whether a bar has the glass that the views can run down in. macOS 15 has none.
+pub fn has_drop_glass(s: State) -> bool { s.native_glass || s.headless }
+
+/// List the views under the sign of the one that is open: as part of a bar, or as a menu.
+pub fn open_views(mut s: State) {
+    if is_bar(s) && has_drop_glass(s) {
+        open_drop(mut s)
+        return
+    }
+    let items: Vec<MenuItem> = [MenuItem { label: m.title(), act: .View(m), apart: m is .Apps } for m in VIEWS]
+    s.pointer = Pointer {}
+    s.menus += 1
+    s.menu = Menu { open: true, title: "Views", items, sel: VIEWS.find_index(|m| m == s.mode) ?? 0u64, keys: "⇥", x: EDGE, y: HEADER_H - 6.0 }
+    s.root = Root { x: 20.0, y: 16.0 }
+}
+
+/// None is chosen yet: the bar itself is the one that is open.
+priv fn open_drop(mut s: State) {
+    let items: Vec<MenuItem> = [MenuItem { label: m.title(), act: .View(m) } for m in DROPS]
+    s.pointer = Pointer {}
+    s.menu = Menu { open: true, drops: true, fresh: true, title: "Views", sel: items.len(), items }
+}
+
+/// What is typed is a view's name, or else the start of a search.
+pub fn type_in_drop(mut s: State, text: str) {
+    let typed = "${s.menu.typed}$text"
+    if text.len() == 0u64 {
+        s.menu.typed = ""
+        return
+    }
+    let at = s.menu.items.find_index(|m| has_word(plain(typed), plain(s.tongue.say(m.label)))) ?? s.menu.items.find_index(|m| has_word(typed, m.label)) ?? s.menu.items.len()
+    if at < s.menu.items.len() {
+        s.menu.sel = at
+        s.menu.typed = typed
+        return
+    }
+    close_menu(mut s)
+    update(mut s, .SetQuery(typed))
+}
+
+/// The glass when it has come so far, from 0 to 1 or a little over it on the way. It begins as the round end of the bar.
+fn drop_size(wide: f32, at: f32) -> (f32, f32) {
+    let side = std.f32.min(1.0, at)
+    (HEADER_H + (wide - HEADER_H) * side * (2.0 - side), HEADER_H + (DROPS.len().to_f32() * DROP_ROW_H + DROP_EDGE) * std.f32.max(0.0, at))
+}
+
+/// The width, height and corners of that glass, and how round it turns, for `sync_glass`. No width when there is none.
+fn drop_of(w: ui.Scene<Msg>) -> [f32; 4] {
+    let r = w.rect_of(drop_glass_id()) ?? ui.Rect.zero()
+    if r.w <= 0.0 { return [0.0, 0.0, 0.0, 0.0] }
+    // The turn ends where the lower corner begins.
+    let room = std.f32.max(0.0, r.h - shape_of(w)[0] - DROP_ROUND)
+    [r.w, r.h, DROP_ROUND, std.f32.min(DROP_ROUND, room)]
+}
+
+/// Once the glass is there, a click beside it closes it. A double click on the sign only opens it.
+fn mind_drop(mut s: State, w: ui.Scene<Msg>) {
+    if !s.menu.drops { return }
+    // Something came up that a bar has no room for.
+    if needs_room(s) {
+        close_menu(mut s)
+        s.dirty = true
+    } else if s.menu.fresh && drop_of(w)[1] >= HEADER_H + DROPS.len().to_f32() * DROP_ROW_H { s.menu.fresh = false }
+}
+
+/// `open` is how far the bar is unfolded, for `opened_now`, and `view_in` how much shows of the view, for `come_now`.
+fn draw_drop(s: State, mut v: ui.View<Msg>, open: f32, view_in: f32) {
+    v.spacer("opened", .Fixed { pt: OPENED_W * open }, .Fixed { pt: OPENED_W * view_in })
+    if !wants_bar(s) { return }
+    let on = s.menu.drops
+    let at = v.spring("dropped_${s.shows}", if on { 1.0 } else { 0.0 }, ui.motion.MORPH)
+    if !on && at < 0.004 { return }
+    let base = ground(s)
+    let clear = ui.Color.clear()
+    let font = ui.Font.sized(13.0, TYPE_TITLE)
+    // The longest name decides.
+    let names: Vec<f32> = [std.f32.ceil(v.measure_text(s.tongue.say(m.title()), font)) for m in DROPS]
+    let wide: f32 = 0.0
+    for n in names { wide = std.f32.max(wide, n) }
+    wide += TITLE_X + INSET
+    let size = drop_size(wide, at)
+    // On the way back all of it goes ahead of the glass, and at once where the rows of a view come in.
+    let back = if on { 1.0 } else if is_bar(s) { at * at * at } else { 0.0 }
+    if on {
+        // Not on the bar itself: that can be dragged, and has a button for it.
+        let unseen = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() })
+        v.col("around", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: HEADER_H } }) { mut v => v.button_box("close", s.tongue.say("Close Menu"), .Fill, .Fill, unseen, .CloseMenu) }
+    }
+    v.stack("drop", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.spacer("glass", .Fixed { pt: size.0 }, .Fixed { pt: size.1 })
+        // It comes out of the bar, where there is no row to light up.
+        let pressed = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(press_ink(base)), radius: DROP_ROW_H / 2.0 })
+        let row = v.spring("drop_light_${s.shows}_${s.rows}", if on && s.menu.sel < DROPS.len() { s.menu.sel.to_f32() } else { -1.0 }, ui.motion.LEAD)
+        v.col("glide", ui.Box { w: .Fixed { pt: wide }, h: .Fill, pad: ui.Insets { left: DROP_EDGE, right: DROP_EDGE, top: HEADER_H + std.f32.max(0.0, row) * DROP_ROW_H } }) { mut v =>
+            v.rect("light", ui.Box { w: .Fill, h: .Fixed { pt: DROP_ROW_H }, style: v.style(ui.Style { bg: .Some(ink_of(base, 0.014, 0.085)), radius: DROP_ROW_H / 2.0, opacity: back * std.f32.max(0.0, std.f32.min(1.0, std.f32.min(row + 1.0, 1.0 - (wide - size.0) / DROP_FADE))) }) })
+        }
+        v.col("rows", ui.Box { w: .Fixed { pt: wide }, h: .Fill, pad: ui.Insets { top: HEADER_H } }) { mut v =>
+            for i in 0..DROPS.len() {
+                let below = size.1 - HEADER_H - (i + 1u64).to_f32() * DROP_ROW_H
+                let seen = back * std.f32.max(0.0, std.f32.min(1.0, (below + DROP_FADE) / DROP_FADE))
+                // A name waits for the glass to be as wide as it is.
+                let named = seen * std.f32.max(0.0, std.f32.min(1.0, 1.0 - (TITLE_X + names[i] + DROP_FADE - size.0) / DROP_FADE))
+                let sign = v.style(ui.Style { opacity: seen })
+                let name = v.style(ui.Style { font, color: .Some(ink_of(base, 1.0, if s.more_contrast { 1.0 } else { 0.92 })), opacity: named })
+                v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: DROP_ROW_H }, align: .Center, gap: ROW_SPACE, pad: ui.Insets { left: INSET }, style: pressed }) { mut v =>
+                    if on { v.on_click(.Pick(i)) }
+                    if i == s.menu.sel { v.describe(ui.SELECTED, "") }
+                    // The tile stands at the start of its picture, which has room around it.
+                    v.stack("icon", ui.Box { w: .Fixed { pt: ICON_W }, h: .Fixed { pt: ROW_ICON } }) { mut v => icon(mut v, s, "ic", drop_art(DROPS[i], s.tongue.right), sign) }
+                    v.text("name", s.tongue.say(DROPS[i].title()), name)
+                }
+            }
+        }
+    }
+}

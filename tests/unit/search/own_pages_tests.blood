@@ -1,0 +1,121 @@
+namespace bloodcast
+
+/// A Mac with nothing learned yet.
+priv fn new_here() -> State {
+    let s = State { now: 1798747200, home: "/Users/you" }
+    for name in ["Calendar", "Finder", "Music", "Notes", "Photos", "Screenshot", "Shortcuts", "System Settings"] { s.apps.push(AppEntry { name: name.clone(), path: "/System/Applications/$name.app" }) }
+    name_known(mut s.apps)
+    s.system = builtin_system(.Mac, Desk { tools: TOOLS.clone() })
+    s.settings = settings_panes(.Mac)
+    s
+}
+
+/// The title and the note of what stands first for `typed`.
+priv fn met_first(typed: str) -> str {
+    let s = new_here()
+    update(mut s, .SetQuery(typed.clone()))
+    if s.results.len() == 0u64 { "" } else { "${s.results[0].title}|${s.results[0].note}" }
+}
+
+test "what somebody new asks about Bloodcast leads to its settings" {
+    for (typed, title) in [
+        ("change shortcut", "Shortcut"), ("how do i change the shortcut", "Shortcut"), ("replace spotlight", "Shortcut"), ("launch at login", "Open at login")
+        ("hide menu bar icon", "Show in the menu bar"), ("paste not working", "Paste into other apps"), ("change language", "Language"), ("transparency", "Appearance")
+        ("search engine", "Search the web with"), ("currency", "Convert currencies"), ("reset bloodcast", "Default settings"), ("report a bug", "Something not working?"), ("feedback", "Something not working?")
+    ] { assert met_first(typed) == "$title|Bloodcast Settings" }
+    for (typed, title) in [
+        ("how to use", "What You Can Type"), ("what can you do", "What You Can Type"), ("uninstall", "Bloodcast Guide"), ("plugins", "Extensions"), ("install extension", "Extensions"), ("emoji picker", "Emoji & Symbols"), ("search emoji", "Emoji & Symbols"), ("search snippets", "Snippets"), ("search notes", "Quick Notes")
+        ("how do i add a snippet", "New Snippet"), ("how do i see my clipboard", "Clipboard History"), ("where are my notes", "Quick Notes"), ("how do i quit bloodcast", "Quit Bloodcast"), ("how to take a screenshot", "Screenshot")
+    ] { assert met_first(typed) == "$title|" }
+}
+
+test "what the system calls so stands before Bloodcast's own settings" {
+    assert met_first("shortcuts") == "Shortcuts|" && met_first("appearance") == "Appearance|System Settings" && met_first("language") == "Language & Region|System Settings" && met_first("paste") == "Clipboard History|"
+}
+
+test "a question about the world is for the web, and does nothing" {
+    for typed in ["how to sleep", "how to sleep better", "how to cook", "how to cook rice", "where is paris", "how do i turn on dark mode"] { assert met_first(typed) == "Search Google|" }
+}
+
+test "half a sentence does nothing by surprise, and old names find what is there now" {
+    assert met_first("find file") == "Files|" && met_first("find a file") == "Files|" && met_first("turn off") == "Shut Down|" && met_first("turn off wifi") == "Turn Wi-Fi Off|"
+    assert met_first("itunes") == "Music|" && met_first("iphoto") == "Photos|" && met_first("ical") == "Calendar|" && met_first("file explorer") == "Finder|"
+}
+
+test "a folder is found with the word behind its name" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let s = new_here()
+        s.folders = scan_folders(.Mac, s.home)
+        for name in ["Downloads", "Music", "Home"] {
+            update(mut s, .SetQuery("$name folder"))
+            assert s.results[0].key.starts_with("dir:") && s.results[0].title.starts_with(name)
+        }
+    }
+}
+
+test "behind its own setting stands the page of the system that may be meant as well" {
+    for (typed, page) in [("change language", "Language & Region"), ("change theme", "Appearance")] {
+        let s = new_here()
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results.len() > 1u64 && s.results[0].note == "Bloodcast Settings" && s.results[1].title == page && s.results[1].note == "System Settings"
+    }
+}
+
+test "a page of the system that was hidden from the search stays hidden beside the setting" {
+    for (typed, key) in [("change language", "set:Language & Region"), ("change theme", "set:Appearance")] {
+        let s = new_here()
+        s.hidden = [key.clone()]
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results[0].note == "Bloodcast Settings" && !s.results.any(|r| r.note == "System Settings")
+    }
+}
+
+test "every setting is found by its own name, whatever page it is on" {
+    for os in [Os.Mac, Os.Linux] {
+        let s = new_here()
+        s.os = os
+        s.pane.input_sources = [("a", "German"), ("b", "Greek")]
+        for i in 0..PAGE_COUNT {
+            for g in page_groups(s, page_at(i)) {
+                for r in g.rows {
+                    if r.key == "hotkey" || !r.controls.any(|c| c is .Toggle { .. } | .Choose { .. } | .Tick { .. } | .Slide { .. }) { continue }
+                    let t = s.clone()
+                    update(mut t, .SetQuery(r.title.clone()))
+                    assert "${r.title} ${t.results.any(|x| eq_ci(x.title, r.title) || (x.action == Action.OpenPage(page_at(i))))}" == "${r.title} true"
+                }
+            }
+        }
+    }
+}
+
+test "what a setting is for finds it, and one word that means something else does not" {
+    for (typed, title) in [
+        ("search bar", "Open as"), ("keyboard layout", "Keyboard layout on open"), ("turn off clipboard history", "Clipboard history"), ("clipboard settings", "Clipboard history"), ("ignore app", "Never keep copies from")
+        ("exclude folder", "Never show files from"), ("automatic updates", "Check for updates"), ("calendar access", "Upcoming Events"), ("reset ranking", "What you use most comes first"), ("use duckduckgo", "Search the web with")
+    ] {
+        let s = new_here()
+        update(mut s, .SetQuery(typed.clone()))
+        assert "$typed ${s.results.any(|r| r.title == title && r.note == "Bloodcast Settings")}" == "$typed true"
+    }
+    for typed in ["keep", "find", "look", "clipboard", "clipboard history", "screenshot", "calendar", "extension", "check", "never", "open", "duckduckgo", "kagi"] {
+        let s = new_here()
+        update(mut s, .SetQuery(typed.clone()))
+        assert "$typed ${s.results.any(|r| r.note == "Bloodcast Settings" && r.title != "Open at login")}" == "$typed false"
+    }
+}
+
+test "a setting of Bloodcast takes the place of no app, view or page of the system that is meant" {
+    for (typed, title, at) in [("apple shortcuts", "Shortcuts", 0u64), ("file search", "Files", 0u64), ("switch keyboard layout", "Keyboard", 0u64), ("turn off c", "Shut Down", 0u64), ("turn off updates", "Software Update", 1u64), ("run at startup", "Login Items & Extensions", 1u64)] {
+        let s = new_here()
+        update(mut s, .SetQuery(typed.clone()))
+        assert "$typed ${s.results[at].title}" == "$typed $title"
+        assert "$typed ${s.results.any(|r| r.note == "Bloodcast Settings")}" == "$typed true"
+    }
+}
+
+test "half a question in German finds the page of the system beside the setting" {
+    let s = new_here()
+    s.tongue = tongue_of("de", "0\tCheck for updates\n", "Deutsch\t0\t0\t0\t1\nNach Updates suchen\n") ?? Tongue {}
+    update(mut s, .SetQuery("nach update"))
+    assert s.results[0].title == "Software Update" && s.results.any(|r| r.title == "Check for updates")
+}

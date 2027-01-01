@@ -1,0 +1,6 @@
+Package {
+    name: "recipe"
+    entry: "recipe.main"
+    caps: [.Env, .Stdio, .Fs, .Random]
+    deps: [Dep { name: "kit" }]
+}

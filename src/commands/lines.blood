@@ -1,0 +1,87 @@
+/// Extensions that speak with a device or a service that is no website, such as a program on this computer over a WebSocket, a printer or a
+/// mail server. `about.txt` names who that is: `needs talk ws://localhost:4455`, or `needs talk tls://{server}:465` with a setting for the
+/// name. Only what is near can be spoken to without encryption. The line stays open while the program thinks between two sentences
+/// (native/converse.h).
+namespace bloodcast
+
+/// All devices in the network at once, to find those that answer.
+priv const EVERYONE: str = "255.255.255.255:"
+
+/// Take a line about what is told or heard. Returns false for one that is not.
+fn read_step(mut w: Want, word: str, said: str) -> bool {
+    match word {
+        "tell" => w.with.push("t$said")
+        // One that ends with a space stands in quotation marks.
+        "hear" => w.with.push("h${if said.len() > 2u64 && said.starts_with("\"") && said.ends_with(" \"") { said[1u64..said.len() - 1u64].clone() } else { said.clone() }}")
+        "bytes" => w.method = "bytes"
+        _ => return false
+    }
+    true
+}
+
+/// The kind of an address, and whom it reaches: `HOST:PORT`. `None` when nobody can be reached so.
+fn line_to(address: str) -> Option<(str, str)> {
+    let at = std.text.find(address, "://") ?? return .None
+    let kind = address[0u64..at].clone()
+    let rest = address[at + 3u64..].clone()
+    if !(kind is "ws" | "wss" | "tcp" | "tls" | "udp") || address.len() > 500u64 { return .None }
+    let hidden = kind is "wss" | "tls"
+    let site = if kind == "udp" && rest.starts_with(EVERYONE) && port_of(rest).len() > 0u64 { rest.clone() } else {
+        let host = host_to_ask("${if hidden { "https" } else { "http" }}://$rest")?
+        std.text.strip_prefix(host, "http://") ?? host
+    }
+    // Only a WebSocket has a way behind it, and a port that goes without saying.
+    if !kind.starts_with("ws") && (site != rest || port_of(site).len() == 0u64) { return .None }
+    .Some((kind, site))
+}
+
+/// The number behind the name, or `""`.
+priv fn port_of(site: str) -> str {
+    let at = std.text.find(site, ":") ?? return ""
+    let port = site[at + 1u64..].clone()
+    let n = std.num.parse_u64(port) ?? 0u64
+    if n > 0u64 && n < 65536u64 && "$n" == port { port } else { "" }
+}
+
+/// Whom `need`, what stands behind `talk`, stands for once the setting that it names is filled in: `None` when it says nothing.
+fn named_line(e: Extension, need: str) -> Option<(str, str)> {
+    if !need.contains("{") { return line_to(need) }
+    let (from, to) = (std.text.find(need, "://{") ?? return .None, std.text.find(need, "}") ?? return .None)
+    if to < from { return .None }
+    let id = need[from + 4u64..to]
+    let x = e.settings[e.settings.find_index(|x| x.id == id && x.kind == "site")?]
+    let typed = typed_site(x.value)
+    let site = (std.text.strip_prefix(typed, "http://") ?? typed).clone()
+    let port = need[to + 1u64..].clone()
+    // The port that the extension says counts more than one that was typed.
+    if port.len() > 0u64 { site = "${site[0u64..std.text.find(site, ":") ?? site.len()]}$port" }
+    line_to("${need[0u64..from]}://$site")
+}
+
+/// Whether `e` said that it speaks with who is at `address`, in this way.
+fn may_talk(e: Extension, address: str) -> bool {
+    let .Some(to) = line_to(address) else { return false }
+    e.needs.any(|n| n.starts_with("talk ") && named_line(e, n[5u64..].clone()) is .Some(whom) && whom.0 == to.0 && whom.1 == to.1)
+}
+
+/// Whether two of `wants` speak on one line at once: nobody knows then who hears what.
+fn speaks_twice(wants: Vec<Want>) -> bool {
+    let seen: Vec<str> = []
+    for w in wants { if w.kind is .Line {
+        if seen.contains(w.what) { return true }
+        seen.push(w.what.clone())
+    } }
+    false
+}
+
+/// What the user is told of `need` before it is installed.
+fn talk_permission(e: Extension, need: str) -> Option<(str, str, str)> {
+    if named_line(e, need) is .Some((_, site)) { return .Some(if site.starts_with(EVERYONE) { ("Find devices in your network", "globe", "") } else { ("Talk to a device or service", "globe", site) }) }
+    // The setting is still empty. It is called by its name.
+    let from = std.text.find(need, "://{") ?? return .None
+    let to = std.text.find(need, "}") ?? return .None
+    if to < from || !(need[0u64..from] is "ws" | "wss" | "tcp" | "tls" | "udp") || (to + 1u64 < need.len() && port_of(need[to + 1u64..].clone()).len() == 0u64) { return .None }
+    let id = need[from + 4u64..to]
+    let x = e.settings[e.settings.find_index(|x| x.id == id && x.kind == "site" && x.value.len() == 0u64)?]
+    .Some(("Talk to a device or service", "globe", x.name.clone()))
+}

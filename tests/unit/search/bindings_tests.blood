@@ -1,0 +1,369 @@
+namespace bloodcast
+
+priv const DISCORD: str = "app:/Applications/Discord.app"
+
+priv fn bound() -> State {
+    let s = State {}
+    s.home = "/Users/me"
+    s.apps = [
+        AppEntry { name: "DC Universe", path: "/Applications/DC Universe.app" }
+        AppEntry { name: "Discord", path: "/Applications/Discord.app" }
+        AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }
+    ]
+    s.commands = [CommandEntry { name: "Play or Pause", kind: "shell", value: "true" }]
+    s.snippets = [SnippetEntry { name: "Address", preview: "1 Loop", body: "1 Loop" }]
+    s.system = builtin_system(.Mac, Desk {})
+    s.bindings = [
+        Binding { target: DISCORD, alias: "dc" }
+        Binding { target: "cmd:Play or Pause", alias: "sp", shortcut: "ctrl+option+p" }
+        Binding { target: "view:clipboard", shortcut: "cmd+shift+v" }
+        Binding { target: "sys:Empty Trash", alias: "et", shortcut: "ctrl+option+t" }
+    ]
+    rebuild(mut s)
+    s
+}
+
+priv fn parsed(text: str, mut problems: Vec<str>) -> Vec<Binding> { parse_bindings(text, "option+space", mut problems) }
+
+test "bindings take an alias, a shortcut or both" {
+    let bad: Vec<str> = []
+    let b = parsed("# mine\n\napp:/Applications/Discord.app\tdc\t\ncmd:Play or Pause\tsp\tctrl+option+p\r\nview:clipboard\t\tcmd+shift+v\nview:snippets\tsn\n", mut bad)
+    assert bad.len() == 0u64 && b.len() == 4u64
+    assert b[0].target == DISCORD && b[0].alias == "dc" && b[0].shortcut == ""
+    assert b[1].alias == "sp" && b[1].shortcut == "ctrl+option+p"
+    assert b[2].alias == "" && b[2].shortcut == "cmd+shift+v" && b[3].alias == "sn"
+}
+
+test "a line that makes no sense is named and leaves the others alone" {
+    for line in ["nonsense", "app:\tdc", "view:clipboard", "view:clipboard\t\t", "view:clipboard\ta\tcmd+b\tc"] {
+        let bad: Vec<str> = []
+        let b = parsed("$line\n$DISCORD\tdc\n", mut bad)
+        assert b.len() == 1u64 && b[0].alias == "dc"
+        assert bad.len() == 1u64 && bad[0].starts_with("bindings.tsv: line 1 ")
+    }
+}
+
+test "the first line keeps an alias or a shortcut, and the rest of a later line still counts" {
+    let bad: Vec<str> = []
+    let b = parsed("$DISCORD\tdc\tcmd+shift+d\nview:clipboard\tDC\tctrl+c\nview:snippets\tsn\tSHIFT+command+D\n$DISCORD\tx\n", mut bad)
+    assert b.len() == 3u64 && bad.len() == 3u64
+    assert b[1].alias == "" && b[1].shortcut == "ctrl+c"
+    assert b[2].alias == "sn" && b[2].shortcut == ""
+}
+
+test "a shortcut must be readable and not the one that opens Bloodcast" {
+    for keys in ["Option + Space", "k", "cmd+nope"] {
+        let bad: Vec<str> = []
+        let b = parsed("$DISCORD\tdc\t$keys\n", mut bad)
+        assert b.len() == 1u64 && b[0].alias == "dc" && b[0].shortcut == "" && bad.len() == 1u64
+    }
+}
+
+test "shortcuts beyond what macOS will be asked for are named" {
+    let text = ""
+    let keys = "abcdefghijklmnopqrstuvwxyz"
+    for i in 0..26u64 { text.push("cmd:a$i\t\tcmd+${keys[i..i + 1u64]}\n") }
+    for i in 0..7u64 { text.push("cmd:b$i\tb$i\tctrl+${keys[i..i + 1u64]}\n") }
+    let bad: Vec<str> = []
+    let b = parsed(text, mut bad)
+    assert shortcut_count(b) == MAX_SHORTCUTS && bad.len() == 2u64
+    assert b.len() == 33u64 && b[32].alias == "b6" && b[32].shortcut == ""
+}
+
+test "changing a binding keeps the rest of the file" {
+    let text = "# mine\n$DISCORD\tdc\tbanana\nbroken\n"
+    let one = with_binding(text, BindingEdit { target: DISCORD, part: .Alias, value: "d" })
+    assert one == "# mine\n$DISCORD\td\tbanana\nbroken\n"
+    let two = with_binding(one, BindingEdit { target: "view:clipboard", part: .Shortcut, value: "cmd+shift+v" })
+    assert two == "${one}view:clipboard\t\tcmd+shift+v\n"
+    let three = with_binding(two, BindingEdit { target: "view:clipboard", part: .Shortcut, value: "" })
+    assert three == one
+}
+
+test "bindings are saved to a file that is only made when needed" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let bad: Vec<str> = []
+        assert load_bindings("option+space", mut bad).len() == 0u64 && bad.len() == 0u64
+        assert !(std.sys.Fs.exists("${tester()}/bindings.tsv")?)
+        assert save_bindings([BindingEdit { target: DISCORD, part: .Alias, value: "dc" }, BindingEdit { target: DISCORD, part: .Shortcut, value: "cmd+d" }])
+        let b = load_bindings("option+space", mut bad)
+        assert bad.len() == 0u64 && b.len() == 1u64 && b[0].alias == "dc" && b[0].shortcut == "cmd+d"
+        let junk: Vec<u8> = [0xFFu8, 0x00u8]
+        std.sys.Fs.write("${tester()}/bindings.tsv", junk)?
+        assert load_bindings("option+space", mut bad).len() == 0u64 && bad.len() == 1u64
+        assert !save_bindings([BindingEdit { target: DISCORD, part: .Alias, value: "x" }])
+    }
+}
+
+test "an alias puts its target first, once, and runs nothing" {
+    let s = bound()
+    for h in 0..9i64 { note_use(mut s.habits, "app:/Applications/DC Universe.app", h) }
+    for word in ["dc", "DC", " dc "] {
+        update(mut s, .SetQuery(word.clone()))
+        assert s.results[0].title == "Discord" && s.results[0].kind is .App
+        assert s.action is .None
+        let n: u64 = 0
+        for r in s.results { if r.key == DISCORD { n += 1u64 } }
+        assert n == 1u64
+    }
+    s.bindings[0].alias = "zq"
+    update(mut s, .SetQuery("z"))
+    assert s.results[0].title == "Discord"
+    update(mut s, .SetQuery("q"))
+    assert s.results.find_index(|r| r.key == DISCORD) is .None
+}
+
+test "an alias comes before a sum, and works in the view of its snippet" {
+    let s = bound()
+    s.bindings.push(Binding { target: "snip:Address", alias: "10" })
+    update(mut s, .SetQuery("10"))
+    assert s.results[0].title == "Address"
+    update(mut s, .SetMode(.Snippets))
+    assert s.results[0].title == "Address"
+}
+
+test "an alias finds its target even when the search leaves out its kind, and only that one" {
+    let s = bound()
+    s.prefs.system = false
+    s.prefs.commands = false
+    s.bindings.push(Binding { target: "sys:Lock Screen", alias: "lk" })
+    for word in ["lk", " LK "] {
+        update(mut s, .SetQuery(word.clone()))
+        assert s.results[0].key == "sys:Lock Screen" && s.results[0].section == "Results"
+        assert s.results.find_index(|r| r.kind is .System && r.key != "sys:Lock Screen") is .None
+    }
+    for word in ["l", "lock"] {
+        update(mut s, .SetQuery(word.clone()))
+        assert s.results.find_index(|r| r.kind is .System) is .None
+    }
+}
+
+test "the shortcut of an app or a command does it without the palette" {
+    let s = bound()
+    s.prefs.commands = false
+    press_shortcut(mut s, "cmd:Play or Pause", false)
+    assert s.action is .RunShell(sh) && sh.command == "true"
+    assert !s.summon && s.habits.len() == 1u64
+    press_shortcut(mut s, DISCORD, false)
+    assert s.action == .Open("/Applications/Discord.app") && !s.summon
+}
+
+test "the shortcut of a snippet says when it only copied" {
+    let s = bound()
+    press_shortcut(mut s, "snip:Address", false)
+    assert s.action is .Copy(_) && !s.summon
+    assert s.tell == "“Address” is copied. Press ⌘V to paste it"
+    s.tell = ""
+    s.can_paste = true
+    press_shortcut(mut s, "snip:Address", false)
+    assert s.action is .Paste(_) && s.tell == ""
+}
+
+test "the shortcut of a view opens it empty, and hides it again" {
+    let s = bound()
+    update(mut s, .SetQuery("abc"))
+    press_shortcut(mut s, "view:clipboard", true)
+    assert s.mode is .Clipboard && s.query == "" && s.summon && !s.toggle
+    s.summon = false
+    press_shortcut(mut s, "view:clipboard", true)
+    assert s.toggle && !s.summon
+    s.toggle = false
+    press_shortcut(mut s, "view:clipboard", false)
+    assert s.summon && !s.toggle
+}
+
+test "everything that is offered an alias or a shortcut keeps it" {
+    let s = with_trees()
+    s.news.own = "0.1.5"
+    s.commands = [CommandEntry { name: "Play", kind: "shell", value: "true" }]
+    let all = targets(s, "")
+    let bad: Vec<str> = []
+    for r in all { assert parse_bindings("${r.key}\ta\t", "option+space", mut bad).len() == 1u64 }
+    assert bad.len() == 0u64 && all.any(|r| r.key == "ext:trees/list") && !all.any(|r| r.key.starts_with("news:"))
+}
+
+test "an alias is as long in every script" {
+    assert alias_of("привет ".repeat(5u64)) == "привет ".repeat(5u64).trim() && std.text.char_count(alias_of("я".repeat(60u64))) == 40u64
+    assert alias_of("a\tb\nc") == "a b c"
+}
+
+test "the shortcut of a command of an extension, or of a snippet that asks, brings the palette" {
+    let s = with_trees()
+    s.snippets = [SnippetEntry { name: "Reply", preview: "", body: "Hi {argument name=\"who\"}", fills: "who" }]
+    press_shortcut(mut s, "ext:trees/list", false)
+    assert s.summon && is_extending(s) && !s.toggle
+    s.summon = false
+    press_shortcut(mut s, "ext:trees/list", true)
+    assert s.toggle && !s.summon
+    let t = State {}
+    t.snippets = [s.snippets[0].clone()]
+    press_shortcut(mut t, "snip:Reply", false)
+    assert t.summon && is_asking(t)
+}
+
+test "a shortcut never skips the question" {
+    for on in [true, false] {
+        let s = bound()
+        s.prefs.system = on
+        rebuild(mut s)
+        press_shortcut(mut s, "sys:Empty Trash", false)
+        assert s.action is .None && s.summon && s.menu.open && s.menu.asks && s.menu.sel == 0u64
+        // Opening the palette builds the list again.
+        rebuild(mut s)
+        update(mut s, .ActivateSelected)
+        assert s.action is .None && !s.menu.open
+        press_shortcut(mut s, "sys:Empty Trash", true)
+        update(mut s, .Move(1))
+        update(mut s, .ActivateSelected)
+        assert s.action is .RunShell(sh) && sh.name == "Empty Trash"
+    }
+}
+
+test "the shortcut of something that is gone says so" {
+    let s = bound()
+    s.apps.clear()
+    press_shortcut(mut s, DISCORD, false)
+    assert s.action is .None && s.summon && s.notice == "Discord is not there any more"
+}
+
+test "a shortcut in use is told by the name of what it opens" {
+    let s = bound()
+    assert shortcut_owner(s, "option+space", DISCORD) == "Bloodcast"
+    assert shortcut_owner(s, "shift+cmd+v", DISCORD) == "Clipboard History"
+    assert shortcut_owner(s, "shift+cmd+v", "view:clipboard") == ""
+    assert shortcut_owner(s, "ctrl+option+t", "") == "Empty Trash" && shortcut_owner(s, "option+space", "") == ""
+}
+
+test "the table leads with what is in use, and nothing jumps when it gets a shortcut" {
+    let s = bound()
+    s.prefs.system = false
+    s.bindings.push(Binding { target: "app:/Applications/Gone.app", alias: "g" })
+    s.bindings[1].refused = true
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    let rows = binding_rows(s)
+    assert rows[0].name == "Discord" && rows[0].about == "App"
+    assert rows[1].bad && rows[4].name == "Gone" && rows[4].bad && rows.len() > 12u64
+    for i in 0..rows.len() { for k in i + 1u64..rows.len() { assert rows[i].target != rows[k].target } }
+    let last = rows[rows.len() - 1u64].target.clone()
+    set_binding(mut s, last, .Shortcut, "cmd+j")
+    let now = binding_rows(s)
+    for i in 0..rows.len() { assert now[i].target == rows[i].target }
+    update(mut s, .Pane(.Find("lock")))
+    assert binding_rows(s)[0].target == "sys:Lock Screen"
+    update(mut s, .Pane(.Find("")))
+    assert binding_rows(s)[5].target == last
+    update(mut s, .Pane(.Show(1u64)))
+    assert binding_rows(s).len() == 6u64
+    update(mut s, .Pane(.Show(2u64)))
+    for r in binding_rows(s) { assert r.target.starts_with("app:") }
+}
+
+test "an alias that is taken changes nothing and says whose it is" {
+    let s = bound()
+    let notes = "app:/System/Applications/Notes.app"
+    for text in ["d", "dc", "dcx "] {
+        update(mut s, .Pane(.SetAlias { target: notes.clone(), text: text.clone() }))
+        let at = s.bindings.find_index(|b| b.target == notes) ?? 99u64
+        assert s.bindings[at].alias == if text == "dc" { "d" } else { text.trim() }
+        assert s.pane.note_bad == (text == "dc")
+    }
+    assert s.binding_edits.len() == 2u64 && s.binding_edits[1].value == "dcx"
+    // Emptied, its row stays until the user moves on.
+    update(mut s, .Pane(.SetAlias { target: notes, text: "" }))
+    assert s.bindings.len() == 5u64
+    update(mut s, .Pane(.Go(.Clipboard)))
+    assert s.bindings.len() == 4u64
+}
+
+test "a shortcut is recorded for its target, or taken away" {
+    let s = bound()
+    update(mut s, .Pane(.Record(DISCORD)))
+    assert s.pane.recording && s.pane.record_for == DISCORD
+    update(mut s, .Pane(.Recorded(.Good("cmd+j"))))
+    assert !s.pane.recording && s.pane.try_hotkey == "cmd+j" && s.pane.record_for == DISCORD
+    s.pane.try_hotkey = ""
+    update(mut s, .Pane(.Record("view:clipboard")))
+    update(mut s, .Pane(.ClearShortcut))
+    assert !s.pane.recording && shortcut_of(s, "view:clipboard") == ""
+}
+
+test "the table says why a shortcut does not work" {
+    let s = bound()
+    s.bindings[1].kept = true
+    s.bindings[1].refused = true
+    update(mut s, .Pane(.Go(.Shortcuts)))
+    let target = s.bindings[1].target.clone()
+    let at = binding_rows(s).find_index(|r| r.target == target) ?? 0u64
+    assert binding_rows(s)[at].bad && binding_rows(s)[at].about == "Another app keeps this shortcut"
+    s.bindings[1].kept = false
+    assert binding_rows(s)[at].bad && binding_rows(s)[at].about == "macOS refused this shortcut"
+    set_binding(mut s, target, .Shortcut, "cmd+j")
+    assert !binding_rows(s)[at].bad
+}
+
+test "every shortcut that can be recorded reads back as itself, and as no other" {
+    let seen: Vec<u64> = []
+    let keys: Vec<i32> = [32i32]
+    for k in 97..123i32 { keys.push(k) }
+    for k in 48..58i32 { keys.push(k) }
+    for k in 0xF700..0xF710i32 { keys.push(k) }
+    for mods in 0..16u32 {
+        for key in keys {
+            let .Good(text) = chord_of(mods, key) else { continue }
+            assert parse_hotkey(text) is .Some(_)
+            let hk = parse_hotkey(text) ?? Hotkey {}
+            let signs = "${if hk.ctrl { "⌃" } else { "" }}${if hk.opt { "⌥" } else { "" }}${if hk.shift { "⇧" } else { "" }}${if hk.cmd { "⌘" } else { "" }}"
+            let parts = text.split("+")
+            let last = parts[parts.len() - 1u64].clone()
+            assert std.text.join(hotkey_caps(text), "") == "$signs${match last { "space" => "Space", "up" => "↑", "down" => "↓", "left" => "←", "right" => "→", _ => std.text.ascii_upper_str(last) }}"
+            assert menu_key(text) == (key.to_u64(), mods.to_u64())
+            let id = hk.code.to_u64() * 16u64 + mods.to_u64()
+            assert !seen.contains(id)
+            seen.push(id)
+        }
+    }
+    // Every set of modifiers but none and Shift alone, which only the F keys can do with.
+    assert seen.len() == 14u64 * 41u64 + 16u64 * 12u64
+}
+
+test "changing a binding keeps the line ends and the mark that an editor made" {
+    let text = "\u{FEFF}$DISCORD\tdc\tcmd+d\r\n# mine\r\nview:files\tf\t"
+    let one = with_binding(text, BindingEdit { target: DISCORD, part: .Alias, value: "d" })
+    assert one == "\u{FEFF}$DISCORD\td\tcmd+d\r\n# mine\r\nview:files\tf\t"
+    let two = with_binding(one, BindingEdit { target: "view:clipboard", part: .Alias, value: "cl" })
+    assert two == "$one\r\nview:clipboard\tcl\t\r\n"
+    let gone = with_binding(with_binding(one, BindingEdit { target: DISCORD, part: .Alias, value: "" }), BindingEdit { target: DISCORD, part: .Shortcut, value: "" })
+    assert gone == "\u{FEFF}# mine\r\nview:files\tf\t"
+    assert with_binding(gone, BindingEdit { target: DISCORD, part: .Alias, value: "" }) == gone
+    assert with_binding("", BindingEdit { target: DISCORD, part: .Alias, value: "dc" }) == "$DISCORD\tdc\t\n"
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        assert write_own("bindings.tsv", text)
+        assert save_bindings([BindingEdit { target: DISCORD, part: .Alias, value: "d" }])
+        assert std.sys.Fs.read_text("${tester()}/bindings.tsv")? == one
+    }
+}
+
+test "a result shows its alias, and its shortcut when that works" {
+    let s = bound()
+    s.os = .Mac
+    s.bindings = [Binding { target: DISCORD, alias: "dc", shortcut: "shift+cmd+d" }]
+    update(mut s, .SetQuery("discord"))
+    let item = s.results[0].clone()
+    assert item.key == DISCORD && alias_shown(s, item) == "dc"
+    assert std.text.join(keys_shown(s, item), " ") == "⇧ ⌘ D"
+    assert spoken(s).starts_with("Discord, ") && spoken(s).contains(", Alias “dc”, Shift Command D, 1 of ")
+    s.os = .Linux
+    assert std.text.join(keys_shown(s, item), " ") == "Shift Super D"
+    for i in 0..3u64 {
+        s.bindings[0].refused = i == 0u64
+        s.bindings[0].kept = i == 1u64
+        s.by_hand = i == 2u64
+        assert keys_shown(s, item).len() == 0u64 && alias_shown(s, item) == "dc"
+    }
+    s.by_hand = false
+    // An answer or a copy can have neither.
+    item.key = ""
+    assert alias_shown(s, item) == "" && keys_shown(s, item).len() == 0u64
+}

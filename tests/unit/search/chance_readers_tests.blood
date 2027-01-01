@@ -1,0 +1,161 @@
+/// What comes from files, programs and the web is read whatever is in it, and the good example in its midst is understood.
+namespace bloodcast
+
+priv const ODD_PARTS: [str; 36] = ["é", "日", "🙂", "\u{301}", "\u{64B}", "\u{E47}", "\u{94D}", "\r\n", "\0", "\t", "\n", "", "x", "-", "+", "%", "{", "}", "(", ")", "[", "]", "\"", "'", "/", ":", "=", "#", ">", "\\", " ", "  ", "…", "→", "é\u{301}", "1"]
+
+priv fn odd_text(seed: u64, n: u64) -> str {
+    let state = (seed * 104729u64 + n * 7919u64 + 3u64) % 2147483648u64
+    let text = ""
+    for _ in 0..state / 65536u64 % 10u64 + 2u64 {
+        state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+        text.push(ODD_PARTS[state / 65536u64 % ODD_PARTS.len()])
+    }
+    if n % 17u64 == 0u64 { text.push("日".repeat(19u64)) }
+    if n % 23u64 == 0u64 { text.push("a".repeat(300u64)) }
+    text
+}
+
+/// Every beginning of `good`, the same with each letter changed, and text by chance.
+priv fn spoiled(good: str, seed: u64) -> Vec<str> {
+    let out = [odd_text(seed, n) for n in 0..60u64]
+    let at: u64 = 0
+    while at < good.len() {
+        let next = std.text.next_grapheme(good, at)
+        out.push(good[0u64..at].clone())
+        for odd in ["é", "🙂", "\u{301}"] { out.push("${good[0u64..at]}$odd${good[next..]}") }
+        at = next
+    }
+    out
+}
+
+test "settings, commands, shortcuts and scripts are read whatever is in them" (seed: u64) {
+    let prefs = "clipboard_hours = 8\nsearch_bar = bubbles\nbad line\n"
+    for t in spoiled(prefs, seed) { let bad: Vec<str> = []; let _ = parse_prefs(t, mut bad) }
+    let bad: Vec<str> = []
+    assert parse_prefs(prefs, mut bad).clip_hours == 8 && bad.len() == 1u64
+    let commands = "GitHub\turl\thttps://github.com\nBad line\nSay\tshell\techo hi\n"
+    for t in spoiled(commands, seed) { let left: Vec<u64> = []; let _ = parse_commands(t, mut left) }
+    let left: Vec<u64> = []
+    assert parse_commands(commands, mut left).len() == 2u64 && left.len() == 1u64
+    let bindings = "view:clipboard\tclip\toption+c\napp:/A\t\toption+a\nbad\n"
+    for t in spoiled(bindings, seed) { let wrong: Vec<str> = []; let _ = parse_bindings(t, "option+space", mut wrong) }
+    let wrong: Vec<str> = []
+    assert parse_bindings(bindings, "option+space", mut wrong).len() == 2u64 && wrong.len() == 1u64
+    let script = "#!/bin/sh\n# @bloodcast.title Hi\n# @bloodcast.description There\necho hi\n"
+    for t in spoiled(script, seed) { let said: Vec<str> = []; let _ = read_script("/s", "x.sh", t, false, "/home/me", mut said) }
+    let said: Vec<str> = []
+    assert read_script("/s", "x.sh", script, false, "/home/me", mut said) is .Some(hi) && hi.name == "Hi"
+}
+
+test "hosts, events, timers and rates are read whatever is in them" (seed: u64) {
+    let hosts = "Host web\n  HostName web.example\n  User me\nInclude conf.d/*\n"
+    for t in spoiled(hosts, seed) { let out: Vec<SshHost> = []; let now: Vec<u64> = []; let _ = read_hosts(mut out, mut now, t) }
+    let out: Vec<SshHost> = []
+    let now: Vec<u64> = []
+    assert read_hosts(mut out, mut now, hosts).len() == 1u64 && out.len() == 1u64
+    let events = "1\t2\t0\tshow\tMeet\thttps://meet.google.com/abc-xyz now\tnotes\n"
+    for t in spoiled(events, seed) { let _ = read_events(t.clone()); let _ = call_in(t) }
+    assert read_events(events).len() == 1u64 && call_in(events) == "https://meet.google.com/abc-xyz"
+    let timers = timers_text([Timer { ends: 100, secs: 60, name: "call mom é" }])
+    for t in spoiled(timers, seed) { let back: Vec<Timer> = []; let _ = read_timers(t.clone(), mut back); let _ = read_watch(t.clone()); let _ = read_used(t) }
+    let back: Vec<Timer> = []
+    assert read_timers(timers, mut back) && back.len() == 1u64
+    let sent = "[{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"CHF\",\"rate\":0.9249},{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":1.1}]"
+    for t in spoiled(sent, seed) { let _ = parse_rates(t) }
+    let rates = write_rates(Rates { next: 5, each: parse_rates(sent) ?? [] })
+    for t in spoiled(rates, seed) { let _ = read_rates(t) }
+    assert read_rates(rates) is .Some(kept) && kept.each.len() > 1u64
+}
+
+test "notes, releases and emoji are read whatever is in them" (seed: u64) {
+    let note = "# Title é\n\n- [ ] one\n- item\n**bold** `x` [a](https://a.b)\n"
+    for t in spoiled(note, seed) {
+        let _ = (marked_up(t.clone()), note_lines(t.clone()), unmarked(t.clone()), shown_note(t.clone()), note_title(t.clone(), "note.md"))
+        let _ = boxes_in(t)
+    }
+    assert boxes_in(note).len() == 1u64 && note_title(note, "note.md") == "Title é"
+    let changes = "## 0.2.0\n\n### New\n\n- **One** and `code`\n\n[link](https://a.example)\n"
+    for t in spoiled(changes, seed) { let _ = read_changelog(t) }
+    assert read_changelog(changes).len() == 1u64
+    let body = "## What changed\n\n- One\n\n## Check\n- Two"
+    for t in spoiled(body, seed) { let _ = what_changed(t) }
+    assert what_changed(body) == "- One"
+    let releases = "[{\"tag_name\":\"v0.2.0\",\"published_at\":\"2026-12-27T00:00:00Z\",\"body\":\"## What changed\\n- One\"}]"
+    for t in spoiled(releases, seed) { let _ = read_releases(t) }
+    assert read_releases(releases).len() == 1u64
+    let emoji = "Smileys\n😀\tgrinning face\tgrin\tsmile\t1\n"
+    for t in spoiled(emoji, seed) { let _ = read_emoji(t) }
+    assert read_emoji(emoji).len() == 1u64
+}
+
+test "imports and extensions are read whatever is in them" (seed: u64) {
+    let export = "[{\"name\":\"Hi\",\"text\":\"Hello\"}]"
+    for t in spoiled(export, seed) { let _ = read_export(std.bytes.of_str(t), ""); let _ = open_locked(std.bytes.of_str(t), ""); let _ = read_backup(t) }
+    let market = "extension ink\nname Ink\nversion 1.0.0\ncommand fill Fill\nfile linux-x64 1 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef i/f\nlicense MIT\nkind tools\n"
+    for t in spoiled(market, seed) { let _ = read_market(t, "linux-x64") }
+    assert read_market(market, "linux-x64") is .Some(catalog) && catalog.entries.len() == 1u64
+    let manifest = "name Trees\nabout All trees\nversion 1.0.0\ncommand find Find a Tree\n  words oak\n"
+    for t in spoiled(manifest, seed) { let _ = read_extension("trees", t) }
+    let .Some(trees) = read_extension("trees", manifest) else { assert false }
+    for t in spoiled("x.secret s\nx.client id\n", seed) { let copy = trees.clone(); read_settings(mut copy, t.clone(), t); let _ = pairs_in(t) }
+    for t in spoiled("row Oak\nbeside Grows\ncopy oak \\n\nnote Brown\n", seed) { let _ = read_told(t) }
+    let wants = "fetch https://api.example.org/x\nheader X-A: b\nbody text\nsave a.txt\n"
+    for t in spoiled(wants, seed) { let _ = read_wants(t) }
+    assert read_wants(wants).len() == 1u64
+    let secret = "abc={base64:{secret:x}}"
+    for t in spoiled(secret, seed) { let _ = with_secrets(t, [("x", "y")]) }
+    assert with_secrets(secret, [("x", "y")]) == "abc=eQ=="
+    for t in spoiled("access_type=offline", seed) { let a = Account {}; let _ = read_account(mut a, "extra", t) }
+    let tokens = "{\"access_token\":\"a\",\"expires_in\":60,\"refresh_token\":\"r\"}"
+    for t in spoiled(tokens, seed) { let _ = read_tokens(t.clone(), 1000); let _ = json_at(t, "a.b") }
+    assert read_tokens(tokens, 1000) is .Some(_)
+}
+
+test "bookmarks, projects, apps and windows are read whatever is in them" (seed: u64) {
+    let marks = "{\"roots\":{\"bookmark_bar\":{\"children\":[{\"name\":\"é\",\"type\":\"url\",\"url\":\"https://a.example/1\"}],\"type\":\"folder\"}}}"
+    for t in spoiled(marks, seed) { let out: Vec<Bookmark> = []; let _ = add_bookmarks(mut out, std.bytes.of_str(t), "Chrome") }
+    let out: Vec<Bookmark> = []
+    assert add_bookmarks(mut out, std.bytes.of_str(marks), "Chrome") && out.len() == 1u64
+    let workspace = "{\"folder\":\"file:///home/me/app\"}"
+    for t in spoiled(workspace, seed) { let _ = workspace_uri(t.clone()); let _ = project_at(t, "/home/me", "vscode") }
+    assert project_at(workspace_uri(workspace), "/home/me", "vscode") is .Some(_)
+    for t in spoiled("<entry key=\"$$USER_HOME$$/app\"><option name=\"projectOpenTimestamp\" value=\"1700000200000\" /></entry>", seed) { let _ = listed_projects(t, "/home/me") }
+    let entry = "[Desktop Entry]\nName=Files\nName[de]=Dateien\nExec=nautilus --new-window %U\nType=Application\n"
+    for t in spoiled(entry, seed) { let _ = read_entry(t.clone(), ["de"]); let _ = program_of(t) }
+    assert read_entry(entry, ["de"]).name == "Dateien"
+    for t in spoiled("XDG_DOWNLOAD_DIR=\"$$HOME/Downloads\"\n", seed) { let _ = user_folders(t, "/home/me") }
+    let windows = "3\t0\t/home/a\tSafari\tNotes é\n"
+    for t in spoiled(windows, seed) { let _ = read_windows(t) }
+    assert read_windows(windows).len() == 1u64
+    let front = "42\t-10\t25\t800\t600\t1\t0\n0\t25\t1440\t875\n"
+    for t in spoiled(front, seed) { let _ = read_front(t) }
+    assert read_front(front).0 is .Some(_)
+    let moved = "1,2,3,4,5,6,7,8,9,0,0"
+    for t in spoiled(moved, seed) { let back: Vec<Moved> = []; let _ = read_moved(t, mut back) }
+    let back: Vec<Moved> = []
+    assert read_moved(moved, mut back) && back.len() == 1u64
+    let processes = "10\t1\t0\t90000000\t/bin/é\n"
+    for t in spoiled(processes, seed) { let _ = read_processes(t) }
+    assert read_processes(processes).len() == 1u64
+    for t in spoiled("Good Morning (1B4E28BA-2FA1-11D2-883F-0016D3CCA427)", seed) { let _ = read_shortcuts(t) }
+    for t in spoiled("news:é\t1.5\t100\n", seed) { let _ = parse_habits(t) }
+}
+
+test "links, paths, dates and questions are read whatever is in them" (seed: u64) {
+    let asked = "bloodcast://clipboard?text=a%20b"
+    for t in spoiled(asked, seed) { let _ = wanted_by(t) }
+    let map = "https://example.com/a?q={query}"
+    for t in spoiled(map, seed) { let _ = map_link(t.clone()); let _ = host_of(t) }
+    assert host_of(map) == "example.com"
+    for t in spoiled("~/é/b.tar.gz", seed) {
+        let _ = (snippet_name(t.clone()), ending_of(t.clone()), copy_name(t.clone()), parent_of(t.clone()), typed_path(t.clone(), "/home/me"), open_target(t.clone(), "/home/me"), in_home(t, "/home/me"))
+    }
+    let start = std.time.at_offset(std.time.Timestamp { ns: 0 }, 0)
+    for t in spoiled("yyyy-MM-dd 'é'", seed) { let _ = format_moment(start, 0, t, DateWords {}) }
+    assert format_moment(start, 0, "yyyy-MM-dd", DateWords {}) == "1970-01-01"
+    let fr = speech_of("fr", speech_text("fr"))
+    for t in spoiled("minuteur 1 heure", seed) {
+        let _ = (asked_in_speech(fr, t.clone()), asked_in_speech(fr, "volume 1 $t"), asked_in_chinese(t.clone(), "zh-Hans", 20000), asked_in_romanian(t.clone(), "ro"), mixed_numbers(t.clone()), plain_signs(t.clone()), said_numbers(t, .None))
+    }
+    assert asked_in_speech(fr, "minuteur 1 heure") is .Some(_)
+}

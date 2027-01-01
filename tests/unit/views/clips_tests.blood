@@ -1,0 +1,312 @@
+namespace bloodcast
+
+test "history moves repeats to the front, ignores blanks and stays bounded" {
+    let items: Vec<Clip> = []
+    clipboard_push(mut items, Clip { text: "  " })
+    assert items.len() == 0u64
+    clipboard_push(mut items, Clip { text: "one" })
+    clipboard_push(mut items, Clip { text: "two" })
+    clipboard_push(mut items, Clip { text: "one", at: 9 })
+    assert items.len() == 2u64 && items[0u64].text == "one" && items[0u64].at == 9
+    clipboard_push(mut items, Clip { text: "two", from: "Notes" })
+    clipboard_push(mut items, Clip { text: "two" })
+    assert items[0].from == "Notes"
+    clipboard_push(mut items, Clip { text: "two", from: "Mail" })
+    assert items[0].from == "Mail"
+    clipboard_push(mut items, Clip { text: "one", at: 9 })
+    for i in 0..80u64 { clipboard_push(mut items, Clip { text: "item $i" }) }
+    assert items.len() == MAX_CLIPBOARD && items[0u64].text == "item 79"
+}
+
+test "links and colours are recognised" {
+    assert is_link("https://example.com/a?b=c")
+    assert !is_link("see https://example.com") && !is_link("https://a b")
+    assert !is_link("https://") && !is_link("http://a\tb")
+    assert hex_color("#FF3b54") is .Some(a) && a == 16726868u32
+    assert hex_color(" #fff ") is .Some(b) && b == 16777215u32
+    assert hex_color("#ggg") is .None && hex_color("fff") is .None && hex_color("#ffff") is .None
+}
+
+test "ages and sizes read naturally" {
+    assert ago(100, 90) == "just now"
+    assert ago(1000, 700) == "5 minutes ago" && ago(8000, 4000) == "1 hour ago"
+    assert ago(90000, 0) == "1 day ago"
+    assert ago(864000, 0) == "10 days ago"
+    let (chars, words) = text_counts(" two\nwords ")
+    assert chars == 11u64 && words == 2u64
+    assert byte_size(900u64) == "900 bytes" && byte_size(1500u64) == "2 KB" && byte_size(3450000u64) == "3.5 MB"
+    assert byte_size(999499u64) == "999 KB" && byte_size(999999u64) == "1.0 MB"
+    assert text_counts("👨‍👩‍👧 e\u{301}").0 == 3u64 && text_counts("") == (0u64, 0u64)
+    assert head_of("👨‍👩‍👧b", 1u64) == "👨‍👩‍👧…" && head_of("", 3u64) == "" && head_of("ab", 0u64) == "…"
+    assert head_of("héllo", 2u64) == "hé…" && head_of("ok", 2u64) == "ok"
+}
+
+test "old copies are forgotten only when asked" {
+    let items: Vec<Clip> = [Clip { text: "new", at: 9000 }, Clip { text: "old", at: 1000 }]
+    drop_expired(mut items, 10000, 0)
+    assert items.len() == 2u64
+    drop_expired(mut items, 10000, 1)
+    assert items.len() == 1u64 && items[0].text == "new"
+}
+
+test "a clock that was ahead keeps no copy for longer, and holds up nothing" {
+    let s = State { now: 10000 }
+    s.prefs.clip_hours = 1
+    s.clipboard = [Clip { text: "from next year", at: 31536000 }]
+    expire_clips(mut s)
+    assert s.clipboard.len() == 1u64
+    s.now += 3600
+    expire_clips(mut s)
+    assert s.clipboard.len() == 0u64
+    assert is_past(100, 70, 30) && !is_past(99, 70, 30) && is_past(10, 70, 30)
+}
+
+test "copies are grouped by the user's own day" {
+    // 01:00 UTC on day 10. Two hours earlier it was day 9 in London, and day 10 already in Tokyo.
+    let now: i64 = 10 * 86400 + 3600
+    assert day_name(now, now, 0) == "Today" && day_name(now, now - 7200, 0) == "Yesterday"
+    assert day_name(now, now - 7200, 9 * 3600) == "Today"
+    assert day_name(now, now - 7200, -8 * 3600) == "Today"
+    assert day_name(now, now - 3 * 86400, 0) == "Earlier"
+    assert day_name(now, now + 5, 0) == "Today"
+}
+
+test "pictures share their room, the newest one first, and texts are never pushed out by them" {
+    let items: Vec<Clip> = []
+    for i in 1..5u64 {
+        clipboard_push(mut items, Clip { text: "Image", image: Picture { id: i, w: 10, h: 10, bytes: 6000000 } })
+        clipboard_push(mut items, Clip { text: "text $i" })
+    }
+    let ids: Vec<u64> = []
+    for c in items { if c.image.id > 0u64 { ids.push(c.image.id) } }
+    assert ids.len() == 2u64 && ids[0] == 4u64 && ids[1] == 3u64 && items.len() == 6u64
+    // The same picture again only moves up. One that is too large alone is still kept.
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 3, w: 10, h: 10, bytes: 6000000 } })
+    assert items[0].image.id == 3u64 && items.len() == 6u64
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 9, w: 10, h: 10, bytes: 16000000 } })
+    assert items[0].image.id == 9u64 && items.len() == 5u64
+}
+
+test "a picture that another takes the place of is let go" {
+    let items: Vec<Clip> = []
+    for i in 1..=MAX_CLIPBOARD { clipboard_push(mut items, Clip { text: "file $i", image: Picture { id: i, w: 10, h: 10, bytes: 1 } }) }
+    let s = State { clipboard: items }
+    let before = pictures_mark(s)
+    clipboard_push(mut s.clipboard, Clip { text: "next", image: Picture { id: 999, w: 10, h: 10, bytes: 1 } })
+    assert s.clipboard.len() == MAX_CLIPBOARD && pictures_mark(s) != before
+    assert pictures_mark(State { clipboard: [Clip { text: "one", style: 5 }] }) != pictures_mark(State { clipboard: [Clip { text: "one", style: 6 }] })
+}
+
+test "a copy is told apart by what it is" {
+    assert clip_kind(Clip { text: "https://a.b" }) == "link" && clip_kind(Clip { text: "#fff" }) == "color"
+    assert clip_kind(Clip { text: "words" }) == "text" && clip_kind(Clip { text: "#fff", image: Picture { id: 1 } }) == "image"
+}
+
+test "pinned copies outlive the limit, their age and being copied again" {
+    let items: Vec<Clip> = []
+    clipboard_push(mut items, Clip { text: "keep", at: 1 })
+    clipboard_push(mut items, Clip { text: "keep too", at: 2 })
+    assert flip_pin(mut items, 1u64) == "" && flip_pin(mut items, 0u64) == ""
+    for i in 0..MAX_CLIPBOARD + 5u64 { clipboard_push(mut items, Clip { text: "item $i", at: 9000 }) }
+    assert items.len() == MAX_CLIPBOARD + 2u64 && pin_count(items) == 2u64
+    drop_expired(mut items, 10000, 1)
+    assert items.len() == MAX_CLIPBOARD + 2u64
+    drop_expired(mut items, 20000, 1)
+    assert items.len() == 2u64 && items[1].text == "keep" && items[1].pin == 1u64
+    clipboard_push(mut items, Clip { text: "keep", at: 20000 })
+    assert items.len() == 2u64 && items[0].text == "keep" && items[0].pin == 1u64 && items[0].at == 20000
+}
+
+test "a pinned copy that is put in again stays pinned" {
+    let items: Vec<Clip> = [Clip { text: "same", at: 1 }, Clip { text: "other", at: 2 }]
+    clipboard_push(mut items, Clip { text: "same", at: 3, pin: 1 })
+    assert items.len() == 2u64 && items[0].text == "same" && items[0].pin == 1u64
+}
+
+test "pins keep their order without gaps, and have a limit that is told" {
+    let items: Vec<Clip> = [Clip { text: "a" }, Clip { text: "b" }, Clip { text: "c" }]
+    for i in 0..3u64 { let _ = flip_pin(mut items, i) }
+    let _ = flip_pin(mut items, 0u64)
+    assert items[0].pin == 0u64 && items[1].pin == 1u64 && items[2].pin == 2u64
+    items.retain(|c| c.text != "b")
+    settle_pins(mut items)
+    assert items[1].pin == 1u64
+    for i in 0..MAX_PINS { items.push(Clip { text: "n$i" }) }
+    for i in 2..items.len() - 1u64 { assert flip_pin(mut items, i) == "" }
+    assert pin_count(items) == MAX_PINS && flip_pin(mut items, 0u64).contains("$MAX_PINS copies") && items[0].pin == 0u64
+}
+
+test "pinned pictures take their room from the others, and never more than all of it" {
+    let items: Vec<Clip> = []
+    for i in 1..3u64 { clipboard_push(mut items, Clip { text: "Image", image: Picture { id: i, w: 10, h: 10, bytes: 7000000 } }) }
+    assert flip_pin(mut items, 1u64) == ""
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 3, w: 10, h: 10, bytes: 8000000 } })
+    // The newest one stays, the pinned one stays, and what was between them had no room left.
+    assert items.len() == 2u64 && items[0].image.id == 3u64 && items[1].image.id == 1u64
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 4, w: 10, h: 10, bytes: 9500000 } })
+    assert items[0].image.id == 4u64 && flip_pin(mut items, 0u64).contains("16 MB") && items[0].pin == 0u64
+}
+
+test "copied files are kept as files" {
+    let s = State { os: .Mac, now: 1000, clipboard: [Clip { text: "notes", at: 900 }], can_paste: true, front_app: "Mail" }
+    update(mut s, .FilesCaptured { paths: "/Users/me/Documents/plan.pdf", from: "Finder" })
+    update(mut s, .FilesCaptured { paths: "/a/one.png\n/a/two.txt", from: "Finder" })
+    // A name that was copied as a text is something else.
+    update(mut s, .ClipboardCaptured { text: "/a/one.png\n/a/two.txt", from: "" })
+    update(mut s, .SetMode(.Clipboard))
+    assert s.results.len() == 4u64 && s.results[1].title == "2 files: one.png, two.txt" && s.results[1].payload == "/a/one.png" && s.results[2].title == "plan.pdf"
+    assert action_of(s, s.results[1]) is .PasteFile(p) && p == "/a/one.png\n/a/two.txt" && primary_label(s, s.results[1]) == "Paste into Mail"
+    assert row_art(s.results[1], false).kind is .File && row_art(s.results[0], false).kind is .Glyph
+    s.sel = 1u64
+    assert selected_file(s) == ""
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], "|") == "Paste into Mail|Copy|Show in Finder|Copy Paths|Pin|Delete from History|Clear History"
+    update(mut s, .CloseMenu)
+    s.sel = 2u64
+    assert selected_file(s) == "/Users/me/Documents/plan.pdf"
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], "|") == "Paste into Mail|Copy|Open|Quick Look|Show in Finder|Copy Path|Use In|Pin|Delete from History|Clear History"
+    update(mut s, .CloseMenu)
+    // They are found by their names, not by the folder they are in.
+    update(mut s, .SetQuery("two"))
+    assert s.results.len() == 2u64
+    update(mut s, .SetQuery("documents"))
+    assert s.results.len() == 0u64
+    update(mut s, .SetQuery(""))
+    s.only = "file"
+    rebuild(mut s)
+    assert s.results.len() == 2u64
+    s.can_paste = false
+    assert action_of(s, s.results[0]) is .CopyFile(_)
+    // The same files again go to the front, and a new Bloodcast gets them as files.
+    update(mut s, .FilesCaptured { paths: "/Users/me/Documents/plan.pdf", from: "" })
+    assert s.clipboard.len() == 4u64 && s.clipboard[0].files && s.clipboard[0].from == "Finder"
+    let t = State { os: .Mac }
+    assert unpack(mut t, pack(s)) && t.clipboard.len() == 4u64 && t.clipboard[0].files && !t.clipboard[1].files && t.clipboard[2].files
+}
+
+/// It writes to the real clipboard, so it only runs on GitHub's Macs.
+@tag("mac")
+test "files go to the clipboard of a Mac and come back" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, Native } {
+        if std.sys.Env.var("GITHUB_ACTIONS") is .None { return }
+        let tmp = std.r#test.TempDir.new()?
+        let one = "${tmp.path()}/Bloodcast's über test 1.txt"
+        let two = "${tmp.path()}/Bloodcast's über test 2.txt"
+        for path in [one.clone(), two.clone()] { let _ = try std.sys.write_text(path, "x") }
+        let said = ""
+        for paths in [one.clone(), "$one\n$two"] {
+            let copied = Native.file_copy(paths)
+            let bytes = Vec.filled<u8>(MAX_CLIP, 0u8)
+            let stamp = Native.clipboard_stamp()
+            while Native.clipboard_ready(stamp, 0u64) == 0u64 {}
+            let n = Native.clipboard_files(stamp, mut bytes)
+            let back = if n > 0 { std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "" } else { "" }
+            if copied != 1u64 || plain(back).replace("/private/", "/") != plain(paths).replace("/private/", "/") { said.push("$copied, $n: $back\n") }
+        }
+        let gone = Native.file_copy("$one\n${tmp.path()}/nothing")
+        tmp.close_quiet()
+        assert said == "" && gone == 0u64
+    }
+}
+
+/// The copies that `q` finds, in their order.
+priv fn copies_found(mut s: State, q: str) -> str {
+    update(mut s, .SetQuery(q.clone()))
+    std.text.join([s.clipboard[r.source].text.clone() for r in s.results], " / ")
+}
+
+test "a copy is found by the app it came from" {
+    let s = State {}
+    s.clipboard = [Clip { text: "Rye bread, 500 g", from: "Safari" }, Clip { text: "Milk", from: "Safari" }, Clip { text: "On safari in Kenya", from: "Notes" }, Clip { text: "Bread knife", from: "Mail" }, Clip { text: "bread and safari" }]
+    update(mut s, .SetMode(.Clipboard))
+    // What says it itself comes first.
+    assert copies_found(mut s, "safari") == "On safari in Kenya / bread and safari / Rye bread, 500 g / Milk"
+    assert copies_found(mut s, "safari bread") == "bread and safari / Rye bread, 500 g"
+    assert copies_found(mut s, "bread safari") == "bread and safari / Rye bread, 500 g"
+    assert copies_found(mut s, "Mai") == "Bread knife"
+    // Not in the middle of a name, nor by one letter.
+    assert copies_found(mut s, "fari kni") == "" && clip_score("fari", "Milk", "Safari") == -1 && clip_score("s", "Milk", "Safari") == -1
+}
+
+test "a copied text keeps how it looked" {
+    let s = fixture()
+    s.can_paste = true
+    update(mut s, .StyledCaptured { text: "Bold words", from: "Pages", style: 7u64, bytes: 900u64 })
+    update(mut s, .SetMode(.Clipboard))
+    assert action_tag(action_of(s, s.results[0])) == "paste-styled:7:Bold words"
+    assert action_tag(copying(action_of(s, s.results[0]))) == "copy-styled:7:Bold words"
+    update(mut s, .OpenActions)
+    let bare = ""
+    for m in s.menu.items { if m.label == "Paste as Plain Text" { if m.act is .Run(x) { bare = action_tag(x) } } }
+    assert bare == "paste"
+    update(mut s, .CloseMenu)
+    // Bloodcast copied it itself, and it looks as before.
+    remember_copy(mut s, "Bold words")
+    assert s.clipboard[0].style == 7u64
+    // The same words without a look are what was copied last.
+    update(mut s, .ClipboardCaptured { text: "Bold words", from: "Notes" })
+    assert s.clipboard[0].style == 0u64 && action_tag(action_of(s, s.results[0])) == "paste"
+    // The oldest go back to plain text when all of them take too much.
+    for i in 0..5u64 { update(mut s, .StyledCaptured { text: "Text $i", from: "Pages", style: 10u64 + i, bytes: 1000000u64 }) }
+    assert [c.style for c in s.clipboard if c.text.starts_with("Text")] == [14u64, 13u64, 12u64, 11u64, 0u64]
+}
+
+test "long texts share the room of the images" {
+    let items: Vec<Clip> = []
+    clipboard_push(mut items, Clip { text: "a".repeat(9000000u64) })
+    clipboard_push(mut items, Clip { text: "short" })
+    clipboard_push(mut items, Clip { text: "b".repeat(5000000u64) })
+    assert items.len() == 3u64
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 1u64, w: 1u64, h: 1u64, bytes: 6000000u64 } })
+    // The oldest goes, and what is short stays.
+    assert [c.text.len() for c in items] == [5u64, 5000000u64, 5u64]
+    assert items[1].is_long() && items[1].title().len() == MAX_CLIP && !items[2].is_long()
+    // Nobody finds by its end what is long, but by its start.
+    let s = fixture()
+    update(mut s, .ClipboardCaptured { text: "Start ${"x ".repeat(MAX_CLIP * 2u64)} finish", from: "" })
+    update(mut s, .SetMode(.Clipboard))
+    update(mut s, .SetQuery("start"))
+    assert s.results.len() == 1u64 && facts(s).any(|f| f.0 == "Size" && f.1 == "400 KB")
+}
+
+test "an app is left out by any of its names, in any language" {
+    let s = State { os: .Mac, apps: [AppEntry { name: "Parole", path: "/System/Applications/Passwords.app", file: "Passwords" }, AppEntry { name: "密码本", path: "/Applications/Vault.app", file: "Vault" }] }
+    s.prefs.skip = names_of(default_skip(.Mac))
+    let wrong = ""
+    for c in [("Passwords", true), ("Parole", true), ("Passwörter\ncom.apple.Passwords\nPasswords", true), ("\nTrousseaux d’accès\nKeychain Access", true), ("passwords", true), ("", false), ("\n", false), ("Notes\ncom.apple.Notes", false), ("密码本", false), ("备忘录", false)] {
+        if is_left_out(s, c.0) != c.1 { wrong.push("${c.0}; ") }
+    }
+    assert wrong == ""
+    s.clip_from = "Parole\nPasswords"
+    assert is_skipped(s) && clip_source(s) == "Parole"
+    s.clip_from = "\nPasswords"
+    assert is_skipped(s) && clip_source(s) == ""
+    // Copies that an older Bloodcast kept go too.
+    s.clipboard = [Clip { text: "hunter2", from: "Parole" }, Clip { text: "hello", from: "Note" }]
+    drop_unwanted(mut s)
+    assert s.clipboard.len() == 1u64 && s.clipboard[0].text == "hello"
+}
+
+test "where a copy is from is known without a history too" {
+    let s = State { clip_stamp: 5, clip_from: "Notes" }
+    s.prefs.clipboard = false
+    assert !clipboard_turn(mut s, 6, 1000, "Passwords") && s.clip_from == "Passwords"
+    assert !clipboard_turn(mut s, 6, 1200, "") && s.clip_from == "Passwords"
+}
+
+test "the newest image may be larger than all others together, and a very long list of files counts" {
+    let items: Vec<Clip> = [Clip { text: "Image", image: Picture { id: 1, bytes: 5000000 } }]
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 2, bytes: 40000000 } })
+    assert items.len() == 1u64 && items[0].image.id == 2u64
+    clipboard_push(mut items, Clip { text: "after" })
+    assert items.len() == 2u64
+    clipboard_push(mut items, Clip { text: "Image", image: Picture { id: 3, bytes: 10 } })
+    assert items.len() == 2u64 && items[0].image.id == 3u64
+    let paths = std.text.join(["/tmp/a file with quite a long name in a folder, number $i.txt" for i in 0..6000u64], "\n")
+    let many = Clip { text: paths.clone(), files: true }
+    assert many.title().starts_with("6000 files: a file") && many.title().len() <= MAX_CLIP
+    let full: Vec<Clip> = []
+    for i in 0..200u64 { clipboard_push(mut full, Clip { text: "$paths$i", files: true }) }
+    assert full.len() < MAX_CLIPBOARD && full.len() > 30u64
+}

@@ -1,0 +1,65 @@
+/// The steps of the self-check for "Use In", which hands a value from command to command, and for the extensions that the search offers.
+namespace bloodcast
+
+priv const SHORT_LINKS: str = "name Short Links\nicon link\ncommand shorten Shorten a Link\nhint Paste a link\nlive\n"
+priv const CODE_MAKER: str = "name Codes\nicon square\ncommand qr QR Code of a Text\nhint Type a text or a link\nlive\n"
+priv const PALETTES: str = "name Palettes\nicon contrast\ncommand shades Shades of a Color\nhint Type a color\nlive\n"
+priv const LONG_LINK: str = "https://example.org/walks/along-the-coast"
+
+fn check_handing(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        225 => {
+            for (id, text) in [("links", SHORT_LINKS), ("codes", CODE_MAKER), ("palettes", PALETTES)] { if read_extension(id, text) is .Some(e) { s.extensions.push(e) } }
+            s.clipboard = [Clip { text: LONG_LINK, at: s.now }, Clip { text: "The tide is low at four", at: s.now }]
+            update(mut s, .SetMode(.Clipboard))
+            update(mut s, .OpenActions)
+        }
+        226 => {
+            let at = s.menu.items.find_index(|i| i.label == "Use In") ?? 99u64
+            expect(mut c, "what was copied can be used in another command", s.menu.open && at < 99u64)
+            save_palette(mut c, s, p, "135-use-in-menu")
+            update(mut s, .Pick(at))
+        }
+        227 => {
+            expect(mut c, "with those on top that say they are for a link", s.mode is .Use && s.results.len() > 4u64 && s.results[0].section == "Suggestions" && s.results.any(|r| r.title == "Shorten a Link" && r.section == "Suggestions") && s.results.any(|r| r.title == "UPPERCASE" && r.section == "Commands") && !s.results.any(|r| r.title == "Shades of a Color"))
+            save_palette(mut c, s, p, "136-use-in")
+            if s.results.find_index(|r| r.title == "Shorten a Link") is .Some(at) { s.sel = at }
+            update(mut s, .ActivateSelected)
+            expect(mut c, "it opens with the link", is_extending(s) && s.query == LONG_LINK)
+            take_told(mut s, asked_of(s), "row short.example/w4\nnote New\ncopy https://short.example/w4\n", 0u64, false)
+        }
+        228 => {
+            save_palette(mut c, s, p, "137-handed-on")
+            update(mut s, .UseIn)
+            if s.results.find_index(|r| r.title == "QR Code of a Text") is .Some(at) { s.sel = at }
+            update(mut s, .ActivateSelected)
+            expect(mut c, "what comes out goes on into the next one", is_extending(s) && s.query == "https://short.example/w4" && s.hand.steps.len() == 4u64)
+            for _ in 0..2 { update(mut s, .CycleMode(true)) }
+            expect(mut c, "and the way back shows each as it was", is_extending(s) && s.query == LONG_LINK && s.results.len() == 1u64)
+            for _ in 0..2 { update(mut s, .CycleMode(true)) }
+            expect(mut c, "up to where it began", s.mode is .Clipboard && !can_go_back(s))
+            offer_example(mut s, "reading list")
+        }
+        229 => {
+            let at = s.results.find_index(|r| r.title == "Reading List") ?? 99u64
+            expect(mut c, "where nothing fits the search offers an extension that is called that, below what it found", at < 99u64 && s.sel < at && s.results[at + 1u64].section == "Look elsewhere")
+            s.sel = at
+            reveal_selection(mut s)
+        }
+        230 => {
+            save_palette(mut c, s, p, "138-offered")
+            update(mut s, .ActivateSelected)
+        }
+        _ => {
+            expect(mut c, "and Return shows what it would use", s.mode is .Market && s.market.review is .Some(_) && s.market.pending.len() == 0u64)
+            s.extensions = []
+            s.market = Market {}
+            s.offers = Offers {}
+            s.prefs.offers = false
+            s.clipboard = []
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(""))
+        }
+    }
+    s.dirty = true
+}

@@ -1,0 +1,103 @@
+/// Choosing a result: what happens on Return before anything is carried out, and what is remembered of it.
+namespace bloodcast
+
+/// Select and run the result at `index`, or ask first when it needs confirming.
+pub fn activate_at(mut s: State, index: u64) {
+    let .Some(item) = s.results.get_cloned(index) else { return }
+    s.sel = index
+    reveal_selection(mut s)
+    if item.confirm {
+        open_confirm(mut s, item, .None)
+        return
+    }
+    let act = action_of(s, item)
+    run_item(mut s, item.key, act)
+}
+
+/// Ask about `item` as if it had been searched for and chosen, so that the question stands at its row.
+pub fn ask_first(mut s: State, item: ResultItem) {
+    enter(mut s, .All)
+    s.query = item.title.clone()
+    restart(mut s)
+    let _ = follow(mut s, item)
+    open_confirm(mut s, item, .None)
+}
+
+/// What the user chose last did not work, and is no habit then.
+pub fn not_used(mut s: State) {
+    if s.used.len() > 0u64 { undo_use(mut s.habits, s.used, s.now) }
+    s.used = ""
+}
+
+/// Do `act`, and remember that `key` was used.
+pub fn run_item(mut s: State, key: str, act: Action) {
+    // Questions on the way to a copy do not change where it began.
+    if !is_asking(s) { s.copied = "" }
+    s.delivery.aside = false
+    remember_search(mut s, true)
+    learn_words(mut s, key)
+    hand_over(mut s, act)
+    s.used = key.clone()
+    if key.len() > 0u64 && !key.starts_with(OFFER_KEY) {
+        note_use(mut s.habits, key, s.now)
+        s.habits_dirty = true
+    }
+    if act is .Go(m) {
+        // The word that found the view is not what to look for in it.
+        s.query = ""
+        enter(mut s, m)
+        restart(mut s)
+        return
+    }
+    if act is .Market { index, step } { return choose_offer(mut s, index, step) }
+    if act is .Get(id) { return get_offer(mut s, id) }
+    if goes_on_extending(mut s, act) { return }
+    if act is .ShowLog {
+        read_log(mut s, "")
+        return
+    }
+    if act is .Look { mode, text } {
+        let from: Option<Tried> = if s.mode is .Examples { .Some(Tried { query: s.query.clone(), typed: text.clone() }) } else { .None }
+        update(mut s, .SetMode(mode))
+        update(mut s, .SetQuery(text.clone()))
+        s.tried = from
+        return
+    }
+    if act is .Ask(a) {
+        s.query = a.start.clone()
+        enter(mut s, .All)
+        s.views += 1
+        s.asking = a.clone()
+        restart(mut s)
+        return
+    }
+    if act is .Answer(answer) {
+        s.query = ""
+        s.views += 1
+        if take_answer(mut s, answer) is .Some(said) { restart_at(mut s, said) } else { restart(mut s) }
+        return
+    }
+    if shell_line(s.query) is .Some(_) { if act is .RunShell(sh) { remember_line(mut s, sh.command) } else if act is .RunInTerminal(line) { remember_line(mut s, line) } }
+    s.action = act.clone()
+}
+
+/// Stay open after a copy from a menu, on the row it was made of, and say what was copied.
+pub fn stay_copied(mut s: State, row: Option<ResultItem>, note: str) {
+    stay(mut s)
+    // The last question was answered, unless it came from elsewhere.
+    if is_asking(s) && !s.delivery.aside { update(mut s, .SetMode(.All)) }
+    // The history has the new copy by now, and kept the light where it was.
+    if row is .Some(it) { if !(it.kind is .Clipboard) { let _ = follow(mut s, it) } }
+    say(mut s, note)
+    s.dirty = true
+}
+
+/// Return with no menu open.
+fn press_return(mut s: State) {
+    if extension_page(s) { press_page(mut s); return }
+    if press_empty(mut s) { return }
+    if is_reading(s) { s.log.press = film_in_sight(s) } else if selection_in_view(s) { activate_at(mut s, s.sel) } else {
+        // Scrolled away from it: show what Enter would do first.
+        reveal_selection(mut s)
+    }
+}

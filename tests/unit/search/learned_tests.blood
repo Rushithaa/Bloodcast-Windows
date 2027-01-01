@@ -1,0 +1,110 @@
+namespace bloodcast
+
+priv fn learning_state() -> State {
+    let s = State { now: 1000000 }
+    s.apps = [AppEntry { name: n.clone(), path: "/Applications/$n.app" } for n in ["Spotify", "Slack", "Musicology", "Safari"]]
+    s.prefs.trial = ["learned"]
+    s
+}
+
+/// Type `text` letter by letter, as a person does.
+priv fn type_out(mut s: State, text: str) {
+    let at: u64 = 0
+    while at < text.len() {
+        at = std.text.next_grapheme(text, at)
+        update(mut s, .SetQuery(text[0u64..at].clone()))
+    }
+}
+
+priv fn untype(mut s: State, end: u64) {
+    while s.query.len() > end { update(mut s, .SetQuery(s.query[0u64..s.query.len() - 1u64].clone())) }
+}
+
+priv fn open_named(mut s: State, title: str) {
+    if s.results.find_index(|r| r.title == title) is .Some(at) { s.sel = at }
+    reveal_selection(mut s)
+    update(mut s, .ActivateSelected)
+    reset_after_hide(mut s)
+}
+
+priv fn found_first(mut s: State, text: str) -> str {
+    update(mut s, .SetQuery(text.clone()))
+    let first = if s.results.len() > 0u64 { s.results[0].title.clone() } else { "" }
+    reset_after_hide(mut s)
+    s.now += 60
+    first
+}
+
+test "a word that was taken back finds what was opened instead" {
+    let s = learning_state()
+    type_out(mut s, "tunes")
+    untype(mut s, 0u64)
+    s.now += 3
+    type_out(mut s, "spoti")
+    open_named(mut s, "Spotify")
+    s.now += 60
+    assert s.learned.known.len() == 1u64 && s.learned.known[0].word == "tunes"
+    assert found_first(mut s, "tunes") == "Spotify" && found_first(mut s, "Tunes ") == "Spotify" && found_first(mut s, "tune") != "Spotify"
+    // The start of another name comes after it, a whole name before it.
+    s.learned.known = [LearnedWord { word: "music", key: "app:/Applications/Spotify.app" }]
+    assert found_first(mut s, "music") == "Spotify"
+    s.apps.push(AppEntry { name: "Music", path: "/Applications/Music.app" })
+    assert found_first(mut s, "music") == "Music"
+}
+
+test "closing and opening again is the same detour, and so are two words" {
+    let s = learning_state()
+    type_out(mut s, "tunes")
+    reset_after_hide(mut s)
+    s.now += 5
+    type_out(mut s, "radio")
+    untype(mut s, 0u64)
+    type_out(mut s, "spoti")
+    open_named(mut s, "Spotify")
+    s.now += 60
+    assert found_first(mut s, "tunes") == "Spotify" && found_first(mut s, "radio") == "Spotify"
+}
+
+test "a mistake put right, another errand and a late one teach nothing" {
+    let s = learning_state()
+    type_out(mut s, "spofy")
+    untype(mut s, 3u64)
+    type_out(mut s, "spoti")
+    open_named(mut s, "Spotify")
+    s.now += 2
+    // That one was opened, not taken back.
+    type_out(mut s, "slack")
+    open_named(mut s, "Slack")
+    s.now += 60
+    type_out(mut s, "tunes")
+    untype(mut s, 0u64)
+    s.now += 21
+    type_out(mut s, "spoti")
+    open_named(mut s, "Spotify")
+    s.now += 60
+    for text in ["12+34", "~/Music", "> ls", "ab"] {
+        update(mut s, .SetQuery(text.clone()))
+        update(mut s, .SetQuery(""))
+    }
+    type_out(mut s, "safari")
+    open_named(mut s, "Safari")
+    assert s.learned.known.len() == 0u64
+}
+
+test "without the trial nothing is learned, and what was learned can be forgotten" {
+    let s = learning_state()
+    s.prefs.trial = []
+    type_out(mut s, "tunes")
+    untype(mut s, 0u64)
+    type_out(mut s, "spoti")
+    open_named(mut s, "Spotify")
+    assert s.learned.known.len() == 0u64 && s.learned.given_up.len() == 0u64
+    s.prefs.trial = ["learned"]
+    s.learned.known = [LearnedWord { word: "tunes", key: "app:/Applications/Spotify.app" }]
+    update(mut s, .SetQuery("tunes"))
+    update(mut s, .OpenActions)
+    let at = s.menu.items.find_index(|m| m.act is .Forget) ?? 99u64
+    assert at < 99u64
+    update(mut s, .Pick(at))
+    assert s.learned.known.len() == 0u64
+}

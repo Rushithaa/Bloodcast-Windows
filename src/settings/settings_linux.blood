@@ -1,0 +1,195 @@
+/// The settings window that Bloodcast draws itself, on Linux. What it holds is in `settings_view.blood`.
+namespace bloodcast
+
+struct SettingsWindow {
+    sh: ui.Window
+    w: ui.Scene<Msg>
+    ev: buf<ui.engine.HostEvent>
+    /// What the glass was made for last.
+    light: bool
+    /// Of its glass, see `scrim_alpha`.
+    shade: f32
+    table: bool
+    /// Where the pointer is.
+    over: (f32, f32)
+    /// When the arrow for Back was pressed, while it is held.
+    back_at: u64
+    /// The list it opened is still waiting for the button to go up.
+    lists: bool
+}
+
+/// The desktop says whether it is light, and which color its controls have.
+priv fn take_colors(mut s: State) needs { Native } {
+    let said = Native.desktop_colors()
+    let light = said >= 0x1000000u64
+    let accent = (said % 0x1000000u64).to_u32()
+    let contrast = Native.more_contrast() == 1u64
+    let folds = Native.fold_window(0u64) == 1u64
+    if folds != s.pane.folds {
+        s.pane.folds = folds
+        s.dirty = true
+    }
+    if light == s.pane.light && accent == s.pane.accent && contrast == s.more_contrast { return }
+    s.pane.light = light
+    s.pane.accent = accent
+    s.more_contrast = contrast
+    s.dirty = true
+}
+
+priv fn theme_of(s: State) -> ui.tokens.Theme { if pane_light(s) { .Light } else { .Dark } }
+
+fn open_settings_window(mut s: State) -> Option<SettingsWindow> needs { ui.WindowHost, Native, std.sys.Clock } {
+    take_colors(mut s)
+    let sh = ui.Window.open(SETTINGS_W, SETTINGS_H, s.tongue.say("Bloodcast Settings"), theme_of(s), ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: SETTINGS_W, min_h_pt: SETTINGS_H })
+    if !sh.is_open() { return .None }
+    let _ = sh.set_glass(settings_glass(s))
+    let w: ui.Scene<Msg> = ui.Scene.open<Msg>(2048u64, SETTINGS_W, SETTINGS_H)
+    // The pages have the keyboard first, and look like it from the first frame on.
+    s.pane.focus = pages_id()
+    s.pane.touch.seek = pages_id()
+    let q = SettingsWindow { sh, w, ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), light: pane_light(s), shade: scrim_alpha(s), table: table_shows(s), over: (0.0, 0.0), back_at: 0u64, lists: false }
+    q.frame(mut s, true)
+    follow_keyboard(mut s, mut q.w, false)
+    q.sh.set_visible(true)
+    .Some(q)
+}
+
+/// Do what the editor asked for, and go on with what takes it time.
+fn editor_turn(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    if s.pane.editor.path.len() == 0u64 { return }
+    let now = std.sys.Clock.now()
+    let open = s.pane.editor.open()
+    if s.sandbox { s.pane.editor.errands.clear() }
+    if s.pane.editor.errands.len() > 0u64 || s.pane.editor.closing || s.pane.editor.drags() { s.dirty = true }
+    if s.pane.editor.run(now) { s.need_reload = true }
+    turn_to_editor(mut s, open)
+    s.pane.editor.show_bad(s.problems)
+    if !s.pane.editor.closing || now - s.pane.editor.folds_at < FOLD_NS { return }
+    if s.pane.editor.shuts { s.pane.close = true }
+    s.pane.editor = Editor {}
+}
+
+/// Draw what changed.
+fn SettingsWindow.frame(mut q: SettingsWindow, mut s: State, dirty: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
+    take_colors(mut s)
+    let motion = motion_pref()
+    if q.w.motion.pref != motion { q.w.prefer(motion) }
+    follow_keys(mut s)
+    if s.pane.editor.path.len() > 0u64 && q.w.rect_of(control_id(s, EDIT_BUTTON)) is .Some(r) { s.pane.editor.button = r }
+    if q.light != pane_light(s) || q.shade != scrim_alpha(s) || q.table != table_shows(s) {
+        q.light = pane_light(s)
+        q.shade = scrim_alpha(s)
+        q.table = table_shows(s)
+        let _ = q.sh.set_theme(theme_of(s))
+        let _ = q.sh.set_glass(settings_glass(s))
+        q.w.invalidate()
+    }
+    let seen = settings_art(s)
+    let fresh = s.pane.art.prepare(mut q.sh, seen, seen, Native.scale(1u64), 6u64)
+    if dirty || fresh { q.w.invalidate() }
+    if !(dirty || fresh || q.w.wants_frame() || q.sh.has_pending_submit()) { return }
+    let kind = q.w.step_host_with(s, mut q.sh, draw_settings)
+    if kind is .Idle && !q.sh.has_pending_submit() { return }
+    turn_frame(s, 1u64, q.sh, q.w, window_id())
+    let _ = q.sh.present(mut q.w, kind, q.w.wants_frame())
+    Native.turn_back()
+}
+
+pub fn SettingsWindow.holding_back(q: SettingsWindow) -> bool { q.back_at != 0u64 }
+
+/// Once the arrow for Back was held long enough, the way is listed below it.
+priv fn SettingsWindow.hold_back(mut q: SettingsWindow, mut s: State) needs { std.sys.Clock } {
+    if q.back_at == 0u64 || std.sys.Clock.now() - q.back_at < HOLD_NS { return }
+    q.back_at = 0u64
+    let stops = pane_stops(s)
+    if stops.len() < 2u64 { return }
+    let .Some(r) = q.w.rect_of(back_arrow_id()) else { return }
+    let _ = q.w.input_with(mut s, .Cancel, draw_settings, on_msg)
+    let choices: Vec<(str, str)> = [("$i", said_stop(s, stops[i])) for i in 0..stops.len()]
+    let now = stops.len() - 1u64
+    update_pane(mut s, .Touch(.Unfold(Popup { key: "way", choices, now, sel: now, x: r.x + MENU_OVER, y: r.y + r.h + 8.0, w: MENU_WIDE - 2.0 * MENU_OVER })))
+    q.lists = true
+    s.dirty = true
+}
+
+/// Take the window's input. Returns false when it was closed from outside.
+fn SettingsWindow.listen(mut q: SettingsWindow, mut s: State) -> bool needs { ui.WindowHost, Native, std.sys.Clock } {
+    std.buf.fill(mut q.ev, no_event())
+    let ev: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut q.ev, 0u64, 32u64)
+    if q.w.quit { return false }
+    let count = q.sh.poll_window(0u64, mut ev, mut q.w, ui.OutlineText {})
+    for i in 0..count {
+        // Held down it leads out once.
+        if ev[i].kind == ui.engine.EV_KEY && ev[i].a == ui.engine.HOST_KEY_ESCAPE && ev[i].mods & ui.engine.MOD_REPEAT != 0u32 { continue }
+        if !ui.engine.route_event_step_with(mut q.sh, ev[i], mut q.w, mut s, draw_settings, on_msg) { return false }
+    }
+    let by_key = false
+    let over = q.over
+    for i in 0..32u64 {
+        let e = q.ev.get(i)
+        if e.kind == ui.engine.EV_KEY { by_key = true }
+        if e.kind == ui.engine.EV_UP {
+            q.back_at = 0u64
+            if q.lists {
+                q.lists = false
+                let x = e.a.to_f32() / 16.0
+                let y = e.b.to_f32() / 16.0
+                if s.pane.touch.popup.key == "way" {
+                    if popup_row(s.pane.touch.popup, x, y) is .Some(i) {
+                        if i < s.pane.touch.popup.choices.len() {
+                            let choice = s.pane.touch.popup.choices[i].0.clone()
+                            if pane_event(s, "way", choice) is .Some(msg) {
+                                update_pane(mut s, msg)
+                                s.dirty = true
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if e.kind == ui.engine.EV_DOWN {
+            let on = (q.w.rect_of(back_arrow_id()) ?? ui.Rect.zero()).contains(e.a.to_f32() / 16.0, e.b.to_f32() / 16.0)
+            q.back_at = if on && s.pane.touch.popup.key.len() == 0u64 && !s.pane.editor.open() && pane_stops(s).len() > 1u64 { std.sys.Clock.now() } else { 0u64 }
+        }
+        if e.kind == ui.engine.EV_FOCUS || e.kind == ui.engine.EV_BLUR {
+            s.pane.behind = e.kind == ui.engine.EV_BLUR
+            // The user may come back from the desktop's settings.
+            if !s.pane.behind {
+                refresh_pane(mut s)
+                if s.pane.editor.open() { s.pane.editor.errands.push(.Look) }
+            }
+            s.dirty = true
+        } else if e.kind == ui.engine.EV_DOWN && s.pane.touch.popup.key.len() == 0u64 && settings_grip(q.w, e.a.to_f32() / 16.0, e.b.to_f32() / 16.0) {
+            Native.drag_window()
+        } else if e.kind == ui.engine.EV_MOVE {
+            over = (e.a.to_f32() / 16.0, e.b.to_f32() / 16.0)
+        }
+    }
+    q.over = over
+    q.hold_back(mut s)
+    let _ = q.sh.set_cursor(if over_text(s.pane.editor, over.0, over.1) { .Text } else { .Default })
+    if s.pane.editor.copy.len() > 0u64 {
+        let _ = q.sh.clipboard_write(s.pane.editor.copy)
+        s.pane.editor.copy = ""
+    }
+    if s.pane.editor.paste {
+        s.pane.editor.paste = false
+        if q.sh.clipboard_read() is .Some(text) {
+            s.pane.editor.take(.Pasted(text), 0.0)
+            s.dirty = true
+        }
+    }
+    if s.pane.fold {
+        s.pane.fold = false
+        let _ = Native.fold_window(1u64)
+    }
+    follow_keyboard(mut s, mut q.w, by_key)
+    s.now = wall_seconds()
+    follow_alias(mut s, q.w)
+    let y = q.w.scroll_of(settings_scroll_id(s))
+    if y != s.pane.scroll {
+        s.pane.scroll = y
+        q.w.invalidate()
+    }
+    true
+}

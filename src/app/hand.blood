@@ -1,0 +1,225 @@
+/// What the hand does with the palette: moving it, and dragging something out of it.
+namespace bloodcast
+
+/// The press on something that can be dragged, as it was then: the results may change while it is held.
+struct Pressed {
+    row: u64
+    load: Load
+    x: f32
+    y: f32
+}
+
+struct Hand {
+    /// The press that may become a drag.
+    pressed: Option<Pressed> = .None
+    /// Something is dragged out of the palette now.
+    carries: bool = false
+    /// The Esc that ended a drag may be down still.
+    held: bool = false
+    /// When the arrow for Back was pressed, while it is held.
+    back_at: u64 = 0
+    /// That press opened the list, and may choose in it too.
+    lists: bool = false
+    /// The arrow that was pressed last, and the one it was taken for.
+    arrow: i32 = 0
+    arrow_as: i32 = 0
+}
+
+/// The palette was pressed where nothing is. It goes along with the pointer, and a double click puts it back.
+fn PaletteWindow.grab(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native } {
+    let how = Native.grab_palette()
+    if how == 0u64 { return }
+    if how == 1u64 {
+        p.grabbed = true
+        p.grabbed_x = Native.palette_x()
+        p.grabbed_y = Native.palette_y()
+        p.grabbed_search = !s.setup.on
+    } else {
+        p.grabbed = false
+        if s.setup.on {
+            s.setup.place = .Some(Away {})
+            p.place(s)
+            return
+        }
+        s.prefs.moved = Away {}
+        p.place(s)
+        keep_place(mut s)
+    }
+    // Nobody tells the view when it is let go.
+    p.w.input_with(mut s, .Cancel, draw, on_msg)
+}
+
+fn keep_place(mut s: State) { s.changed.push(("position", "${s.prefs.moved.right} ${s.prefs.moved.down}")) }
+
+/// While something is dragged, Esc and the other keys belong to the drag, and so does the Esc that ended it until it is let go.
+fn Hand.heard(mut h: Hand, os: Os, e: ui.engine.HostEvent) -> ui.engine.HostEvent {
+    if e.kind != ui.engine.EV_KEY && e.kind != ui.engine.EV_TEXT { return palette_event(os, e) }
+    if e.mods & ui.engine.MOD_REPEAT == 0u32 { h.held = false }
+    if h.carries || h.held { no_event() } else { palette_event(os, e) }
+}
+
+/// Whether `e` is a key that chooses something or leads out of it and is only still held down. It does so once, and not with what
+/// comes up next too.
+fn is_held_choice(s: State, e: ui.engine.HostEvent) -> bool {
+    if e.kind != ui.engine.EV_KEY || e.mods & ui.engine.MOD_REPEAT == 0u32 { return false }
+    let mods = e.mods & 15u32
+    if e.a == ui.engine.HOST_KEY_ESCAPE { return true }
+    // In a long text these write and delete.
+    if asks_long(s) && (mods & 9u32) == 0u32 { return false }
+    if e.a == ui.engine.HOST_KEY_BACKSPACE { return s.query.len() == 0u64 && !asks_long(s) }
+    // Ctrl+C stops a command, as Cmd+. does, and the second time forces it.
+    e.a == 13 || (mods == 8u32 && e.a == 99) || (mods == 1u32 && ((e.a >= 49 && e.a <= 57) || [44i32, 46, 102, 107, 112, 114, 117, 121].any(|k| k == e.a)))
+}
+
+/// The arrows move the cursor to where they point. Blood takes them for back and forth, which is the other way round in Hebrew
+/// and Arabic. Pressed again they go on through words of the other direction, where they would turn round at each end, and the other one leads back.
+fn Hand.as_it_points(mut h: Hand, s: State, w: ui.Scene<Msg>, e: ui.engine.HostEvent) -> ui.engine.HostEvent {
+    let (left, right) = (ui.engine.HOST_KEY_LEFT, ui.engine.HOST_KEY_RIGHT)
+    let last = h.arrow
+    if is_pressing(e.kind) { h.arrow = 0 }
+    if e.kind != ui.engine.EV_KEY || (e.a != left && e.a != right) || s.query.len() == 0u64 { return e }
+    // Among pictures they go through those.
+    if is_grid(s) && (e.mods & 15u32) == 0u32 { return e }
+    let at = if w.eph.caret is .Some(c) { c.at.to_u64() } else { s.query.len() }
+    let out = e
+    if (e.mods & 1u32) != 0u32 {
+        if is_rtl(s.query) { out.a = if e.a == left { right } else { left } }
+        return out
+    }
+    if last != 0 { out.a = if last == e.a { h.arrow_as } else { left + right - h.arrow_as } } else if is_rtl_at(s.query, at) { out.a = if e.a == left { right } else { left } }
+    h.arrow = e.a
+    h.arrow_as = out.a
+    out
+}
+
+/// Whether `e` belongs to the input method, which Blood does not ask about keys with Control on a Mac.
+fn is_for_method(s: State, w: ui.Scene<Msg>, e: ui.engine.HostEvent) -> bool {
+    s.os is .Mac && e.kind == ui.engine.EV_KEY && (e.mods & 9u32) == 8u32 && w.eph.preedit is .Some(_)
+}
+
+/// Whether the large picture beside the list is at a point.
+priv fn on_picture(s: State, w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    if !s.mode.has_preview() { return false }
+    let .Some(item) = s.results.get_view(s.sel) else { return false }
+    let look = main_id().child("body").child("side").index(item.source).child("look")
+    let r = w.rect_of(look.child("picture")) ?? w.rect_of(look.child("large")) ?? ui.Rect.zero()
+    r.contains(x, y)
+}
+
+/// Where the icon or the picture of row `i` is.
+fn drag_box(s: State, w: ui.Scene<Msg>, i: u64) -> ui.Rect {
+    let .Some(item) = s.results.get_view(i) else { return ui.Rect.zero() }
+    let of = if is_grid(s) { list_id().index(200000u64 + i - item.col).index(i).child("pic") } else { list_id().index(i).child("icon").child("face") }
+    w.rect_of(of.child("ic")) ?? ui.Rect.zero()
+}
+
+/// Once the arrow was held long enough, it lists the way back.
+fn PaletteWindow.hold_back(mut p: PaletteWindow, mut s: State) needs { std.sys.Clock } {
+    if p.hand.back_at == 0u64 || std.sys.Clock.now() - p.hand.back_at < HOLD_NS { return }
+    p.hand.back_at = 0u64
+    // Letting go is no click then.
+    p.w.input_with(mut s, .Cancel, draw, on_msg)
+    list_way(mut s)
+    p.hand.lists = true
+    s.dirty = true
+}
+
+/// The left button went up.
+fn PaletteWindow.let_go_at(mut p: PaletteWindow, mut s: State, x: f32, y: f32) {
+    p.hand.pressed = .None
+    p.hand.back_at = 0u64
+    if !p.hand.lists { return }
+    p.hand.lists = false
+    let m = s.menu
+    if !m.open || x < m.x || x >= m.x + menu_w(s) { return }
+    for i in 0..m.items.len() {
+        let top = m.y + menu_row_top(m, i)
+        if y >= top && y < top + MENU_ROW_H { return update(mut s, .Pick(i)) }
+    }
+}
+
+/// The left button went down.
+fn PaletteWindow.press_on(mut p: PaletteWindow, mut s: State, x: f32, y: f32) needs { ui.WindowHost, Native, std.sys.Clock } {
+    p.hand.pressed = .None
+    p.hand.back_at = if p.visible && !s.menu.open && within(p.w, back_id(), x, y) && log_stops(s).len() > 1u64 { std.sys.Clock.now() } else { 0u64 }
+    // Whatever was dragged before is over.
+    p.hand.carries = false
+    if !p.visible { return }
+    if palette_grip(s, p.w, x, y) {
+        if !s.headless { p.grab(mut s) }
+        return
+    }
+    let beside = on_picture(s, p.w, x, y)
+    let row = if beside { s.sel } else { row_at(s, x, y) ?? s.results.len() }
+    let .Some(item) = s.results.get_cloned(row) else { return }
+    let .Some(load) = load_of(s, item) else { return }
+    if !s.sandbox && load.kind is .Picture { Native.drag_near("", load.image, 1u64) }
+    if !s.sandbox && load.kind is .Files | .App { Native.drag_near(load.what, 0u64, if (beside || s.mode is .Screenshots) && !load.what.contains("\n") { 1u64 } else { 0u64 }) }
+    p.hand.pressed = .Some(Pressed { row, load, x, y })
+}
+
+/// The pointer moved. Returns whether something is dragged now, and then no row lights up under it.
+fn PaletteWindow.pull(mut p: PaletteWindow, mut s: State, x: f32, y: f32) -> bool needs { ui.WindowHost, Native } {
+    let .Some(from) = p.hand.pressed.clone() else { return p.hand.carries }
+    if !pulled(x - from.x, y - from.y) { return false }
+    p.hand.pressed = .None
+    // Other results may have come meanwhile. Then its image starts at the pointer.
+    let same = false
+    if s.results.get_cloned(from.row) is .Some(now) {
+        if load_of(s, now) is .Some(l) { same = l == from.load }
+    }
+    let r = ui.Rect.zero()
+    if same {
+        r = drag_box(s, p.w, from.row)
+        if on_picture(s, p.w, from.x, from.y) {
+            let look = main_id().child("body").child("side").index(s.results[from.row].source).child("look")
+            r = p.w.rect_of(look.child("picture")) ?? ui.Rect.zero()
+        }
+    }
+    let how = if s.sandbox { 1u64 } else { Native.drag_out(from.load.kind.number(), from.load.image, from.load.what, from.load.name, [r.x, r.y, r.w, r.h, from.x, from.y]) }
+    // The button is up already, so it was a click.
+    if how == 0u64 { return false }
+    // Nobody tells the view when it is let go, and that must not open the row.
+    p.w.input_with(mut s, .Cancel, draw, on_msg)
+    s.dirty = true
+    if how == 2u64 {
+        complain(mut s, if from.load.kind is .Picture { "The image is not there any more" } else { gone(from.load.what) })
+        return true
+    }
+    p.hand.carries = true
+    if same { s.sel = from.row }
+    true
+}
+
+/// Once what was dragged is let go: gone with it when somebody took it, or else as if nothing had been.
+priv fn PaletteWindow.drop_done(mut p: PaletteWindow, mut s: State) needs { Native } {
+    if !p.hand.carries || s.sandbox { return }
+    let end = Native.drag_end()
+    if end == 0u64 { return }
+    p.hand.carries = false
+    p.hand.held = end == 2u64
+    if end != 1u64 || !p.visible || p.pinned { return }
+    carried_off(mut s)
+    // Or the app from before would be fetched in front of the one the user went to.
+    p.left = Native.keys_went() == 2u64
+}
+
+/// Once the palette is let go, remember where. Once something dragged is let go, see to that.
+fn PaletteWindow.settle(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native } {
+    p.drop_done(mut s)
+    if !p.grabbed || Native.holds_palette() == 1u64 { return }
+    p.grabbed = false
+    // The search may still be where the setup was, and a click there moves nothing.
+    if p.grabbed_x == Native.palette_x() && p.grabbed_y == Native.palette_y() { return }
+    let r = (p.sh.window_display() ?? ui.DisplayMetrics.zero()).visible_rect()
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let moved = p.left_at(s, r)
+    // Where the setup is moved says nothing about the search.
+    if !p.grabbed_search {
+        if s.setup.on { s.setup.place = .Some(moved) }
+        return
+    }
+    if moved == s.prefs.moved { return }
+    s.prefs.moved = moved
+    keep_place(mut s)
+}

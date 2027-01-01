@@ -1,0 +1,35 @@
+namespace kit
+
+test "signs of HTML become what they stand for" {
+    assert unescaped("a &amp; b &#39;c&#x27; &lt;d&gt; &nope; & e&nbsp;") == "a & b 'c' <d> &nope; & e\u{a0}" && unescaped("&amp;lt;") == "&lt;" && unescaped("") == ""
+}
+
+test "HTML becomes a page to read" {
+    assert markdown_of("<p>One <b>two</b> <a href='https://a.b/?x=1&amp;y=2'>three</a></p><ul><li>a</li><li>b <code>c</code></li></ul>") == "One **two** [three](https://a.b/?x=1&y=2)\n\n- a\n- b `c`"
+    assert markdown_of("<h2>Head</h2><pre><code class=\"lang-swift\">let a &lt; b\n  c</code></pre>") == "## Head\n\n```swift\nlet a < b\n  c\n```"
+    assert markdown_of("<a href=\"https://a.b\">\n  <img src=\"https://a.b/c.png\">\n</a>x <a href=\"https://c.d\"> e\nf </a>g") == "x [e f](https://c.d) g"
+    assert markdown_of("<img src=\"https://img.shields.io/x\"><img src=\"https://a.b/c.png\" alt=\"A cat\">") == "[A cat](https://a.b/c.png)"
+    assert markdown_of("<pre><code><span class=\"k\">let</span> a &lt; b<br>c</code></pre>") == "```\nlet a < b\nc\n```"
+    assert markdown_of("<dl><dt>a</dt><dd><p>one</p></dd><dt>b</dt><dd>two</dd></dl>") == "a\n\none\n\nb\ntwo"
+    assert markdown_of("<table><tr><th>Size</th><td>4</td></tr><tr><th>Name</th><td>x</td></tr></table>") == "- Size 4\n- Name x"
+    for odd in ["", "<", "<p", "a < b", "</p>", "<a href=\"javascript:x\">y</a>"] { let _ = markdown_of(odd) }
+}
+
+test "HTML becomes one line of text" {
+    assert plain("<p>One<br>two</p>\n<b>th</b>ree <script>if (a<b) {}</script> &amp; 1 < 2") == "One two three & 1 < 2" && plain("") == "" && plain("a <b") == "a"
+}
+
+test "a feed is read item by item" {
+    let feed = "<rss><channel><title>All</title><item><title><![CDATA[A &amp; <b>B</b>]]></title><link>https://a.b/1</link></item><item ><title>C &amp;amp; D</title><enclosure url=\"https://a.b/2.mp3\" type='audio/mpeg'/></item><items/></channel></rss>"
+    let all = parts(feed, "item")
+    assert all.len() == 2u64 && inside(all[0], "title") == "A & B" && inside(all[0], "link") == "https://a.b/1" && inside(all[1], "title") == "C & D" && inside(all[1], "nothing") == ""
+    let e = tags(all[1], "enclosure")
+    assert e.len() == 1u64 && attribute(e[0].0, "url") == "https://a.b/2.mp3" && attribute(e[0].0, "type") == "audio/mpeg" && attribute(e[0].0, "size") == ""
+}
+
+test "what is inside of the same is taken as a whole, and what never ends is empty" {
+    assert parts("<div>a<div>b</div>c</div><div>d</div>", "div") == ["a<div>b</div>c", "d"] && parts("<img src='x'><img src='y'>", "img") == ["", ""] && parts("<div>a", "div") == [""]
+    for odd in ["", "<div", "</div>", "<div></di"] { let _ = parts(odd, "div") }
+}
+
+test "letters of the west by their names" { assert unescaped("&eacute;&Ouml;&nbsp;&szlig;&yuml;&copy;&nope;") == "éÖ\u{A0}ßÿ©&nope;" }

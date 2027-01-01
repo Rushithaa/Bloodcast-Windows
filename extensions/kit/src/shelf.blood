@@ -1,0 +1,157 @@
+/// A large list that is loaded once, kept and then found in at once: a dictionary, an index of a documentation. It lies in `kept/`,
+/// sorted by its keys, and only the few parts that are needed are read. A program that uses it has `.Fs` among its `caps`.
+///
+/// `if !kit.shelf(mut r, a, kit.Load { name: "words", from: "https://…", site: "The Site" }, { text => … }) { return r }`, then
+/// `kit.on_shelf("words", typed, 50)`. `about.txt` needs the site.
+namespace kit
+
+/// Where a list comes from: its address, how many MB that has at most, after how many days it is loaded anew, the name of the site,
+/// and if it never changes the SHA-256 that it has to have.
+pub struct Load { pub name: str, pub from: str, pub mb: u64 = 40, pub days: i64 = 30, pub site: str, pub sha256: str = "" }
+
+priv const HEAD: str = "shelf 1 "
+priv const CHUNK: u64 = 65536
+
+/// Whether the list is there. If not, it is loaded first, and `r` has that: return it. `read` makes the entries of what came, a key and
+/// a text each. When it can't be loaded anew, the old one stays.
+pub fn shelf(mut r: Rows, a: Ask, what: Load, read: str -> Vec<(str, str)> from { read }) -> bool needs { std.sys.Fs } {
+    let made = shelf_made(what.name)
+    if made > 0 && now(a) - made < what.days * 86400 { return true }
+    // What is wanted beside it was asked for after this.
+    if a.came.len() == 0u64 {
+        fetch(mut r, what.from)
+        save(mut r, "${what.name}.new")
+        most(mut r, what.mb)
+        return false
+    }
+    if came(a, 0u64) is .None {
+        if made > 0 { return true }
+        nothing(mut r, trouble(failed(a, 0u64), what.site))
+        return false
+    }
+    let bytes = std.sys.Fs.read("${what.name}.new") catch { _ => [] }
+    let _ = try std.sys.Fs.remove("${what.name}.new")
+    let right = what.sha256.len() == 0u64 || std.enc.hex_str(std.crypto.sha256(bytes.view_of())) == what.sha256.lower()
+    let all = if right { read(std.text.from_utf8_lossy(bytes.view_of())) } else { [] }
+    if all.len() > 0u64 && put_on_shelf(what.name, now(a), all) { return true }
+    if made > 0 { return true }
+    nothing(mut r, "${what.site} said something odd. Try again in a moment")
+    false
+}
+
+/// When the list was made, or 0 when there is none.
+priv fn shelf_made(name: str) -> i64 needs { std.sys.Fs } {
+    let head = part_of("$name.shelf", 0u64, 40u64)
+    if !head.starts_with(HEAD) { return 0 }
+    let end = std.text.find(head, "\n") ?? head.len()
+    std.num.parse_i64(head[HEAD.len()..end]) ?? 0
+}
+
+priv fn long_of(path: str) -> u64 needs { std.sys.Fs } { (std.sys.Fs.stat(path) catch { _ => return 0u64 }).len }
+
+priv fn bytes_of(path: str, from: u64, to: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) catch { _ => return [] }
+    let all = std.sys.Fs.read_exact_at(fd, from, to - from) catch { _ => [] }
+    std.sys.Fs.close_quiet(move fd)
+    all
+}
+
+/// What stands from `from` to `to`, as far as there is that much.
+priv fn part_of(path: str, from: u64, to: u64) -> str needs { std.sys.Fs } {
+    let end = std.num.min(to, long_of(path))
+    if from < end { std.text.from_utf8_lossy(bytes_of(path, from, end).view_of()) } else { "" }
+}
+
+/// The whole rows from `from` on that go into one read, and where the next one begins.
+priv fn rows_from(path: str, from: u64, long: u64) -> (Vec<str>, u64) needs { std.sys.Fs } {
+    let size = CHUNK
+    loop {
+        let end = std.num.min(from + size, long)
+        let all = bytes_of(path, from, end)
+        let cut = all.len()
+        while cut > 0u64 && all[cut - 1u64] != 10u8 { cut -= 1u64 }
+        if cut > 0u64 { return (std.text.from_utf8_lossy(all.view_of()[0u64..cut - 1u64]).split("\n"), from + cut) }
+        // One row that is longer than all of this.
+        if end >= long || all.len() == 0u64 { return ([], long) }
+        size *= 2u64
+    }
+}
+
+/// Write a list in the order of its keys. A key is found in small letters.
+pub fn put_on_shelf(name: str, at: i64, move all: Vec<(str, str)>) -> bool needs { std.sys.Fs } {
+    let rows: Vec<str> = []
+    for (key, text) in all { rows.push("${key.lower().replace("\t", " ").replace("\n", " ")}\t${text.replace("\\", "\\\\").replace("\n", "\\n").replace("\r", "")}") }
+    rows.sort()
+    let out = std.bytes.Bytes.new()
+    out.push_str("$HEAD$at\n")
+    let last = ""
+    for x in rows {
+        if x == last { continue }
+        out.push_str(x)
+        out.push_str("\n")
+        last = x.clone()
+    }
+    (try std.sys.Fs.write_atomic("$name.shelf", out.view_of())) is .Ok(_)
+}
+
+priv fn entry_of(line: str) -> (str, str) {
+    let at = std.text.find(line, "\t") ?? line.len()
+    (line[0u64..at].clone(), if at < line.len() { unwritten(line[at + 1u64..].clone()) } else { "" })
+}
+
+/// The entries whose key begins with `typed`, in their order, the one that is just that first.
+pub fn on_shelf(name: str, typed: str, count: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let path = "$name.shelf"
+    let want = typed.lower()
+    let out: Vec<(str, str)> = []
+    let long = long_of(path)
+    // All keys before `low` come before it, and those from `high` on do not. A row begins at `low`.
+    let (low, high): (u64, u64) = (first_row(part_of(path, 0u64, 40u64)), long)
+    while high - low > CHUNK {
+        let mid = (low + high) / 2u64
+        let some = part_of(path, mid, mid + 4096u64)
+        let begins = first_row(some)
+        if begins == 0u64 { break }
+        let line = some[begins..next_place(some, "\n", begins) ?? some.len()].clone()
+        // What was cut in two before is no letter any more, and longer than it was.
+        let at = std.text.find(line, "\t") ?? 0u64
+        let place = mid + first_byte_row(bytes_of(path, mid, std.num.min(mid + 4096u64, long)))
+        if at == 0u64 || place >= high { break }
+        if line[0u64..at] < want { low = place } else { high = place }
+    }
+    while low < long && out.len() < count {
+        let (rows, next) = rows_from(path, low, long)
+        for row in rows {
+            let entry = entry_of(row)
+            if entry.0.starts_with(want) { out.push(entry) } else if entry.0 > want { return out }
+            if out.len() == count { return out }
+        }
+        low = next
+    }
+    out
+}
+
+/// The entries that have all the `words` somewhere, in their order. All of the list is read for this: 30 MB are a few hundredths of a
+/// second.
+pub fn in_shelf(name: str, words: str, count: u64) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let path = "$name.shelf"
+    let want = [w.lower() for w in words.split(" ") if w.len() > 0u64]
+    let out: Vec<(str, str)> = []
+    let long = long_of(path)
+    let at = first_row(part_of(path, 0u64, 40u64))
+    if want.len() == 0u64 { return out }
+    while at < long && out.len() < count {
+        let (rows, next) = rows_from(path, at, long)
+        for row in rows {
+            let low = row.lower()
+            if want.all(|w| low.contains(w)) { out.push(entry_of(row)) }
+            if out.len() == count { return out }
+        }
+        at = next
+    }
+    out
+}
+
+/// Behind the first new line, or 0 when there is none.
+priv fn first_row(text: str) -> u64 { if next_place(text, "\n", 0u64) is .Some(n) { n + 1u64 } else { 0u64 } }
+priv fn first_byte_row(all: Vec<u8>) -> u64 { if all.find_index(|b| b == 10u8) is .Some(n) { n + 1u64 } else { 0u64 } }

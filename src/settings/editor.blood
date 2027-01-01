@@ -1,0 +1,793 @@
+/// A text file of the user's, edited in Settings on Linux. On a Mac `native/mac/settings_editor.m` does the same with the
+/// system's own text view. `editor_view.blood` draws it.
+///
+/// Nothing that was typed gets lost: a file that changed meanwhile is never written over unasked, and what is not saved
+/// yet is also kept in a draft beside the file, which comes back when the editor opens again.
+namespace bloodcast
+
+/// How far apart the lines are, and the parts of one after a Tab.
+pub const TEXT_LINE: f32 = 19.0
+pub const TAB_W: f32 = 88.0
+/// How large the letters are: on a Mac they are as wide.
+pub const TEXT_PT: f32 = 12.3125
+/// The place that the lines scroll in, and where the first one starts in it.
+pub const TEXT_W: f32 = 520.0
+pub const TEXT_H: f32 = 390.0
+pub const TEXT_X: f32 = 13.0
+pub const TEXT_Y: f32 = 12.0
+/// The bars that scroll, and how far they are from the edges.
+pub const BAR_W: f32 = 11.0
+pub const BAR_EDGE: f32 = 3.0
+/// How far a letter goes that the font of the lines does not have, such as a Chinese one.
+const WIDE_LETTER: f32 = 12.0
+/// What is typed counts as kept this long after the last key.
+priv const KEEP_NS: u64 = 600000000
+priv const MOST_UNDO: u64 = 500
+/// Its glass is back in the button this long after it began to close.
+const FOLD_NS: u64 = 350000000
+/// Marking beside the place that scrolls goes on this often.
+const DRAG_NS: u64 = 16000000
+
+priv const NOT_SAVED: str = "Could not be saved. What you typed is still here"
+
+/// What the line at the bottom asks.
+@derive(Copy, Eq)
+pub enum EditorAsks { Nothing, Leave, Theirs }
+
+/// One change, to take it back.
+pub struct Edit {
+    pub at: u64
+    pub gone: str
+    pub put: str
+    /// What was marked before.
+    pub anchor: u64
+    pub caret: u64
+    /// Another letter typed right after it belongs to it.
+    pub open: bool = false
+}
+
+/// What the main loop has to do with the file.
+@derive(Copy, Eq)
+pub enum Errand { Read, Look, Save, SaveOver, Drop }
+
+pub struct Editor {
+    /// Without one there is no editor.
+    pub path: str = ""
+    pub title: str = ""
+    pub help: str = ""
+    /// It goes back into its button.
+    pub closing: bool = false
+    /// Where that button is.
+    pub button: ui.Rect = ui.Rect.zero()
+    /// What was in the file when it was read, without the mark that some editors start one with, if there was one.
+    pub base: Option<str> = Option.None
+    pub mark: bool = false
+    pub text: str = ""
+    /// Where each line begins.
+    pub lines: Vec<u64> = [0]
+    /// The longest one, about.
+    pub wide: f32 = 0.0
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// Where Up and Down want to be, from the left.
+    pub goal: Option<f32> = Option.None
+    /// What the press took, which pulling the pointer leaves marked, and how often it was pressed.
+    pub first: u64 = 0
+    pub last: u64 = 0
+    pub clicks: u32 = 0
+    /// The pointer marks something, and is here in the place that scrolls.
+    pub held: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// How far it is scrolled. A jump goes there softly.
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub soft: bool = false
+    /// The pointer has a bar of the two that scroll, so far from its start.
+    pub grip: Option<f32> = Option.None
+    /// How far one letter goes.
+    pub cell: f32 = 7.2
+    /// How far each one goes where they are not all as wide, as they were measured.
+    pub letters: Map<str, f32> = Map.new<str, f32>()
+    pub measured: bool = false
+    /// The place that the lines scroll in, and whether one that is too long for it goes on below (long.blood).
+    pub w: f32 = TEXT_W
+    pub h: f32 = TEXT_H
+    pub wraps: bool = false
+    /// What an input method shows at the cursor and has not entered yet, and where the cursor is in that.
+    pub coming: str = ""
+    pub coming_at: u64 = 0
+    pub undo: Vec<Edit> = []
+    pub redo: Vec<Edit> = []
+    /// The file is no text, or cannot be read.
+    pub locked: bool = false
+    pub dirty: bool = false
+    pub saved: bool = false
+    pub asks: EditorAsks = .Nothing
+    /// It closes once this is settled, and the window with it.
+    pub leaves: bool = false
+    pub shuts: bool = false
+    /// When it began to close, and when it last scrolled on by itself, or 0.
+    pub folds_at: u64 = 0
+    pub drags_at: u64 = 0
+    /// The draft could not be written, such as on a full disk.
+    pub lost: bool = false
+    /// Something else for the line at the bottom to say until the next change.
+    pub said: str = ""
+    pub said_bad: bool = false
+    pub errands: Vec<Errand> = []
+    /// When what was typed last has to be in the draft, or 0.
+    pub keep_at: u64 = 0
+    /// What to put on the clipboard, and whether to take what is there.
+    pub copy: str = ""
+    pub paste: bool = false
+    /// The line that Bloodcast could not use, as it was shown last.
+    pub shown_bad: Option<u64> = Option.None
+}
+
+@derive(Eq)
+pub enum EditorMsg {
+    Open(str)
+    /// Pressed at a place in the text, for the `clicks`th time.
+    Press { at: u64, clicks: u32, more: bool, x: f32, y: f32 }
+    Pull { at: u64, x: f32, y: f32 }
+    Let
+    Type(str)
+    Coming { text: str, at: u64 }
+    Step { unit: ui.CaretUnit, right: bool, more: bool }
+    /// Some lines down, or up.
+    Rows { by: i64, more: bool }
+    /// To the start or the end of it all.
+    Ends { right: bool, more: bool }
+    Erase { unit: ui.CaretUnit, right: bool }
+    All
+    Copy
+    Cut
+    Paste
+    Pasted(str)
+    Undo
+    Redo
+    Roll { dx: f32, dy: f32, soft: bool }
+    /// The pointer is at `at` of the bar that scrolls across or down, and has just been pressed there or is pulled on.
+    Slide { across: bool, at: f32, pressed: bool }
+    Save
+    /// Close it, and with `window` that too.
+    Leave { window: bool }
+    /// The two answers to what it asks.
+    Agree
+    Refuse
+}
+
+pub fn Editor.open(e: Editor) -> bool { e.path.len() > 0u64 && !e.closing }
+/// Whether what is typed goes into the text.
+pub fn Editor.takes(e: Editor) -> bool { e.open() && !e.locked && e.asks is .Nothing }
+pub fn Editor.marked(e: Editor) -> (u64, u64) { (std.num.min(e.anchor, e.caret), std.num.max(e.anchor, e.caret)) }
+
+/// Where the line `i` begins and ends, without what ends it.
+pub fn Editor.line(e: Editor, i: u64) -> (u64, u64) {
+    let from = e.lines[i]
+    if i + 1u64 >= e.lines.len() { return (from, e.text.len()) }
+    let to = e.lines[i + 1u64] - 1u64
+    // One that goes on below has nothing at its end but the blank that it was broken at.
+    if e.wraps && e.text.byte(to) != 10u8 { return (from, if e.text.byte(to) == 32u8 { to } else { to + 1u64 }) }
+    (from, if to > from && e.text.byte(to - 1u64) == 13u8 { to - 1u64 } else { to })
+}
+
+/// The line that has the byte `at`.
+pub fn Editor.line_of(e: Editor, at: u64) -> u64 {
+    let (lo, hi) = (0u64, e.lines.len())
+    while hi - lo > 1u64 {
+        let mid = (lo + hi) / 2u64
+        if e.lines[mid] <= at { lo = mid } else { hi = mid }
+    }
+    lo
+}
+
+/// Where the next part of a line begins after a Tab at `x`.
+pub fn after_tab(x: f32) -> f32 { (std.f32.floor(x / TAB_W + 0.001) + 1.0) * TAB_W }
+
+/// Where a letter that begins at `x` ends.
+priv fn Editor.past(e: Editor, letter: str, x: f32) -> f32 {
+    let b = letter.byte(0u64)
+    if b == 9u8 { return after_tab(x) }
+    if e.letters.get_view_str(letter) is .Some(w) { return x + w.to_owned() }
+    x + (if b < 0xE1u8 { e.cell } else { WIDE_LETTER })
+}
+
+/// How far from the start of `line` its first `upto` bytes go, about: `row_stops` measures it.
+pub fn Editor.reach_of(e: Editor, line: str, upto: u64) -> f32 {
+    let x: f32 = 0.0
+    let at: u64 = 0
+    while at < upto && at < line.len() {
+        let next = std.text.next_grapheme(line, at)
+        x = e.past(line[at..next], x)
+        at = next
+    }
+    x
+}
+
+/// The place in `line` that is closest to `x`.
+pub fn Editor.place_at(e: Editor, line: str, x: f32) -> u64 {
+    let (at, was): (u64, f32) = (0, 0.0)
+    while at < line.len() {
+        let next = std.text.next_grapheme(line, at)
+        let now = e.past(line[at..next], was)
+        if x < (was + now) / 2.0 { return at }
+        was = now
+        at = next
+    }
+    at
+}
+
+/// The letters of the text that were not measured yet.
+pub fn Editor.unknown(e: Editor) -> Vec<str> {
+    let out: Map<str, bool> = Map.new()
+    let at: u64 = 0
+    while at < e.text.len() {
+        let next = std.text.next_grapheme(e.text, at)
+        if e.text.byte(at) >= 32u8 && e.letters.get_view_str(e.text[at..next]) is .None { out.insert(e.text[at..next].clone(), true) }
+        at = next
+    }
+    [k.clone() for k in out.keys()]
+}
+
+/// They are so wide, so the lines are broken anew.
+pub fn Editor.learn(mut e: Editor, widths: Vec<(str, f32)>) {
+    if widths.len() > 0u64 {
+        for (letter, w) in widths { e.letters.insert(letter.clone(), w) }
+        let soft = e.soft
+        e.count()
+        e.follow()
+        e.soft = soft
+    }
+    e.measured = true
+}
+
+/// How far down and to the right it can be scrolled.
+pub fn Editor.most_top(e: Editor) -> f32 { std.num.max<f32>(e.lines.len().to_f32() * TEXT_LINE + 2.0 * TEXT_Y - e.h, 0.0) }
+pub fn Editor.most_left(e: Editor) -> f32 { std.num.max<f32>(e.wide + 2.0 * TEXT_X - e.w, 0.0) }
+
+/// The bar that scrolls: where it starts, how long it is, and how much room it has. There is none when all is in sight.
+pub fn Editor.bar(e: Editor, across: bool) -> (f32, f32, f32) {
+    let (size, most, at) = if across { (e.w, e.most_left(), e.left) } else { (e.h, e.most_top(), e.top) }
+    let other = if across { e.most_top() } else { e.most_left() }
+    let room = size - 2.0 * BAR_EDGE - (if other > 0.0 { BAR_W } else { 0.0 })
+    let long = std.num.max<f32>(room * size / (size + most), 3.0 * BAR_W)
+    (if most > 0.0 { (room - long) * at / most } else { 0.0 }, long, room)
+}
+
+priv fn bounded(x: f32, most: f32) -> f32 { std.num.min<f32>(std.num.max<f32>(x, 0.0), most) }
+
+/// Take in `text` as a whole.
+pub fn Editor.fill(mut e: Editor, text: str) {
+    e.text = text.clone()
+    e.undo.clear()
+    e.redo.clear()
+    e.anchor = 0
+    e.caret = 0
+    e.left = 0.0
+    e.top = 0.0
+    e.goal = .None
+    e.coming = ""
+    e.count()
+}
+
+/// Find the lines anew.
+priv fn Editor.count(mut e: Editor) {
+    e.lines = [0u64]
+    e.measured = false
+    if e.wraps { return e.wrap() }
+    let at: u64 = 0
+    while at < e.text.len() {
+        at += 1u64
+        if e.text.byte(at - 1u64) == 10u8 { e.lines.push(at) }
+    }
+    e.measure()
+}
+
+/// The same, with those that are too long broken at a blank, or anywhere when there is none.
+priv fn Editor.wrap(mut e: Editor) {
+    e.wide = 0.0
+    let room = e.w - 2.0 * TEXT_X - BAR_W
+    let (from, gap, at): (u64, u64, u64) = (0, 0, 0)
+    let x: f32 = 0.0
+    while at < e.text.len() {
+        let next = std.text.next_grapheme(e.text, at)
+        let b = e.text.byte(at)
+        if e.text.byte(next - 1u64) == 10u8 {
+            from = next
+            x = 0.0
+            e.lines.push(from)
+        } else {
+            x = e.past(e.text[at..next], x)
+            if x > room && at > from && b != 32u8 {
+                from = if gap > from { gap } else { at }
+                e.lines.push(from)
+                x = e.reach_of(e.text[from..next], next - from)
+            }
+            if b == 32u8 { gap = next }
+        }
+        at = next
+    }
+}
+
+fn Editor.measure(mut e: Editor) {
+    let most: f32 = 0.0
+    for i in 0..e.lines.len() {
+        let (from, to) = e.line(i)
+        // No other line can be longer than one of only Tabs.
+        if (to - from).to_f32() * TAB_W <= most { continue }
+        most = std.num.max<f32>(most, e.reach_of(e.text[from..to], to - from))
+    }
+    e.wide = most
+}
+
+/// Scroll just as far as it takes to see the cursor.
+pub fn Editor.follow(mut e: Editor) {
+    let i = e.line_of(e.caret)
+    let (from, to) = e.line(i)
+    let y = i.to_f32() * TEXT_LINE
+    let x = e.reach_of(e.text[from..to], std.num.min(e.caret, to) - from)
+    let (left, top) = (e.left, e.top)
+    if y < e.top { e.top = y }
+    if y + TEXT_LINE + 2.0 * TEXT_Y > e.top + e.h { e.top = y + TEXT_LINE + 2.0 * TEXT_Y - e.h }
+    if x < e.left { e.left = std.num.max<f32>(x - 4.0 * e.cell, 0.0) }
+    if x + 2.0 * TEXT_X > e.left + e.w { e.left = x + 2.0 * TEXT_X - e.w }
+    e.top = bounded(e.top, e.most_top())
+    e.left = bounded(e.left, std.num.max<f32>(e.most_left(), e.left))
+    e.soft = std.f32.abs(e.top - top) > 2.0 * TEXT_LINE || std.f32.abs(e.left - left) > TAB_W
+}
+
+/// Put `put` where `from` to `to` was, and the cursor after it.
+priv fn Editor.change(mut e: Editor, from: u64, to: u64, put: str) {
+    if from == to && put.len() == 0u64 { return }
+    e.redo.clear()
+    let one = from == to && std.text.next_grapheme(put, 0u64) == put.len() && put != "\n"
+    let n = e.undo.len()
+    if one && n > 0u64 && e.undo[n - 1u64].open && e.undo[n - 1u64].at + e.undo[n - 1u64].put.len() == from {
+        e.undo[n - 1u64].put.push(put)
+        // Word by word, as a whole paragraph is too much to take back at once.
+        if put == " " || put == "\t" { e.undo[n - 1u64].open = false }
+    } else {
+        if n >= MOST_UNDO { e.undo = e.undo[1u64..n].to_vec() }
+        e.undo.push(Edit { at: from, gone: e.text[from..to].clone(), put: put.clone(), anchor: e.anchor, caret: e.caret, open: one })
+    }
+    e.swap(from, to, put)
+    e.caret = from + put.len()
+    e.anchor = e.caret
+    e.changed()
+}
+
+priv fn Editor.swap(mut e: Editor, from: u64, to: u64, put: str) {
+    e.text = "${e.text[0u64..from]}$put${e.text[to..]}"
+    e.count()
+}
+
+/// The text is another one now.
+priv fn Editor.changed(mut e: Editor) {
+    e.goal = .None
+    e.saved = false
+    e.said = ""
+    e.dirty = !(e.base is .Some(b) && b == e.text) && !(e.base is .None && e.text.len() == 0u64)
+    e.keep_at = 1
+    // What was between the two bytes that end a line in Windows can be gone. The cursor is never there.
+    if e.caret > 0u64 && e.caret < e.text.len() && e.text.byte(e.caret - 1u64) == 13u8 && e.text.byte(e.caret) == 10u8 {
+        if e.anchor == e.caret { e.anchor -= 1u64 }
+        e.caret -= 1u64
+    }
+    e.follow()
+}
+
+/// Close the last change to more letters.
+priv fn Editor.close_edit(mut e: Editor) {
+    let n = e.undo.len()
+    if n > 0u64 { e.undo[n - 1u64].open = false }
+}
+
+priv fn Editor.put_caret(mut e: Editor, at: u64, more: bool) {
+    e.caret = at
+    if !more { e.anchor = at }
+    e.close_edit()
+    e.follow()
+}
+
+/// Where the cursor gets by one step.
+priv fn Editor.step_from(e: Editor, at: u64, unit: ui.CaretUnit, right: bool) -> u64 {
+    if unit is .Line {
+        let (from, to) = e.line(e.line_of(at))
+        return if right { to } else { from }
+    }
+    ui.edit_step(std.bytes.of_str(e.text).view_of(), 0u64, e.text.len(), at, right, unit)
+}
+
+/// What a press at `at` takes: the place, the word or the line.
+priv fn Editor.taken(e: Editor, at: u64) -> (u64, u64) {
+    let i = e.line_of(at)
+    let (from, to) = e.line(i)
+    match e.clicks {
+        0u32 | 1u32 => (at, at)
+        2u32 => {
+            let (lo, hi) = ui.edit_run(std.bytes.of_str(e.text).view_of(), from, to - from, std.num.min(at, to) - from)
+            (from + lo, from + hi)
+        }
+        _ => (from, if i + 1u64 < e.lines.len() { e.lines[i + 1u64] } else { e.text.len() })
+    }
+}
+
+/// Mark from what the press took up to the pointer at `at`.
+priv fn Editor.pull(mut e: Editor, at: u64) {
+    let (lo, hi) = e.taken(at)
+    if lo < e.first {
+        e.anchor = e.last
+        e.caret = lo
+    } else {
+        e.anchor = e.first
+        e.caret = std.num.max(hi, e.last)
+    }
+}
+
+/// How far a pointer at `at` is outside of what goes from 0 to `size`.
+priv fn outside(at: f32, size: f32) -> f32 { if at < 0.0 { at } else if at > size { at - size } else { 0.0 } }
+
+/// Whether the pointer marks beside the place that scrolls, so that it goes on by itself.
+pub fn Editor.drags(e: Editor) -> bool { e.held && (outside(e.x, e.w) != 0.0 || outside(e.y, e.h) != 0.0) }
+
+/// Scroll on towards the pointer, the faster the further it is out there.
+pub fn Editor.drag_on(mut e: Editor) {
+    let (dx, dy) = (outside(e.x, e.w), outside(e.y, e.h))
+    e.left = bounded(e.left + dx * 0.25, e.most_left())
+    e.top = bounded(e.top + dy * 0.25, e.most_top())
+    e.soft = false
+    let y = std.num.min<f32>(std.num.max<f32>(e.y, 0.0), e.h) + e.top - TEXT_Y
+    let i = std.num.min((std.num.max<f32>(y, 0.0) / TEXT_LINE).to_u64(), e.lines.len() - 1u64)
+    let (from, to) = e.line(i)
+    e.pull(from + e.place_at(e.text[from..to], std.num.min<f32>(std.num.max<f32>(e.x, 0.0), e.w) + e.left - TEXT_X))
+}
+
+/// One letter goes this far, as only what draws it knows.
+pub fn Editor.spaced(mut e: Editor, cell: f32) {
+    if cell <= 0.0 || cell == e.cell { return }
+    e.cell = cell
+    if e.wraps { e.count() } else { e.measure() }
+}
+
+/// The pointer was pressed at the byte `at`. With `more` it marks from where the caret is.
+priv fn Editor.press(mut e: Editor, at: u64, clicks: u32, more: bool, x: f32, y: f32) {
+    e.clicks = if more { 1u32 } else { (std.num.max(clicks, 1u32) - 1u32) % 3u32 + 1u32 }
+    e.coming = ""
+    e.goal = .None
+    e.close_edit()
+    e.x = x
+    e.y = y
+    e.held = true
+    let (first, last) = if more { (e.anchor, e.anchor) } else { e.taken(at) }
+    e.first = first
+    e.last = last
+    e.pull(at)
+}
+
+/// Move the caret `by` lines, as straight up or down as their letters let it.
+priv fn Editor.move_rows(mut e: Editor, by: i64, more: bool) {
+    let (lo, hi) = e.marked()
+    let at = if more { e.caret } else if by < 0 { lo } else { hi }
+    let i = e.line_of(at)
+    let (from, to) = e.line(i)
+    let x = e.goal ?? e.reach_of(e.text[from..to], std.num.min(at, to) - from)
+    let j = i.to_i64() + by
+    let last = e.lines.len().to_i64() - 1
+    // Past the first line and the last one it goes to their ends.
+    let to = if j < 0 && i == 0u64 { 0u64 } else if j > last && i.to_i64() == last { e.text.len() } else {
+        let k = std.num.min<i64>(std.num.max<i64>(j, 0), last).to_u64()
+        let (a, b) = e.line(k)
+        a + e.place_at(e.text[a..b], x)
+    }
+    e.put_caret(to, more)
+    e.goal = .Some(x)
+}
+
+/// The bar that scrolls was pressed or pulled at `at`.
+priv fn Editor.slide(mut e: Editor, across: bool, at: f32, pressed: bool) {
+    let (from, long, room) = e.bar(across)
+    if pressed { e.grip = .Some(if at >= from && at < from + long { at - from } else { long / 2.0 }) }
+    let to = (at - (e.grip ?? 0.0)) / std.num.max<f32>(room - long, 1.0)
+    if across { e.left = bounded(to * e.most_left(), e.most_left()) } else { e.top = bounded(to * e.most_top(), e.most_top()) }
+    e.soft = false
+}
+
+/// Do what the user did. `cell` is how far one letter goes.
+pub fn Editor.take(mut e: Editor, move msg: EditorMsg, cell: f32) {
+    e.spaced(cell)
+    let (lo, hi) = e.marked()
+    let types = e.takes()
+    match move msg {
+        .Open(path) => {
+            e = Editor { path, title: "Commands and links", help: "A name, Tab, url, shell or app, Tab, and what to open or run", cell: e.cell, errands: [.Read] }
+        }
+        .Press { at, clicks, more, x, y } => e.press(at, clicks, more, x, y),
+        .Pull { at, x, y } => if e.held {
+            e.x = x
+            e.y = y
+            if !e.drags() { e.pull(at) }
+        }
+        .Let => {
+            e.held = false
+            e.grip = .None
+        }
+        .Type(text) => if types {
+            e.coming = ""
+            e.change(lo, hi, text)
+        }
+        .Coming { text, at } => if types {
+            if lo != hi && text.len() > 0u64 { e.change(lo, hi, "") }
+            e.coming_at = std.num.min(at, text.len())
+            e.coming = text
+            e.follow()
+        }
+        .Step { unit, right, more } => {
+            e.goal = .None
+            // What is marked is left at its own end.
+            let to = if !more && lo != hi && unit is .Grapheme { if right { hi } else { lo } } else { e.step_from(e.caret, unit, right) }
+            e.put_caret(to, more)
+        }
+        .Rows { by, more } => e.move_rows(by, more),
+        .Ends { right, more } => {
+            e.goal = .None
+            e.put_caret(if right { e.text.len() } else { 0u64 }, more)
+        }
+        .Erase { unit, right } => if types {
+            if lo != hi { e.change(lo, hi, "") } else {
+                let to = e.step_from(e.caret, unit, right)
+                // At the end of its line it takes what ends that.
+                let far = if to == e.caret { e.step_from(e.caret, .Grapheme, right) } else { to }
+                e.change(std.num.min(far, e.caret), std.num.max(far, e.caret), "")
+            }
+        }
+        .All => {
+            e.anchor = 0
+            e.caret = e.text.len()
+            e.close_edit()
+        }
+        .Copy => e.copy = e.text[lo..hi].clone(),
+        .Cut => if types && lo != hi {
+            e.copy = e.text[lo..hi].clone()
+            e.change(lo, hi, "")
+        }
+        .Paste => e.paste = types,
+        .Pasted(text) => if types && text.len() > 0u64 {
+            e.close_edit()
+            e.change(lo, hi, text.replace("\r\n", "\n").replace("\r", "\n"))
+            e.close_edit()
+        }
+        .Undo => if types && (try e.undo.pop()) is .Ok(was) {
+            e.swap(was.at, was.at + was.put.len(), was.gone)
+            e.anchor = was.anchor
+            e.caret = was.caret
+            e.redo.push(was)
+            e.changed()
+        }
+        .Redo => if types && (try e.redo.pop()) is .Ok(was) {
+            e.swap(was.at, was.at + was.gone.len(), was.put)
+            e.caret = was.at + was.put.len()
+            e.anchor = e.caret
+            was.open = false
+            e.undo.push(was)
+            e.changed()
+        }
+        .Roll { dx, dy, soft } => {
+            e.left = bounded(e.left + dx, std.num.max<f32>(e.most_left(), 0.0))
+            e.top = bounded(e.top + dy, e.most_top())
+            e.soft = soft
+        }
+        .Slide { across, at, pressed } => e.slide(across, at, pressed),
+        .Save => if e.dirty && types { e.errands.push(.Save) }
+        .Leave { window } => {
+            if !e.open() { return }
+            // Asked again, it goes on editing.
+            if !(e.asks is .Nothing) {
+                e.stay()
+                return
+            }
+            e.leaves = true
+            e.shuts = window
+            if e.dirty { e.asks = .Leave } else { e.fold() }
+        }
+        .Agree => {
+            if e.asks is .Nothing { return }
+            e.errands.push(if e.asks is .Theirs { .SaveOver } else { .Save })
+        }
+        .Refuse => {
+            let asked = e.asks
+            if asked is .Nothing { return }
+            e.asks = .Nothing
+            e.dirty = false
+            e.errands.push(.Drop)
+            if asked is .Leave { e.fold() } else {
+                e.stay()
+                e.errands.push(.Read)
+            }
+        }
+    }
+}
+
+/// Go on editing.
+priv fn Editor.stay(mut e: Editor) {
+    e.asks = .Nothing
+    e.leaves = false
+    e.shuts = false
+}
+
+/// Go back into the button.
+pub fn Editor.fold(mut e: Editor) {
+    e.closing = true
+    e.held = false
+    e.coming = ""
+}
+
+/// What the line at the bottom says, whether that is bad, and what its two buttons say.
+pub struct Foot {
+    pub say: str
+    pub bad: bool = false
+    pub yes: str = ""
+    pub no: str = ""
+}
+
+/// `problems` are those that Bloodcast found in its files.
+pub fn Editor.foot(e: Editor, problems: Vec<str>) -> Foot {
+    if e.locked { return Foot { say: "This file is not plain text, so Bloodcast leaves it alone", bad: true } }
+    if e.asks is .Leave { return Foot { say: "Save what you changed?", yes: "Save", no: "Don’t Save" } }
+    if e.asks is .Theirs { return Foot { say: "Another app changed this file", bad: true, yes: "Keep Mine", no: "Load Theirs" } }
+    if e.said.len() > 0u64 { return Foot { say: e.said.clone(), bad: e.said_bad } }
+    if e.dirty && e.lost { return Foot { say: NOT_SAVED, bad: true } }
+    if e.dirty { return Foot { say: "Not saved yet" } }
+    let own = e.problems(problems)
+    if own.len() > 0u64 { return Foot { say: if e.saved { "Saved, but ${own[0]}" } else { capital(own[0]) }, bad: true } }
+    if e.saved { Foot { say: "Saved" } } else { Foot { say: e.help.clone() } }
+}
+
+priv fn capital(text: str) -> str { "${std.text.ascii_upper_str(text[0u64..1u64].clone())}${text[1u64..]}" }
+
+/// Those in this file.
+priv fn Editor.problems(e: Editor, all: Vec<str>) -> Vec<str> {
+    let start = "${file_name(e.path)}: "
+    [p[start.len()..].clone() for p in all if p.starts_with(start)]
+}
+
+/// The number of the line that `problem` is about, or 0.
+pub fn line_named(problem: str) -> u64 {
+    let at = problem.find("line ") ?? return 0u64
+    let words: Vec<str> = problem[at + 5u64..].clone().split(" ")
+    std.num.parse_u64(words[0]) ?? 0u64
+}
+
+/// The line that the first of them is about, while what is shown is what is in the file.
+pub fn Editor.bad_line(e: Editor, all: Vec<str>) -> Option<u64> {
+    if e.dirty || e.locked || !(e.asks is .Nothing) { return .None }
+    let own = e.problems(all)
+    if own.len() == 0u64 { return .None }
+    let n = line_named(own[0])
+    if n > 0u64 && n <= e.lines.len() && e.line(n - 1u64).0 < e.text.len() { .Some(n - 1u64) } else { .None }
+}
+
+// --- The file
+
+priv fn draft_of(path: str) -> str { "${parent_of(path)}/.${file_name(path)}.draft" }
+
+/// The file that a link leads to, which stays one.
+priv fn real_of(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path }
+
+/// Take in the file, and the draft of last time if there is one.
+priv fn Editor.read(mut e: Editor) needs { std.sys.Fs } {
+    let real = real_of(e.path)
+    let got: Option<str> = try std.sys.Fs.read_text(real)
+    e.locked = got is .None && (std.sys.Fs.exists(real) ?? true)
+    e.mark = got is .Some(t) && t.starts_with("\u{FEFF}")
+    e.base = if got is .Some(t) { .Some(without_mark(t)) } else { .None }
+    let words = e.base ?? ""
+    e.fill(words)
+    e.dirty = false
+    e.said = ""
+    if e.locked { return }
+    let left: Option<str> = try std.sys.Fs.read_text(draft_of(e.path))
+    let .Some(draft) = left else { return }
+    if draft == e.text { return }
+    // What is in the file now may be newer than the draft, so then saving asks first. A file that was put in its place
+    // may look older, but not the day it came here.
+    if (try std.sys.Fs.stat(real)) is .Ok(now) && (try std.sys.Fs.stat(draft_of(e.path))) is .Ok(then) {
+        if std.num.max(now.modified.ns, now.changed.ns) > then.modified.ns { e.base = .None }
+    }
+    e.fill(draft)
+    e.dirty = true
+    e.said = "What you had not saved is back"
+    e.said_bad = false
+}
+
+/// Whether the file is still as it was when it was read.
+priv fn Editor.same(e: Editor) -> bool needs { std.sys.Fs } {
+    let real = real_of(e.path)
+    let got: Option<str> = try std.sys.Fs.read_text(real)
+    let .Some(now) = got else { return e.base is .None && !(std.sys.Fs.exists(real) ?? true) }
+    e.base is .Some(b) && without_mark(now) == b && now.starts_with("\u{FEFF}") == e.mark
+}
+
+/// Keep what is not saved yet, or drop the draft when all is.
+fn Editor.keep(mut e: Editor) needs { std.sys.Fs } {
+    e.keep_at = 0
+    if e.locked || e.path.len() == 0u64 { return }
+    let draft = draft_of(e.path)
+    if !e.dirty {
+        // Mostly there is none.
+        if std.sys.Fs.exists(draft) ?? false { e.lost = (try std.sys.Fs.remove(draft)) is .Err }
+        return
+    }
+    // Only the user can read a file made this way.
+    e.lost = (try std.sys.Fs.make_dir_all(parent_of(e.path))) is .Err || (try std.sys.write_text(draft, e.text)) is .Err
+    // The file changed since it was read. The draft then counts as older, so that saving asks the next time too.
+    if !e.lost && !e.same() { e.lost = (try std.sys.Fs.set_times(draft, .Omit, .At { value: std.time.Timestamp { ns: 0 } })) is .Err }
+}
+
+/// Returns whether it is in the file now.
+priv fn Editor.save(mut e: Editor, over: bool) -> bool needs { std.sys.Fs } {
+    if !over && !e.same() {
+        e.asks = .Theirs
+        return false
+    }
+    e.asks = .Nothing
+    let made = try std.sys.Fs.make_dir_all(parent_of(e.path))
+    if made is .Err || (try std.sys.write_text(real_of(e.path), if e.mark { "\u{FEFF}${e.text}" } else { e.text.clone() })) is .Err {
+        e.said = unsaved("", parent_of(e.path), NOT_SAVED)
+        e.said_bad = true
+        e.stay()
+        return false
+    }
+    e.base = .Some(e.text.clone())
+    e.dirty = false
+    e.saved = true
+    e.said = ""
+    e.close_edit()
+    e.keep()
+    true
+}
+
+/// Do what the editor asked for. Returns whether the file is another one now.
+fn Editor.run(mut e: Editor, now: u64) -> bool needs { std.sys.Fs } {
+    if e.keep_at == 1u64 { e.keep_at = now + KEEP_NS }
+    if e.keep_at > 1u64 && now >= e.keep_at { e.keep() }
+    let wrote = false
+    let errands = std.mem.take(mut e.errands)
+    for what in errands {
+        match what {
+            .Read => e.read()
+            // The window has the keyboard again: the file may have been changed in another app meanwhile.
+            .Look => if e.takes() && !e.same() {
+                if e.dirty { e.asks = .Theirs } else { e.read() }
+            }
+            .Save | .SaveOver => if e.save(what is .SaveOver) {
+                wrote = true
+                if e.leaves { e.fold() }
+            }
+            .Drop => e.keep()
+        }
+    }
+    if e.closing && e.folds_at == 0u64 {
+        e.folds_at = now
+        e.keep()
+    }
+    if e.drags() && now >= e.drags_at + DRAG_NS {
+        e.drags_at = now
+        e.drag_on()
+    }
+    wrote
+}
+
+/// Scroll to the first line that Bloodcast could not use, once for each.
+fn Editor.show_bad(mut e: Editor, problems: Vec<str>) {
+    let bad = e.bad_line(problems)
+    if bad == e.shown_bad { return }
+    e.shown_bad = bad
+    let .Some(i) = bad else { return }
+    let y = i.to_f32() * TEXT_LINE
+    if y < e.top { e.top = y }
+    if y + TEXT_LINE + 2.0 * TEXT_Y > e.top + e.h { e.top = y + TEXT_LINE + 2.0 * TEXT_Y - e.h }
+    e.top = bounded(e.top, e.most_top())
+    e.soft = true
+}

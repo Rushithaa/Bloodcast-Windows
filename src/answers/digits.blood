@@ -1,0 +1,21 @@
+/// Sums and dates typed with the digits and signs of other keyboards: `１＋１`, `٢+٢`, `१५ * ४`.
+namespace bloodcast
+
+/// The zero of each script that has digits of its own.
+priv const ZEROS: Vec<u32> = [1632, 1776, 2406, 2534, 2662, 2790, 2918, 3046, 3174, 3302, 3430, 3664]
+
+/// `typed` with plain digits, or `None` when it has no others or words that are not in Latin letters.
+pub fn in_plain_digits(typed: str) -> Option<str> {
+    let out = ""
+    let turned = false
+    for c in typed.chars() {
+        let to: u32 = c
+        if c == 12288u32 { to = 32u32 } else if c > 65280u32 && c < 65375u32 { to = c - 65248u32 } else if c == 1643u32 { to = 46u32 } else if c == 1644u32 { to = 44u32 } else if c == 1642u32 { to = 37u32 } else {
+            for zero in ZEROS { if c >= zero && c < zero + 10u32 { to = 48u32 + c - zero } }
+        }
+        if to > 591u32 && !(to >= 8192u32 && to < 8960u32) && to != 960u32 { return .None }
+        if to >= 48u32 && to < 58u32 && to != c { turned = true }
+        std.text.push_scalar(mut out, to)
+    }
+    if turned { .Some(out) } else { .None }
+}

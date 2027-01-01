@@ -1,0 +1,251 @@
+/// Resting: once Bloodcast has not been used for a while it starts itself anew without any window, because
+/// what windows and drawing took does not all come back when they close. The clipboard history is handed
+/// over in memory, not on the disk.
+namespace bloodcast
+
+/// How long the palette and Settings must have been away, in nanoseconds.
+const REST_AFTER_NS: u64 = 60000000000
+
+/// What the next start needs to go on, as text: a line of facts with what was filled in last and the commands
+/// typed, the shortcuts of the Shortcuts app and the searches after it, then the copies, see `pack_copies`.
+pub fn pack(s: State) -> str {
+    let lines = std.text.join(s.lines, "\n")
+    let told = shortcuts_text(s.shortcuts)
+    let past = std.text.join(s.past, "\n")
+    "${s.clip_stamp}\t${if s.paused { "1" } else { "0" }}\t${s.news.ask_at}\t${s.news.latest}\t${s.fill_stamp}\t${s.fill_from.len()}\t${moved_text(s.windows.moved)}\t${s.awake}\t${timers_text(s.timers)}\t${timers_text(s.rung)}\t${s.clip_passed}\t${if s.can_paste { "1" } else { "0" }}\t${lines.len()}\t${s.shortcuts_at}\t${told.len()}\t${kept_watch(s.watch)}\t${past.len()}\t${if s.prefs.opening == "shown" { "1" } else { "0" }}\t${if s.kept.step is .Read { "1" } else { "0" }}\n${s.fill_from}$lines$told$past${pack_copies(s.clipboard)}"
+}
+
+/// Take over what `pack` wrote. Returns false, and changes nothing, when it is damaged.
+pub fn unpack(mut s: State, text: str) -> bool {
+    let .Some(head) = cut_line(text, 0u64) else { return false }
+    // With four it comes from a Bloodcast that filled nothing in, with six from one that moved no windows, with seven
+    // from one that kept nothing awake, with eight from one without timers, with nine from one
+    // that forgot those that were up, with ten from one that took what an app left behind for a copy from the next, with
+    // eleven from one that asked whether it may paste before it showed the palette, with twelve from one that ran no
+    // typed commands, with thirteen from one that knew no shortcuts
+    // and had no stopwatch, with sixteen from one that forgot the searches, with seventeen from one that did not say
+    // whether the opening was shown, and with eighteen from one that kept no copies on the disk. Each was replaced while it ran.
+    if head.0.len() < 4u64 || head.0.len() == 5u64 || head.0.len() == 14u64 || head.0.len() == 15u64 || head.0.len() > 19u64 { return false }
+    let moved: Vec<Moved> = []
+    if head.0.len() > 6u64 && !read_moved(head.0[6], mut moved) { return false }
+    let awake: i64 = 0
+    if head.0.len() > 7u64 {
+        let .Some(until) = number(head.0[7]) else { return false }
+        awake = until
+    }
+    let timers: Vec<Timer> = []
+    if head.0.len() > 8u64 && !read_timers(head.0[8], mut timers) { return false }
+    let rung: Vec<Timer> = []
+    if head.0.len() > 9u64 && !read_timers(head.0[9], mut rung) { return false }
+    let passed: i64 = 0
+    if head.0.len() > 10u64 {
+        let .Some(left) = number(head.0[10]) else { return false }
+        passed = left
+    }
+    let .Some(stamp) = number(head.0[0]) else { return false }
+    let .Some(ask_at) = number(head.0[2]) else { return false }
+    let at = head.1
+    let fill_stamp: i64 = 0
+    let fill_from = ""
+    if head.0.len() > 4u64 {
+        let .Some(filled) = number(head.0[4]) else { return false }
+        let .Some(size) = number(head.0[5]) else { return false }
+        if size < 0 || size > (text.len() - at).to_i64() || !text.is_char_boundary(at + size.to_u64()) { return false }
+        fill_stamp = filled
+        fill_from = text[at..at + size.to_u64()].clone()
+        at += size.to_u64()
+    }
+    let lines: Vec<str> = []
+    if head.0.len() > 12u64 {
+        let .Some(size) = number(head.0[12]) else { return false }
+        if size < 0 || size > (text.len() - at).to_i64() || !text.is_char_boundary(at + size.to_u64()) { return false }
+        let said = text[at..at + size.to_u64()].clone()
+        for line in said.split("\n") { if line.len() > 0u64 { lines.push(line.clone()) } }
+        at += size.to_u64()
+    }
+    let shortcuts: Vec<AppleShortcut> = []
+    let told_at: i64 = 0
+    let watch: Option<Watch> = .None
+    if head.0.len() > 15u64 {
+        let .Some(when) = number(head.0[13]) else { return false }
+        let .Some(size) = number(head.0[14]) else { return false }
+        if size < 0 || size > (text.len() - at).to_i64() || !text.is_char_boundary(at + size.to_u64()) { return false }
+        let .Some(kept) = read_watch(head.0[15]) else { return false }
+        watch = kept
+        told_at = when
+        shortcuts = read_shortcuts(text[at..at + size.to_u64()].clone())
+        at += size.to_u64()
+    }
+    let past: Vec<str> = []
+    if head.0.len() > 16u64 {
+        let .Some(size) = number(head.0[16]) else { return false }
+        if size < 0 || size > (text.len() - at).to_i64() || !text.is_char_boundary(at + size.to_u64()) { return false }
+        let said = text[at..at + size.to_u64()].clone()
+        for line in said.split("\n") { if line.len() > 0u64 { past.push(line.clone()) } }
+        at += size.to_u64()
+    }
+    let .Some(clips) = read_copies(text, at) else { return false }
+    s.clipboard = move clips
+    s.lines = move lines
+    s.past = move past
+    s.shortcuts = move shortcuts
+    s.shortcuts_at = told_at
+    s.watch = watch
+    s.clip_stamp = stamp
+    s.clip_passed = passed
+    s.fill_stamp = fill_stamp
+    s.fill_from = fill_from
+    s.windows.moved = move moved
+    s.paused = head.0[1] == "1"
+    s.awake = awake
+    s.timers = move timers
+    s.rung = move rung
+    s.can_paste = s.prefs.paste && head.0.len() > 11u64 && head.0[11] == "1"
+    // Settings.txt says it as well, unless that cannot be written.
+    if head.0.len() > 17u64 && head.0[17] == "1" { s.prefs.opening = "shown" }
+    if head.0.len() > 18u64 && head.0[18] == "1" {
+        let clips = kept_clips(s)
+        settle_kept(mut s, clips)
+    }
+    s.news.ask_at = ask_at
+    s.news.latest = head.0[3].clone()
+    true
+}
+
+/// Whether nothing is left that only a running Bloodcast can finish or tell.
+pub fn may_rest(s: State) -> bool {
+    !s.sandbox && !(s.market.work is .Install) && s.market.pending.len() == 0u64 && !has_window(s) && !s.pane.show && !s.log.show && !s.log.asking && s.action is .None && s.notice.len() == 0u64 && !s.news.asking && !s.rates.asking
+        && !s.toggle && !s.summon && !s.want_hide && !s.want_quit && !s.need_reload && s.changed.len() == 0u64
+        && s.saving.left.len() == 0u64 && s.saving.keys.len() == 0u64 && s.binding_edits.len() == 0u64 && !s.habits_dirty && !s.timers_dirty && s.uses.len() == 0u64 && s.jobs.len() == 0u64 && s.listing == 0u64 && s.filed.len() == 0u64 && s.windows.errand is .None && s.windows.held is .None && !signs_in(s) && !works_resting(s) && s.delivery.due.len() == 0u64 && !is_keeping(s)
+}
+
+/// Whether something was asked for that needs the palette, Settings or the main loop.
+priv fn called(s: State) -> bool {
+    s.toggle || s.summon || s.pane.show || s.log.show || s.want_quit || s.need_reload || !(s.action is .None) || !(s.pane.action is .None)
+        || s.changed.len() > 0u64
+}
+
+/// Start anew, resting. Comes back when that is not possible, or not now.
+fn renew(s: State) needs { Native, std.sys.Clock } {
+    if !may_rest(s) || Native.busy() != 0u64 || misses_minute(s, wall_seconds()) { return }
+    let _ = Native.renew(pack(s))
+}
+
+/// What the Bloodcast before this one handed over, or `""` when this is an ordinary start.
+fn carried() -> str needs { Native } {
+    let nothing: Vec<u8> = []
+    let n = Native.carried(mut nothing)
+    if n == 0u64 { return "" }
+    text_from(n) { mut out => Native.carried(mut out) }
+}
+
+fn watch_key(id: u32, text: str) needs { Native } {
+    let hk = parse_hotkey(text) ?? Hotkey {}
+    let _ = Native.watch_key(id.to_u64(), hotkey_code(text, hk).to_u64(), mods_of(hk))
+}
+
+/// Watch for all shortcuts. `apply_hotkeys` gives them the same numbers.
+priv fn watch_keys(s: State) needs { Native } {
+    Native.drop_keys()
+    watch_key(HOTKEY_ID, s.prefs.hotkey)
+    let id = HOTKEY_ID
+    for b in s.bindings {
+        if b.shortcut.len() == 0u64 { continue }
+        id += 1u32
+        watch_key(id, b.shortcut)
+    }
+}
+
+/// Carry out the shortcut with this number when that takes no window of ours, and say whether it did.
+fn act_resting(mut s: State, pressed: u32) -> bool needs { Native, std.sys.Clock } {
+    let id = HOTKEY_ID
+    for b in s.bindings {
+        if b.shortcut.len() == 0u64 { continue }
+        id += 1u32
+        if id != pressed { continue }
+        let .Some(item) = find_target(s, b.target) else { return false }
+        // Choosing a colour from the screen takes a while, and its answer the main loop.
+        if item.confirm || !(item.action is .Arrange(_) | .Carry(_)) || item.action == Action.Carry(.PickColor) { return false }
+        s.front_app = front_app(true)
+        // Nothing has looked at the clock since the rest began.
+        s.now = wall_seconds()
+        s.utc_offset = Native.utc_offset()
+        if item.action is .Arrange(spot) { arrange(mut s, spot) }
+        if item.action is .Carry(deed) { carry_out(mut s, deed) }
+        tell_resting(mut s)
+        return true
+    }
+    false
+}
+
+/// Say what went wrong with a shortcut, without the palette.
+priv fn tell_resting(mut s: State) needs { Native } {
+    s.want_hide = false
+    if !s.status_bad { return }
+    Native.tell(s.tongue.say(s.status))
+    s.status = ""
+    s.status_bad = false
+}
+
+/// Watch the clipboard, the shortcuts and the menu bar icon without a window, until one is needed. Returns
+/// the number of the shortcut that ended the rest, or 0.
+fn rest(mut s: State) -> u32 needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    sync_menus(s)
+    watch_keys(s)
+    let pressed: u32 = 0
+    let asked = false
+    let expired_at = wall_seconds()
+    let acted_at: i64 = 0
+    loop {
+        Native.turn()
+        pressed = Native.pressed_key().to_u32()
+        if Native.keys_moved() == 1u64 { watch_keys(s) }
+        if Native.reopened() == 1u64 { s.summon = true }
+        poll_wanted(mut s)
+        poll_menus(mut s)
+        // The window that a shortcut is for may answer only now.
+        if s.windows.errand is .Some(_) {
+            let _ = go_on_arranging(mut s)
+            tell_resting(mut s)
+        }
+        if pressed != 0u32 && act_resting(mut s, pressed) {
+            pressed = 0
+            acted_at = wall_seconds()
+        }
+        if pressed != 0u32 || called(s) { break }
+        let soon = poll_clipboard(mut s)
+        poll_awake(mut s, wall_seconds())
+        poll_sound(s)
+        // The sound took memory, like the shortcuts below.
+        if poll_timers(mut s, wall_seconds(), false) { acted_at = wall_seconds() }
+        follow_zone(mut s, wall_seconds())
+        save_kinds(mut s, wall_seconds())
+        save_uses(mut s)
+        poll_news(mut s, wall_seconds())
+        poll_rates(mut s, wall_seconds())
+        // Until all are there `turn_ms` does not wait.
+        poll_reading(mut s)
+        if s.news.asking || s.rates.asking {
+            asked = true
+        } else if asked {
+            // Going online took memory that only a new start gives back.
+            if s.news.failed || s.rates.failed > 0 { asked = false } else { renew(s) }
+        }
+        poll_kept(mut s, wall_seconds(), false)
+        if poll_resting(mut s) { acted_at = wall_seconds() }
+        // So does what moved windows or changed the sound, but more of that may follow.
+        if acted_at > 0 && wall_seconds() - acted_at >= 60 { renew(s) }
+        if s.prefs.clip_hours > 0 && is_past(wall_seconds(), expired_at, 60) {
+            expired_at = wall_seconds()
+            s.now = expired_at
+            expire_clips(mut s)
+        }
+        s.dirty = false
+        let usual = turn_ms(s, false)
+        ui.WindowHost.wait(if soon && usual > TURN_SOON_MS { TURN_SOON_MS } else { usual })
+    }
+    Native.hurry()
+    Native.drop_keys()
+    s.dirty = true
+    pressed
+}

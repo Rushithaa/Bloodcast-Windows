@@ -1,0 +1,568 @@
+/// Converting currencies, for whoever turned that on in Settings. Frankfurter publishes what one euro is worth, put
+/// together from the rates of many central banks, for everyone and for free. Bloodcast fetches that one table, the same
+/// for each query, and does the rest on this computer: what is typed goes nowhere. Turning it off deletes the rates.
+namespace bloodcast
+
+const RATES_URL: str = "https://api.frankfurter.dev/v2/rates?base=EUR"
+const RATES_FILE: str = "rates.tsv"
+/// The table has about 14 kB.
+const MAX_RATES: u64 = 65536
+/// How long rates are good for. A longer wait means that the clock was set back.
+const RATES_LAST_S: i64 = 86400
+
+/// How much of a currency one euro is, and the day that is from.
+@derive(Eq)
+pub struct Rate {
+    pub code: str
+    pub per_euro: f64
+    pub day: i64
+}
+
+pub struct Rates {
+    pub each: Vec<Rate> = []
+    /// When to ask next, in seconds since 1970.
+    pub next: i64 = 0
+    /// How many times in a row no usable answer came.
+    pub failed: i64 = 0
+    pub asking: bool = false
+    /// Whether the file was read, or deleted, since the switch was last moved.
+    pub settled: bool = false
+}
+
+/// The code of a currency and its name, then what people write for it, in the words that `read` makes. After a `*` come
+/// names that mean something else as well: they count only with an amount. The first ones are asked for most.
+priv const MONEY_NAMES: str = """
+EUR|Euro|eur|€|euros|euro
+USD|US Dollar|usd|us $|$|us dollars|us dollar|american dollars|dollars|dollar|bucks
+GBP|British Pound|gbp|£|british pounds|british pound|pounds sterling|pound sterling|pounds|pound|sterling|quid
+JPY|Japanese Yen|jpy|¥|円|japanese yen|yen
+CHF|Swiss Franc|chf|swiss francs|swiss franc|francs|franc
+CAD|Canadian Dollar|cad|ca $|c $|canadian dollars|canadian dollar
+AUD|Australian Dollar|aud|au $|a $|australian dollars|australian dollar|aussie dollars
+NZD|New Zealand Dollar|nzd|nz $|new zealand dollars|new zealand dollar
+CNY|Chinese Yuan|cny|rmb|cn ¥|chinese yuan|yuan|renminbi
+INR|Indian Rupee|inr|₹|indian rupees|indian rupee|rupees|rupee
+KRW|South Korean Won|krw|₩|korean won|원|*won
+HKD|Hong Kong Dollar|hkd|hk $|hong kong dollars|hong kong dollar
+SGD|Singapore Dollar|sgd|s $|singapore dollars|singapore dollar
+SEK|Swedish Krona|sek|swedish kronor|swedish krona|kronor|krona
+NOK|Norwegian Krone|nok|norwegian kroner|norwegian krone
+DKK|Danish Krone|dkk|danish kroner|danish krone
+ISK|Icelandic Króna|isk|icelandic kronur|icelandic krona
+CZK|Czech Koruna|czk|czech koruna|czech crowns|koruna|kc
+PLN|Polish Złoty|pln|polish zloty|zlotys|zloty|zl
+HUF|Hungarian Forint|huf|hungarian forint|forints|forint
+RON|Romanian Leu|ron|romanian lei|romanian leu|*lei|*leu
+TRY|Turkish Lira|*try|turkish lira|₺|lira
+MXN|Mexican Peso|mxn|mexican pesos|mexican peso|pesos|peso
+BRL|Brazilian Real|brl|r $|brazilian reais|brazilian real|reais|*real
+ZAR|South African Rand|zar|south african rand|*rand
+ILS|Israeli Shekel|ils|₪|israeli shekels|shekels|shekel|nis
+IDR|Indonesian Rupiah|idr|indonesian rupiah|rupiah
+MYR|Malaysian Ringgit|myr|malaysian ringgit|ringgit
+PHP|Philippine Peso|*php|philippine pesos|philippine peso
+THB|Thai Baht|thb|฿|thai baht|baht
+AED|UAE Dirham|aed|uae dirhams|uae dirham|emirati dirhams|emirati dirham|dirhams|dirham
+AFN|Afghan Afghani|afn|afghanis|afghani
+ALL|Albanian Lek|*all|albanian lek|*lek
+AMD|Armenian Dram|*amd|armenian drams|armenian dram|*drams|*dram
+AOA|Angolan Kwanza|aoa|angolan kwanzas|angolan kwanza|kwanzas|kwanza
+ARS|Argentine Peso|*ars|argentine pesos|argentine peso|argentinian pesos|argentinian peso
+AWG|Aruban Florin|*awg|aruban florins|aruban florin|florins|florin
+AZN|Azerbaijani Manat|azn|azerbaijani manats|azerbaijani manat
+BAM|Bosnian Mark|*bam|bosnian marks|bosnian mark|convertible marks|convertible mark
+BBD|Barbadian Dollar|bbd|barbadian dollars|barbadian dollar|barbados dollars|barbados dollar
+BDT|Bangladeshi Taka|bdt|bangladeshi taka|taka
+BHD|Bahraini Dinar|bhd|bahraini dinars|bahraini dinar
+BIF|Burundian Franc|bif|burundian francs|burundian franc
+BMD|Bermudian Dollar|bmd|bermudian dollars|bermudian dollar|bermuda dollars|bermuda dollar
+BND|Brunei Dollar|bnd|brunei dollars|brunei dollar
+BOB|Bolivian Boliviano|*bob|bolivianos|boliviano
+BSD|Bahamian Dollar|*bsd|bahamian dollars|bahamian dollar
+BTN|Bhutanese Ngultrum|btn|ngultrums|ngultrum
+BWP|Botswana Pula|bwp|botswana pula|pula
+BYN|Belarusian Ruble|byn|belarusian rubles|belarusian ruble|belarusian roubles|belarusian rouble
+BZD|Belize Dollar|bzd|belize dollars|belize dollar
+CDF|Congolese Franc|cdf|congolese francs|congolese franc
+CLP|Chilean Peso|clp|chilean pesos|chilean peso
+COP|Colombian Peso|*cop|colombian pesos|colombian peso
+CRC|Costa Rican Colón|*crc|costa rican colones|costa rican colon|colones
+CUP|Cuban Peso|*cup|cuban pesos|cuban peso
+CVE|Cape Verdean Escudo|*cve|cape verdean escudos|cape verdean escudo|escudos|escudo
+DJF|Djiboutian Franc|djf|djiboutian francs|djiboutian franc
+DOP|Dominican Peso|*dop|dominican pesos|dominican peso
+DZD|Algerian Dinar|dzd|algerian dinars|algerian dinar
+EGP|Egyptian Pound|egp|egyptian pounds|egyptian pound
+ERN|Eritrean Nakfa|ern|nakfas|nakfa
+ETB|Ethiopian Birr|etb|ethiopian birr|birr
+FJD|Fijian Dollar|fjd|fijian dollars|fijian dollar|fiji dollars|fiji dollar
+FKP|Falkland Islands Pound|fkp|falkland islands pounds|falkland islands pound|falkland pounds|falkland pound
+GEL|Georgian Lari|*gel|georgian lari|lari
+GGP|Guernsey Pound|ggp|guernsey pounds|guernsey pound
+GHS|Ghanaian Cedi|ghs|ghanaian cedis|ghanaian cedi|cedis|cedi
+GIP|Gibraltar Pound|gip|gibraltar pounds|gibraltar pound
+GMD|Gambian Dalasi|gmd|dalasis|dalasi
+GNF|Guinean Franc|gnf|guinean francs|guinean franc
+GTQ|Guatemalan Quetzal|gtq|quetzales|quetzals|quetzal
+GYD|Guyanese Dollar|gyd|guyanese dollars|guyanese dollar
+HNL|Honduran Lempira|hnl|lempiras|lempira
+HTG|Haitian Gourde|htg|gourdes|gourde
+IMP|Isle of Man Pound|*imp|isle of man pounds|isle of man pound|manx pounds|manx pound
+IQD|Iraqi Dinar|iqd|iraqi dinars|iraqi dinar
+IRR|Iranian Rial|irr|iranian rials|iranian rial
+JEP|Jersey Pound|jep|jersey pounds|jersey pound
+JMD|Jamaican Dollar|jmd|jamaican dollars|jamaican dollar
+JOD|Jordanian Dinar|jod|jordanian dinars|jordanian dinar
+KES|Kenyan Shilling|kes|kenyan shillings|kenyan shilling
+KGS|Kyrgyzstani Som|*kgs|kyrgyzstani soms|kyrgyzstani som|kyrgyz soms|kyrgyz som
+KHR|Cambodian Riel|khr|cambodian riels|cambodian riel|riels|riel
+KMF|Comorian Franc|kmf|comorian francs|comorian franc
+KPW|North Korean Won|kpw|north korean won
+KWD|Kuwaiti Dinar|kwd|kuwaiti dinars|kuwaiti dinar
+KYD|Cayman Islands Dollar|kyd|cayman islands dollars|cayman islands dollar|cayman dollars|cayman dollar
+KZT|Kazakhstani Tenge|kzt|kazakhstani tenge|kazakh tenge|tenge
+LAK|Lao Kip|lak|lao kip|*kip
+LBP|Lebanese Pound|lbp|lebanese pounds|lebanese pound|lebanese liras|lebanese lira
+LKR|Sri Lankan Rupee|lkr|sri lankan rupees|sri lankan rupee
+LRD|Liberian Dollar|lrd|liberian dollars|liberian dollar
+LSL|Lesotho Loti|lsl|maloti|loti
+LYD|Libyan Dinar|lyd|libyan dinars|libyan dinar
+MAD|Moroccan Dirham|*mad|moroccan dirhams|moroccan dirham
+MDL|Moldovan Leu|*mdl|moldovan lei|moldovan leu
+MGA|Malagasy Ariary|mga|ariary
+MKD|Macedonian Denar|mkd|macedonian denars|macedonian denar|denars|denar
+MMK|Myanmar Kyat|mmk|kyats|kyat
+MNT|Mongolian Tögrög|mnt|mongolian togrogs|mongolian togrog|tugriks|tugrik|togrogs|togrog
+MOP|Macanese Pataca|*mop|patacas|pataca
+MRU|Mauritanian Ouguiya|mru|ouguiyas|ouguiya
+MUR|Mauritian Rupee|mur|mauritian rupees|mauritian rupee
+MVR|Maldivian Rufiyaa|mvr|rufiyaa
+MWK|Malawian Kwacha|mwk|malawian kwachas|malawian kwacha
+MZN|Mozambican Metical|mzn|meticais|metical
+NAD|Namibian Dollar|nad|namibian dollars|namibian dollar
+NGN|Nigerian Naira|ngn|₦|nigerian nairas|nigerian naira|nairas|naira
+NIO|Nicaraguan Córdoba|*nio|nicaraguan cordobas|nicaraguan cordoba|*cordobas|*cordoba
+NPR|Nepalese Rupee|*npr|nepalese rupees|nepalese rupee|nepali rupees|nepali rupee
+OMR|Omani Rial|omr|omani rials|omani rial
+PAB|Panamanian Balboa|pab|panamanian balboas|panamanian balboa|*balboas|*balboa
+PEN|Peruvian Sol|*pen|peruvian soles|peruvian sol|*soles
+PGK|Papua New Guinean Kina|pgk|papua new guinean kina|*kina
+PKR|Pakistani Rupee|pkr|pakistani rupees|pakistani rupee
+PYG|Paraguayan Guaraní|pyg|paraguayan guaranies|paraguayan guarani|guaranies|guarani
+QAR|Qatari Riyal|qar|qatari riyals|qatari riyal|qatari rials|qatari rial
+RSD|Serbian Dinar|rsd|serbian dinars|serbian dinar
+RUB|Russian Ruble|rub|₽|руб|russian rubles|russian ruble|russian roubles|russian rouble|rubles|ruble|roubles|rouble
+RWF|Rwandan Franc|rwf|rwandan francs|rwandan franc
+SAR|Saudi Riyal|*sar|saudi riyals|saudi riyal|saudi rials|saudi rial|riyals|riyal
+SBD|Solomon Islands Dollar|sbd|solomon islands dollars|solomon islands dollar
+SCR|Seychellois Rupee|scr|seychellois rupees|seychellois rupee
+SDG|Sudanese Pound|*sdg|sudanese pounds|sudanese pound
+SHP|Saint Helena Pound|shp|saint helena pounds|saint helena pound
+SLE|Sierra Leonean Leone|*sle|sierra leonean leones|sierra leonean leone|leones|*leone
+SOS|Somali Shilling|*sos|somali shillings|somali shilling
+SRD|Surinamese Dollar|srd|surinamese dollars|surinamese dollar
+SSP|South Sudanese Pound|*ssp|south sudanese pounds|south sudanese pound
+STN|São Tomé Dobra|*stn|sao tome dobras|sao tome dobra|dobras|dobra
+SYP|Syrian Pound|syp|syrian pounds|syrian pound
+SZL|Swazi Lilangeni|szl|emalangeni|lilangeni
+TJS|Tajikistani Somoni|tjs|somonis|somoni
+TMT|Turkmenistani Manat|*tmt|turkmenistani manats|turkmenistani manat|turkmen manats|turkmen manat
+TND|Tunisian Dinar|tnd|tunisian dinars|tunisian dinar
+TOP|Tongan Paʻanga|*top|tongan paanga|paanga
+TTD|Trinidad and Tobago Dollar|ttd|trinidad and tobago dollars|trinidad and tobago dollar|trinidad dollars|trinidad dollar
+TWD|New Taiwan Dollar|twd|ntd|nt $|new taiwan dollars|new taiwan dollar|taiwan dollars|taiwan dollar
+TZS|Tanzanian Shilling|tzs|tanzanian shillings|tanzanian shilling
+UAH|Ukrainian Hryvnia|uah|₴|грн|ukrainian hryvnias|ukrainian hryvnia|hryvnias|hryvnia|hryvnya|hryvna
+UGX|Ugandan Shilling|ugx|ugandan shillings|ugandan shilling
+UYU|Uruguayan Peso|uyu|uruguayan pesos|uruguayan peso
+UZS|Uzbekistani Som|uzs|uzbekistani soms|uzbekistani som|uzbek soms|uzbek som
+VES|Venezuelan Bolívar|ves|venezuelan bolivars|venezuelan bolivar|bolivares|bolivars
+VND|Vietnamese Đồng|vnd|₫|vietnamese dong|*dong
+VUV|Vanuatu Vatu|vuv|vatu
+WST|Samoan Tala|wst|samoan tala|tala
+XAF|Central African CFA Franc|xaf|central african cfa francs|central african cfa franc
+XCD|East Caribbean Dollar|xcd|east caribbean dollars|east caribbean dollar|ec $
+XCG|Caribbean Guilder|xcg|caribbean guilders|caribbean guilder
+XOF|West African CFA Franc|xof|west african cfa francs|west african cfa franc|cfa francs|cfa franc
+XPF|CFP Franc|xpf|cfp francs|cfp franc
+YER|Yemeni Rial|yer|yemeni rials|yemeni rial
+ZMW|Zambian Kwacha|zmw|zambian kwachas|zambian kwacha
+ZWG|Zimbabwe Gold|zwg|zimbabwe gold
+"""
+/// Signs that everyone knows. Other amounts end in their code.
+priv const MONEY_SIGNS: str = "EUR € USD $ GBP £ JPY ¥ INR ₹ KRW ₩ TRY ₺ ILS ₪ THB ฿ UAH ₴ RUB ₽ VND ₫"
+/// Money that became the euro, and how much of it one euro is for good.
+priv const OLD_MONEY: str = "BGN 1.95583 HRK 7.5345"
+/// Amounts of these have no cents.
+priv const WHOLE_MONEY: str = "JPY KRW ISK IDR HUF BIF CLP DJF GNF KMF PYG RWF UGX VND VUV XAF XOF XPF"
+/// These have a thousand of them.
+priv const FINE_MONEY: str = "BHD JOD KWD LYD OMR TND"
+
+pub fn Rates.of(k: Rates, code: str) -> Option<Rate> {
+    for e in k.each { if e.code == code { return .Some(e.clone()) } }
+    let old = OLD_MONEY.split(" ")
+    if old.find_index(|x| x == code) is .Some(i) { .Some(Rate { code: code.clone(), per_euro: std.num.parse_f64(old[i + 1u64]) ?? 1.0, day: 0 }) } else { .None }
+}
+
+/// The latest day that any of the rates is from.
+pub fn Rates.day(k: Rates) -> i64 {
+    let last: i64 = 0
+    for e in k.each { if e.day > last { last = e.day } }
+    last
+}
+
+/// `v` with `usual` places, or with as many as it takes to show `most` digits when it is small.
+priv fn places_text(v: f64, usual: u8, small: f64, most: u8) -> str {
+    let size = std.f64.abs(v)
+    let places = usual
+    if size > 0.0 && size < small {
+        places = most
+        while size < 0.1 && places < 15u8 {
+            size *= 10.0
+            places += 1
+        }
+    }
+    let out = ""
+    std.text.push_f64(mut out, std.f64.abs(v), places)
+    // 0.05 and not 0.0500
+    let end = out.len()
+    while places > usual && out.byte(end - 1u64) == 48u8 {
+        end -= 1
+        places -= 1
+    }
+    // What has no places has no point either.
+    if out.byte(end - 1u64) == 46u8 { end -= 1 }
+    out[0u64..end].clone()
+}
+
+priv fn exchanged_text(v: f64, code: str) -> str {
+    let digits = grouped(places_text(v, if WHOLE_MONEY.split(" ").contains(code) { 0u8 } else if FINE_MONEY.split(" ").contains(code) { 3u8 } else { 2u8 }, 0.1, 3u8))
+    // So little that only zeros show is not less than nothing.
+    let minus = if v < 0.0 && std.bytes.of_str(digits).any(|b| b > 48u8 && b < 58u8) { "-" } else { "" }
+    let signs = MONEY_SIGNS.split(" ")
+    if signs.find_index(|x| x == code) is .Some(i) { "$minus${signs[i + 1u64]}$digits" } else { "$minus$digits $code" }
+}
+
+/// Whether it is the euro, or money that became the euro.
+priv fn is_euro(code: str) -> bool { code == "EUR" || OLD_MONEY.contains(code) }
+
+/// What the exchange comes to, or `None` when there is no rate for one of the two.
+pub fn exchanged(x: Exchange, k: Rates, m: Moment) -> Option<Answer> {
+    let .Some(a) = k.of(x.from) else { return .None }
+    let .Some(b) = k.of(x.to) else { return .None }
+    let v = x.amount * x.each / a.per_euro * b.per_euro
+    if !std.f64.is_finite(v) || std.f64.abs(v) >= 1.0e15 { return .None }
+    let text = if x.until is .Some(end) { "${exchanged_text(v, x.to)}–${exchanged_text(end / a.per_euro * b.per_euro, x.to)}" } else { exchanged_text(v, x.to) }
+    let rate = b.per_euro / a.per_euro
+    let told = grouped(places_text(rate, if rate >= 100.0 { 2u8 } else { 4u8 }, 1.0, 4u8))
+    let copy = text.replace(",", "")
+    let shown = "$text${x.per}"
+    if x.from == x.to { return .Some(Answer { text: shown, note: "", copy }) }
+    if is_euro(x.from) && is_euro(x.to) { return .Some(Answer { text: shown, note: "1 ${x.from} = $told ${x.to}", copy }) }
+    // The two can be from different days. The answer is only as new as the older one. A euro is always a euro.
+    let from = if is_euro(x.from) { b.day } else if is_euro(x.to) { a.day } else { std.num.min(a.day, b.day) }
+    let day = if civil(from).year == civil(local_day(m)).year { short_day(from, m) } else { "${short_day(from, m)}, ${civil(from).year}" }
+    .Some(Answer { text: shown, note: "1 ${x.from} = $told ${x.to} · Frankfurter, $day", copy })
+}
+
+// What Frankfurter sends
+
+/// `2026-12-24` as a day.
+priv fn day_written(text: str) -> Option<i64> {
+    let parts = text.split("-")
+    if text.len() != 10u64 || parts.len() != 3u64 { return .None }
+    for p in parts { if !all_digits(p) { return .None } }
+    day_of(std.num.parse_i64(parts[0]) ?? 0, std.num.parse_i64(parts[1]) ?? 0, std.num.parse_i64(parts[2]) ?? 0)
+}
+
+priv fn rate_written(text: str) -> Option<f64> {
+    if text.len() == 0u64 || text.len() > 20u64 || !is_digit(text.byte(0u64)) { return .None }
+    for i in 0..text.len() { if !is_digit(text.byte(i)) && text.byte(i) != 46u8 { return .None } }
+    let .Some(v) = (try std.num.parse_f64(text)).ok() else { return .None }
+    if std.f64.is_finite(v) && v > 0.0 { .Some(v) } else { .None }
+}
+
+priv fn is_code(text: str) -> bool {
+    if text.len() != 3u64 { return false }
+    for i in 0..3u64 { if text.byte(i) < 65u8 || text.byte(i) > 90u8 { return false } }
+    true
+}
+
+priv fn rate_of(row: std.json.Cursor) -> Option<Rate> {
+    let got: Option<Rate> = try {
+        let code = row.opt_str("quote")? ?? ""
+        let day = day_written(row.opt_str("date")? ?? "")
+        let rate: Option<f64> = if row.get_field("rate")? is .Some(n) { rate_written(std.text.from_utf8_slice(n.raw()?) ?? "") } else { .None }
+        if (row.opt_str("base")? ?? "") != "EUR" || !is_code(code) { .None } else if day is .Some(d) && rate is .Some(v) { .Some(Rate { code, per_euro: v, day: d }) } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    got
+}
+
+priv fn read_table(text: str) -> Vec<Rate> fails { std.json.Bad } {
+    let out: Vec<Rate> = []
+    let body = without_mark(text)
+    let docs = std.json.Cursor.new(body)
+    let .Some(list) = docs.next_doc()? else { return out }
+    // Whatever follows would mean that this is something else.
+    let ahead = std.json.Cursor.new(body)
+    let _ = ahead.next_doc()?
+    if ahead.next_doc()? is .Some(_) || !(list.kind()? is .Array) { return out }
+    let known: Set<str> = Set.new<str>()
+    for line in MONEY_NAMES.lines() { let _ = known.insert(line.split("|")[0].clone()) }
+    while list.next_elem()? is .Some(row) {
+        if !(row.kind()? is .Object) { continue }
+        // Metals and coins of the internet are in the table too. A code that comes twice counts once.
+        if rate_of(row) is .Some(r) { if known.remove(r.code) { out.push(r) } }
+    }
+    out
+}
+
+/// The rates in the table that Frankfurter sends. `None` for anything else, and for one that was cut off. A currency
+/// whose rate is no number is left out.
+pub fn parse_rates(text: str) -> Option<Vec<Rate>> {
+    if text.len() > MAX_RATES { return .None }
+    let out = try { read_table(text)? } catch { std.json.Bad { .. } => [] }
+    // Without the dollar something is wrong. The euro may be left out, being the same each day.
+    let .Some(usd) = out.find_index(|o| o.code == "USD") else { return .None }
+    if out.find_index(|o| o.code == "EUR") is .None { out.push(Rate { code: "EUR", per_euro: 1.0, day: out[usd].day }) }
+    .Some(out)
+}
+
+// When to ask
+
+pub fn time_for_rates(s: State, now: i64) -> bool {
+    s.prefs.currency && !s.rates.asking && (now >= s.rates.next || s.rates.next - now > RATES_LAST_S)
+}
+
+/// Take Frankfurter's answer, `""` when none came. The rates from before stay until there are others.
+pub fn heard_rates(mut s: State, answer: str, now: i64) {
+    s.rates.asking = false
+    s.dirty = true
+    if parse_rates(answer) is .Some(got) {
+        s.rates.each = got
+        s.rates.failed = 0
+        s.rates.next = now + RATES_LAST_S
+        rebuild_around(mut s)
+    } else {
+        s.rates.failed += 1
+        // An hour, then two, then four
+        s.rates.next = now + 3600 * match s.rates.failed {
+            1 => 1
+            2 => 2
+            _ => 4
+        }
+    }
+}
+
+// The file
+
+/// The rates as they are kept. When to ask next is kept too, or each start would ask again.
+pub fn write_rates(k: Rates) -> str {
+    let out = "# Exchange rates from Frankfurter: what one euro is, and the day that is from. Turning off Convert currencies in Settings deletes this file.\nnext\t${k.next}\nfailed\t${k.failed}\n"
+    for e in k.each {
+        let c = civil(e.day)
+        out.push("${e.code}\t")
+        std.text.push_f64(mut out, e.per_euro, 8u8)
+        out.push("\t${c.year}-${two(c.month)}-${two(c.day)}\n")
+    }
+    out
+}
+
+/// What `write_rates` wrote. A damaged file is as good as none.
+pub fn read_rates(text: str) -> Option<Rates> {
+    if text.len() > MAX_RATES { return .None }
+    let out = Rates {}
+    for line in text.lines() {
+        if line.len() == 0u64 || line.starts_with("#") { continue }
+        let parts = line.split("\t")
+        match parts[0] {
+            "next" | "failed" => {
+                if parts.len() != 2u64 { return .None }
+                let .Some(n) = (try std.num.parse_i64(parts[1])).ok() else { return .None }
+                if n < 0 || n > 100000000000 { return .None }
+                if parts[0] == "next" { out.next = n } else { out.failed = n }
+            }
+            _ => {
+                if parts.len() != 3u64 || !is_code(parts[0]) { return .None }
+                let .Some(v) = rate_written(parts[1]) else { return .None }
+                let .Some(day) = day_written(parts[2]) else { return .None }
+                out.each.push(Rate { code: parts[0].clone(), per_euro: v, day })
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Write the file for the user alone to read, whole or not at all.
+fn save_rates(k: Rates) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = own_path(RATES_FILE)
+    if path.len() == 0u64 || (try std.sys.Fs.make_dir_all(config_dir())) is .Err { return false }
+    let stale = "$path.half"
+    // One that was left behind by an older Bloodcast may be readable for others.
+    if (std.sys.Fs.exists(stale) ?? false) && (try std.sys.Fs.remove(stale)) is .Err { return false }
+    let real: str = std.sys.Fs.resolve(path) ?? path
+    let (pid, nonce) = std.sys.Fs.temp_seed(RATES_FILE)
+    let half = "${parent_of(real)}/.${file_name(real)}.$pid-$nonce.half"
+    let opened = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(half), .CreateNew, 384u32)
+    let whole = match move opened {
+        .Err(_) => false
+        .Ok(fd) => {
+            let wrote = try std.sys.Fs.write_all(fd, write_rates(k))
+            let closed = try std.sys.Fs.close(move fd)
+            wrote is .Ok && closed is .Ok
+        }
+    }
+    if whole && (try std.sys.Fs.rename(half, real)) is .Ok { return true }
+    match try std.sys.Fs.remove_os(std.path.OsPath.from_str(half)) { .Ok(_) => {}, .Err(_) => {} }
+    false
+}
+
+/// Read the file once the switch is on, or delete it once it is off.
+fn settle_rates(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    s.rates.settled = true
+    if !s.prefs.currency {
+        let path = own_path(RATES_FILE)
+        // Until it is gone, the next turn tries again.
+        if path.len() > 0u64 {
+            let gone = true
+            for one in [path.clone(), "$path.half"] {
+                if (std.sys.Fs.exists(one) ?? false) && (try std.sys.Fs.remove(one)) is .Err { gone = false }
+            }
+            let dir = config_dir()
+            let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+            for e in entries {
+                if e.name.starts_with(".${RATES_FILE}.") && e.name.ends_with(".half") && (try std.sys.Fs.remove("$dir/${e.name}")) is .Err { gone = false }
+            }
+            s.rates.settled = gone
+        }
+        return
+    }
+    if load_own(RATES_FILE) is .Ready(text) {
+        if read_rates(text) is .Some(k) {
+            s.rates.each = k.each.clone()
+            s.rates.next = k.next
+            s.rates.failed = k.failed
+            rebuild_around(mut s)
+            s.dirty = true
+        }
+    }
+}
+
+/// Forget the rates when the switch moved, in Settings or in the file.
+pub fn switch_rates(mut s: State) { s.rates = Rates { asking: s.rates.asking } }
+
+/// Ask when it is time, and take the answer when it is there.
+fn poll_rates(mut s: State, now: i64) needs { Native, std.sys.Fs, std.sys.Env } {
+    // The self-check never goes online, and never touches the user's files.
+    if s.sandbox { return }
+    if !s.rates.settled { settle_rates(mut s) }
+    if s.rates.asking {
+        let bytes = Vec.filled<u8>(MAX_RATES, 0u8)
+        let n = Native.rates(mut bytes)
+        if n < 0 { return }
+        if !s.prefs.currency {
+            // It was turned off meanwhile.
+            s.rates.asking = false
+            return
+        }
+        heard_rates(mut s, std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "", now)
+        let _ = save_rates(s.rates)
+    } else if time_for_rates(s, now) {
+        s.rates.asking = true
+        s.dirty = true
+        Native.ask_rates(RATES_URL)
+    }
+}
+
+// What is shown
+
+/// These are units as well: `5 pounds in` can go on with `kg`.
+priv const ALSO_UNITS: str = "pound pounds cup"
+
+/// What is typed so far of a question that has everything but its last word, such as `200 uah in` or `$20 + 15% to e`:
+/// the amount, its currency, and the start of the word.
+priv fn half_asked(query: str) -> Option<(f64, str, str)> {
+    let q = "${unasked(query)} "
+    if q.len() > MAX_ASKED { return .None }
+    let at: u64 = 0
+    let said = ""
+    for sep in [" to ", " in ", " into "] {
+        let from: u64 = 0
+        while find_ci(sep, q, from) is .Some(i) {
+            if i > at {
+                at = i
+                said = q[i + sep.len()..].trim()
+            }
+            from = i + 1u64
+        }
+    }
+    let have = q[0u64..at].trim()
+    if !has_digit(have) || ALSO_UNITS.split(" ").contains(lower_word(have.split(" ")[have.split(" ").len() - 1u64])) { return .None }
+    // Any other currency tells what is there.
+    let x = asked_money("$have to usd") ?? asked_money("$have to eur")?
+    .Some((x.amount, x.from, plain(lower_word(said))))
+}
+
+/// The key under which it is remembered how often a currency was converted to.
+pub const MONEY_KEY: str = "money:"
+
+/// The currencies that a half-typed question can go on with, each with its answer: the ones used most first.
+pub fn money_choices(s: State, typed: str, score: i64) -> Vec<ResultItem> {
+    if !s.prefs.currency || s.rates.each.len() == 0u64 { return [] }
+    let several = several_money(s, typed, score)
+    if several.len() > 0u64 { return several }
+    let .Some((amount, from, said)) = half_asked(said_numbers(typed, s.style)) else { return [] }
+    let m = moment_of(s)
+    let fit: Vec<(bool, f64, ResultItem)> = []
+    for line in MONEY_NAMES.lines() {
+        let names = line.split("|")
+        let code = names[0]
+        let by_code = lower_word(code).starts_with(said)
+        let name = plain(lower_word(names[1]))
+        if !by_code && !name.starts_with(said) && !name.contains(" $said") && !names.any(|n| n.starts_with(said)) { continue }
+        let .Some(x) = exchange(amount, from, code) else { continue }
+        let .Some(a) = exchanged(x, s.rates, m) else { continue }
+        let key = "$MONEY_KEY$code"
+        fit.push((by_code, heat_of(s.habits, key, s.now), ResultItem { kind: .Currency, title: "${a.text} · ${names[1]}", note: code.clone(), payload: "equals", action: .Copy(a.copy.clone()), key, section: "Currencies" }))
+    }
+    // The order of the table stays among the others.
+    fit.sort_by { a, b => if a.0 != b.0 { if a.0 { .Less } else { .Greater } } else if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
+    let out: Vec<ResultItem> = []
+    for f in fit { out.push(ResultItem { score: score - out.len().to_i64(), ..f.2.clone() }) }
+    out
+}
+
+/// What Settings says about it.
+pub fn rates_line(s: State) -> str {
+    let mac = s.os.pick("Mac", "computer")
+    if !s.prefs.currency { return "Gets rates from Frankfurter once a day. What you type stays on this $mac" }
+    let m = moment_of(s)
+    let from = if s.rates.each.len() > 0u64 { "Rates from Frankfurter, ${date_text(s.rates.day(), m)}" } else { "" }
+    if s.rates.asking && from.len() == 0u64 { return "Getting the rates…" }
+    if s.rates.failed > 0 { return if from.len() > 0u64 { "$from. No newer ones came yet" } else { "Could not reach Frankfurter. Trying again later" } }
+    if from.len() > 0u64 { from } else { "Getting the rates…" }
+}
+
+fn money_answer(a: Answer, to: str, score: i64, section: str) -> ResultItem {
+    ResultItem { kind: .Calculator, title: a.text.clone(), note: a.note.clone(), payload: "equals", action: .Copy(a.copy.clone()), score, key: "$MONEY_KEY$to", section: section.clone() }
+}
+
+/// The row for a question about currencies: its answer, or how to get one.
+pub fn money_row(s: State, typed: str, score: i64) -> Option<ResultItem> {
+    let asked = said_numbers(typed, s.style)
+    let .Some(x) = asked_money(asked) else {
+        // €100 + 50 usd
+        if !s.prefs.currency || s.rates.each.len() == 0u64 { return .None }
+        if summed_money(asked, s.rates) is .Some(x) { return .Some(money_answer(exchanged(x, s.rates, moment_of(s))?, x.to, score, "Answer")) }
+        let (v, code, mixed) = coded_sum(asked, s.rates)?
+        if !mixed || code.len() == 0u64 { return .None }
+        let text = sum_text(v, code)
+        return .Some(ResultItem { kind: .Calculator, title: text.clone(), note: "Frankfurter, ${short_day(s.rates.day(), moment_of(s))}", payload: "equals", action: .Copy(text.replace(",", "")), score, section: "Answer" })
+    }
+    if s.prefs.currency && s.rates.each.len() > 0u64 {
+        let .Some(a) = exchanged(x, s.rates, moment_of(s)) else { return .None }
+        return .Some(money_answer(a, x.to, score, "Answer"))
+    }
+    let (title, note) = if !s.prefs.currency { ("Turn On Currency Conversion", "Gets rates from Frankfurter once a day") } else if s.rates.failed > 0 { ("No Exchange Rates Yet", "Could not get them. Trying again later") } else { ("No Exchange Rates Yet", "Getting them now") }
+    .Some(ResultItem { kind: .Command, title, note, payload: "sliders", action: .OpenPage(.Search), score, section: "Settings" })
+}

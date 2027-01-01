@@ -1,0 +1,161 @@
+/// Sheets of paper, and pixels at the resolution of a print: `a4 size`, `210 mm in px at 300 dpi`.
+namespace bloodcast
+
+/// Width and height in meters.
+@derive(Copy)
+priv struct Sheet { wide: f64, high: f64, inches: bool = false }
+
+/// The first sheet of each row. Every other one is the one before it, folded in half.
+priv const SERIES: Vec<(str, f64, f64)> = [("a", 841.0, 1189.0), ("b", 1000.0, 1414.0), ("c", 917.0, 1297.0)]
+/// In inches.
+priv const AMERICAN: Vec<(str, f64, f64)> = [("letter|us letter", 8.5, 11.0), ("legal|us legal", 8.5, 14.0), ("tabloid", 11.0, 17.0), ("ledger", 17.0, 11.0), ("executive", 7.25, 10.5)]
+priv const ENVELOPES: Vec<(str, f64, f64)> = [("dl", 110.0, 220.0)]
+
+/// The sheet called `name`, and whether that can be nothing else: a letter is something else first.
+priv fn sheet_named(name: str) -> Option<(Sheet, bool)> {
+    let n = lower_word(name.trim())
+    for (names, wide, high) in AMERICAN { if n.len() > 0u64 && names.split("|").contains(n) { return .Some((Sheet { wide: wide * 0.0254, high: high * 0.0254, inches: true }, false)) } }
+    for (envelope, wide, high) in ENVELOPES { if n == envelope { return .Some((Sheet { wide: wide / 1000.0, high: high / 1000.0 }, false)) } }
+    if n.len() < 2u64 || n.len() > 3u64 || !n.is_char_boundary(1u64) || !all_digits(n[1u64..]) { return .None }
+    let folds = std.num.parse_u64(n[1u64..]) ?? 99u64
+    if folds > 10u64 || (n.len() == 3u64 && folds < 10u64) { return .None }
+    for (letter, first_wide, first_high) in SERIES {
+        if !n.starts_with(letter) { continue }
+        let wide = first_wide
+        let high = first_high
+        for _ in 0..folds {
+            let half = std.f64.trunc(high / 2.0)
+            high = wide
+            wide = half
+        }
+        return .Some((Sheet { wide: wide / 1000.0, high: high / 1000.0 }, true))
+    }
+    .None
+}
+
+/// `text` without the words that say that a sheet is meant, and whether there were any.
+priv fn without_paper(text: str) -> (str, bool) {
+    let q = text.trim()
+    let said = false
+    for lead in ["paper size of ", "paper size ", "page size ", "size of ", "dimensions of ", "an ", "a "] { if q.len() > lead.len() && eq_ci(q[0u64..q.floor_char_boundary(lead.len())], lead) { q = q[lead.len()..].trim(); said = true } }
+    for tail in [" dimensions", " size", " sheet", " paper", " page", " format", " envelope"] { if q.len() > tail.len() && q.is_char_boundary(q.len() - tail.len()) && eq_ci(q[q.len() - tail.len()..], tail) { q = q[0u64..q.len() - tail.len()].trim(); said = true } }
+    (q, said)
+}
+
+priv fn hundredths(v: f64) -> str { format_value(std.f64.round(v * 100.0) / 100.0) }
+
+/// Two sizes in the unit that is `each` meters long.
+priv fn both_in(s: Sheet, each: f64, name: str) -> str { "${hundredths(s.wide / each)} × ${hundredths(s.high / each)} $name" }
+
+/// The unit called `name` as it is written, and how many meters it has.
+priv fn length_named(name: str) -> Option<(str, f64)> {
+    for u in units() { if u.family == "length" && u.names.any(|n| eq_ci(n, name)) { return .Some((u.names[0].clone(), u.factor)) } }
+    .None
+}
+
+/// `a4 size`, `a3 in mm`, `letter paper`. With `sure`, only what can be nothing else: `a4` alone may be the name of a car.
+pub fn paper_size(query: str, sure: bool) -> Option<Answer> {
+    let named = ["letter", "legal", "tabloid", "ledger", "executive", "dl "].any(|n| find_ci(n, query, 0u64) is .Some(_))
+    if query.len() > 60u64 || (!named && !has_digit(query)) { return .None }
+    if !named {
+        let folded = false
+        for i in 0..query.len() - 1u64 {
+            let b = ascii_lower(query.byte(i))
+            if (b == 97u8 || b == 98u8 || b == 99u8) && is_digit(query.byte(i + 1u64)) { folded = true }
+        }
+        if !folded { return .None }
+    }
+    let asked = unasked(query)
+    let q = asked.trim()
+    let into: Option<(str, f64)> = .None
+    for sep in [" in ", " to "] { if find_ci(sep, q, 0u64) is .Some(at) { if length_named(q[at + sep.len()..].trim()) is .Some(u) {
+        into = .Some(u)
+        q = q[0u64..at].trim()
+        break
+    } } }
+    let across = false
+    let area = false
+    let said = false
+    while true {
+        let (rest, stripped) = without_paper(q)
+        if stripped { q = rest; said = true; continue }
+        if without_words(q, "landscape") is .Some(rest) { q = rest; across = true; continue }
+        if without_words(q, "portrait") is .Some(rest) { q = rest; continue }
+        if without_words(q, "area of|area") is .Some(rest) { q = rest; area = true; continue }
+        break
+    }
+    let (sheet, plain_name) = sheet_named(q)?
+    if area && into is .None { return .Some(Answer { text: "${format_value(rounded(sheet.wide * sheet.high, 100000.0))} m²" }) }
+    let s = if across { Sheet { wide: sheet.high, high: sheet.wide, ..sheet } } else { sheet }
+    if !said && !across && into is .None && (sure || !plain_name) { return .None }
+    let mm = both_in(s, 0.001, "mm")
+    let inches = both_in(s, 0.0254, "in")
+    let (text, note) = if into is .Some(u) { (both_in(s, u.1, u.0), if u.0 == "in" { mm } else { inches }) } else if s.inches { (inches, mm) } else { (mm, inches) }
+    .Some(Answer { text, note })
+}
+
+/// `query` without its `at 300 dpi`, and how many dots those are to an inch.
+priv fn without_dots(query: str) -> Option<(str, f64)> {
+    let words = said_words(query)
+    let at = words.find_index(|w| ["dpi", "ppi"].any(|d| w.len() >= 3u64 && eq_ci(w[w.floor_char_boundary(w.len() - 3u64)..], d)))?
+    let from = at
+    let number = words[at][0u64..words[at].len() - 3u64].clone()
+    if number.len() == 0u64 {
+        if at == 0u64 { return .None }
+        from = at - 1u64
+        number = words[from].clone()
+    }
+    if !all_digits(number) || number.len() > 5u64 { return .None }
+    let dots = std.num.parse_f64(number) ?? return .None
+    let lead = if from > 0u64 && among(words[from - 1u64], "at|@|with") { from - 1u64 } else { from }
+    if dots < 1.0 { return .None }
+    .Some((std.text.join([joined_words(words, 0u64, lead), joined_words(words, at + 1u64, words.len())], " ").trim(), dots))
+}
+
+/// The one or two sizes in `text`, such as `10 x 15 cm`: in meters, or in pixels when the last says so.
+priv fn sizes_in(text: str) -> Option<(Vec<f64>, bool)> {
+    let (name, _) = without_paper(text)
+    if sheet_named(name) is .Some(s) { return .Some(([s.0.wide, s.0.high], false)) }
+    let all = units()
+    let parts: Vec<str> = [p.trim() for p in lower_word(text).replace("*", "x").replace("pixels", "p").replace("pixel", "p").replace("px", "p").replace("x", "\t").split("\t")]
+    if parts.len() > 2u64 { return .None }
+    let last = parts[parts.len() - 1u64].clone()
+    let unit = last[number_end(last, 0u64)..].trim()
+    // 4x6 is a print in inches.
+    if unit.len() == 0u64 && parts.len() == 2u64 && parts.all(|p| side(p) is .Some(_)) { unit = "in" }
+    let dots = unit == "p"
+    if unit.len() == 0u64 { return .None }
+    let out: Vec<f64> = []
+    for p in parts {
+        let end = number_end(p, 0u64)
+        let own = p[end..].trim()
+        if end == 0u64 || (own.len() > 0u64 && dots && own != "p") { return .None }
+        let v = if dots { sum_of("=${p[0u64..end]}")? } else { (quantity(all, "length", if own.len() == 0u64 { "$p $unit" } else { p })?).value }
+        if v <= 0.0 { return .None }
+        out.push(v)
+    }
+    .Some((out, dots))
+}
+
+/// `210 mm in px at 300 dpi`, `a4 at 300 dpi`, and back with `2480 px at 300 dpi in mm`.
+pub fn printed_dots(query: str) -> Option<Answer> {
+    if query.len() > 80u64 || (find_ci("dpi", query, 0u64) is .None && find_ci("ppi", query, 0u64) is .None) { return .None }
+    let (rest, dots) = without_dots(unasked(plain_marks(query)))?
+    let unit = ""
+    // The last one, because an inch is an `in` too.
+    for sep in [" in ", " to "] {
+        let from: u64 = 0
+        while find_ci(sep, rest, from) is .Some(at) {
+            from = at + 1u64
+            let named = rest[at + sep.len()..].trim()
+            if length_named(named) is .Some(_) || among(named, "px|pixel|pixels") { unit = named.clone(); rest = rest[0u64..at].trim(); break }
+        }
+        if unit.len() > 0u64 { break }
+    }
+    let (sizes, in_dots) = sizes_in(rest)?
+    let to_dots = !in_dots
+    if unit.len() > 0u64 && among(unit, "px|pixel|pixels") != to_dots { return .None }
+    let (name, each) = if to_dots { ("px", 0.0254 / dots) } else { length_named(if unit.len() > 0u64 { unit } else { "cm" })? }
+    let shown: Vec<str> = [if to_dots { format_value(std.f64.round(v / each)) } else { hundredths(v * 0.0254 / dots / each) } for v in sizes]
+    .Some(Answer { text: "${std.text.join(shown, " × ")} $name", copy: "" })
+}

@@ -1,0 +1,126 @@
+/// Sums, units, money and shares as they are said in the languages of `Speech`: 70 Kilo in Pfund, 20 % de 350, raíz cuadrada de 16.
+namespace bloodcast
+
+/// What else a sum may have in it as it is.
+priv const KEPT_IN_SUMS: str = "+|-|*|x|/|^|(|)|=|%|°|sqrt|sin|cos|tan|asin|acos|atan|log|ln|abs|mod|dpi|ppi|hex|pi|psi|mpa|kpa|kwh|gbps|mbps"
+
+/// Read the name of money or of a unit.
+pub fn Spoken.measure(mut q: Spoken, s: Speech) -> Option<str> {
+    if q.named(s, "money") is .Some(code) { return .Some(code) }
+    if q.named(s, "units") is .Some(unit) { return .Some(unit) }
+    let word = q.next(0u64)
+    if word.len() == 0u64 || english_of(s.list("joints"), word) is .Some(_) || (s.role("common").contains(word) && !has_digit(q.words[if q.at > 0u64 { q.at - 1u64 } else { 0u64 }])) { return .None }
+    if !is_measure(word) { return .None }
+    q.at += 1
+    .Some(q.own[q.at - 1u64].clone())
+}
+
+/// Units that are written the same in all of these languages.
+priv const SHARED_UNITS: str = "km|m|cm|mm|nm|mi|ft|yd|kg|g|mg|lb|lbs|oz|t|l|ml|cl|dl|hl|m²|m2|km²|km2|cm²|cm2|m³|m3|ha|°c|°f|c|f|k|kw|hp|bar|pa|hpa|psi|kpa|mpa|j|kj|kcal|cal|kwh|wh|w|v|a|kb|mb|gb|tb|kib|mib|gib|tib|bit|byte|bytes|mbit|gbit|min|s|h|km/h|mph|m/s|px|pt|em|rem"
+
+/// Whether `word` is a unit or the code or the sign of money in every language: km, usd, €.
+priv fn is_measure(word: str) -> bool { among(word, "€|$|£|¥") || among(word, SHARED_UNITS) || (word.len() == 3u64 && find_ci("|$word|", MONEY_NAMES, 0u64) is .Some(_)) }
+
+/// `amount`, such as `1 kg`, or a half more when that is what follows: un kilo et demi.
+priv fn Spoken.and_half(mut q: Spoken, s: Speech, amount: str) -> str {
+    let at = amount.find(" ") ?? 0u64
+    if all_digits(amount[0u64..at]) && q.takes(s, "and_half") { "${amount[0u64..at]}.5${amount[at..]}" } else { amount.clone() }
+}
+
+/// Read half of a unit: ein halber Liter, un demi-litre, medio millón de euros.
+priv fn Spoken.half_amount(mut q: Spoken, s: Speech) -> Option<str> {
+    let start = q.at
+    if q.named(s, "numbers") is .Some(n) && n != "1" { q.at = start }
+    if q.takes(s, "half") {
+        let scale = q.named(s, "scales")
+        let _ = q.takes(s, "of")
+        let unit = q.measure(s)
+        if scale is .Some(_) || unit is .Some(_) { return .Some("0.5 ${scale ?? ""} ${unit ?? ""}".trim().replace("  ", " ")) }
+    }
+    q.at = start
+    .None
+}
+
+/// Read an amount with its unit or money: 70 kg, 2 Millionen Euro, € 50.
+pub fn Spoken.amount(mut q: Spoken, s: Speech) -> Option<str> {
+    let start = q.at
+    if among(q.next(0u64), "€|$|£|¥") && has_digit(q.next(1u64)) {
+        let sign = q.next(0u64)
+        q.at += 1
+        if q.number(s) is .Some(n) { return .Some("$sign$n") }
+        q.at = start
+        return .None
+    }
+    let spelled = !has_digit(q.next(0u64))
+    if spelled { if q.half_amount(s) is .Some(half) { return .Some(half) } }
+    let n = q.number(s)?
+    if q.words[q.at - 1u64].ends_with(",") { return .Some("$n,") }
+    if q.named(s, "scales") is .Some(scale) { n = if scale == "thousand" && all_digits(n) { "${n}000" } else { "$n $scale" } }
+    if n.contains(" ") { n = q.and_half(s, n) }
+    let of = q.at
+    let _ = q.takes(s, "of")
+    if q.measure(s) is .Some(unit) { return .Some(q.and_half(s, "$n $unit")) }
+    q.at = of
+    // Ein is more often a word than a number.
+    if spelled && n == "1" {
+        q.at = start
+        return .None
+    }
+    .Some(n)
+}
+
+/// The English of the sum from here on, when every word of it is known.
+priv fn Spoken.parts(mut q: Spoken, s: Speech) -> Option<str> {
+    let out: Vec<str> = []
+    q.open = true
+    let ended = false
+    while !q.done() {
+        ended = false
+        if q.told(s, s.sums) is .Some(got) {
+            out.push(got)
+            continue
+        }
+        if q.share(s) is .Some(share) {
+            out.push(share)
+            continue
+        }
+        if q.amount(s) is .Some(amount) {
+            out.push(amount)
+            continue
+        }
+        // Behind a sign, ein is the number.
+        if out.len() > 0u64 && among(out[out.len() - 1u64], "+|-|*|/") { if q.number(s) is .Some(n) {
+            out.push(n)
+            continue
+        } }
+        if q.measure(s) is .Some(unit) {
+            out.push(unit)
+            continue
+        }
+        let to: Option<str> = if out.len() > 0u64 { q.named(s, "joints") } else { .None }
+        if to is .Some(word) {
+            ended = true
+            out.push(word)
+            continue
+        }
+        if q.takes(s, "finish") { continue }
+        let word = q.next(0u64)
+        if !has_digit(word) && !among(word, KEPT_IN_SUMS) { break }
+        q.at += 1
+        out.push(q.own[q.at - 1u64].clone())
+    }
+    q.open = false
+    if !q.done() || ended || out.len() == 0u64 { .None } else { .Some(std.text.join(out, " ")) }
+}
+
+pub fn Spoken.sum(mut q: Spoken, s: Speech) -> Option<str> {
+    q.at = 0
+    let asks = q.takes(s, "how_much")
+    let from = q.at
+    let .Some(said) = q.parts(s) else {
+        // Was ist 5+3
+        return if asks && has_digit(q.next(0u64)) && from + 1u64 == q.words.len() { .Some(q.typed(from, q.words.len())) } else { .None }
+    }
+    let n = q.words.len()
+    if has_digit(said) || (n - from > 2u64 && !asks) { .Some(said) } else { .None }
+}

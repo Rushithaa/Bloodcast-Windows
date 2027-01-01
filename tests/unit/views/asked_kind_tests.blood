@@ -1,0 +1,32 @@
+namespace bloodcast
+
+/// What Spotlight is asked for `q`: the kind and the words.
+priv fn request_for(q: str, mode: Mode, only: str) -> str {
+    let s = State { mode, query: q.clone(), only: only.clone() }
+    let lines = wanted_files(s).split("\n")
+    if lines.len() == 5u64 { "${lines[1]} ${lines[4]}" } else { "" }
+}
+
+test "a kind that is typed is asked for as the filter is, or as an ending" {
+    let wrong = ""
+    for c in [
+        ("kind:pdf", "- .pdf"), ("taxes kind:pdf", "- taxes .pdf"), ("kind:PDF taxes", "- .pdf taxes"), ("kind:folder taxes", "d taxes"), ("kind:folder", "d "), ("taxes kind:images", "i taxes"), ("kind:movie", "v ")
+        ("kind:", "- kind:"), ("kind:a", "- kind:a"), ("mankind:pdf", "- mankind:pdf"), ("folder taxes", "- folder taxes"), ("taxes", "- taxes")
+    ] { for mode in [Mode.All, Mode.Files] { if request_for(c.0, mode, "") != c.1 { wrong.push("${c.0}: ${request_for(c.0, mode, "")}; ") } } }
+    assert wrong == ""
+    assert request_for("taxes", .Files, "i") == "i taxes" && request_for("kind:pdf", .Files, "t") == "t .pdf" && request_for("kind:folder a", .Files, BY_TEXT) == "w kind:folder a"
+}
+
+test "what was found stays while it is of the kind that is typed" {
+    let wrong = ""
+    for c in [
+        ("kind:pdf taxes", "Taxes.pdf", "t", true, true), ("kind:pdf taxes", "Taxes.txt", "t", false, true), ("kind:folder taxes", "Taxes 2026", "d", true, true), ("kind:folder taxes", "Taxes.txt", "t", false, true)
+        ("folder taxes", "Taxes 2026", "d", true, true), ("taxes folder", "Taxes", "d", true, true), ("folder taxes", "Taxes.txt", "t", false, false), ("new folder", "New Folder", "d", true, true)
+        ("new folder", "new folder.txt", "t", true, true), ("folder", "Taxes", "d", false, false), ("taxes", "Taxes 2026", "d", true, false), ("taxes", "taxes.txt", "t", true, true)
+    ] {
+        let f = Found { path: "/a/${c.1}", kind: c.2.clone() }
+        if still_fits(plain(c.0), f) != c.3 { wrong.push("${c.0} fits ${c.1}; ") }
+        if is_asked_for(plain(c.0), f) != c.4 { wrong.push("${c.0} means ${c.1}; ") }
+    }
+    assert wrong == ""
+}

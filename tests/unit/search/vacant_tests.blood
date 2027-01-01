@@ -1,0 +1,183 @@
+namespace bloodcast
+
+priv const SEEDS: str = "name Seeds\nversion 1.0.0\nneeds internet seeds.example.org\ncommand all All Seeds\ncommand find Find Seeds\nlive\n"
+priv const MS: u64 = 1000000
+
+priv fn with_seeds(command: str) -> State {
+    let s = State { own_dir: "/private/example" }
+    if read_extension("seeds", SEEDS) is .Some(e) { s.extensions = [e] }
+    enter(mut s, .Extension)
+    enter_extension(mut s, ExtensionPlace { extension: "seeds", command: command.clone(), title: "Seeds" }, false)
+    restart(mut s)
+    s
+}
+
+test "what comes from the web at once never says that it is loading, and what takes longer does" {
+    let s = with_seeds("all")
+    mind_waiting(mut s, true, 1000u64 * MS)
+    mind_waiting(mut s, true, 1290u64 * MS)
+    assert !s.waits.slow && coming(s) && spoken(s) == ""
+    s.dirty = false
+    mind_waiting(mut s, true, 1300u64 * MS)
+    assert s.dirty && s.waits.slow && coming(s) && spoken(s) == "Loading…"
+    // Nobody needs it once the rows are there, and the next one is given its time again.
+    take_told(mut s, asked_of(s), "row Oak\nrow Elm\n", 0u64, false)
+    s.dirty = false
+    mind_waiting(mut s, true, 1400u64 * MS)
+    assert s.dirty && !s.waits.slow && s.waits.since == 0u64
+}
+
+test "rows that are still there wait longer for the word, and rows that are only made anew never have it" {
+    let s = with_seeds("find")
+    take_told(mut s, asked_of(s), "row Oak\nagain 5\n", 0u64, false)
+    s.extending.stale = true
+    mind_waiting(mut s, true, 1000u64 * MS)
+    assert s.waits.since == 0u64
+    update(mut s, .SetQuery("elm"))
+    assert s.results.len() == 1u64
+    mind_waiting(mut s, true, 2000u64 * MS)
+    mind_waiting(mut s, true, 2700u64 * MS)
+    assert !s.waits.slow
+    mind_waiting(mut s, true, 2800u64 * MS)
+    assert s.waits.slow
+    // Nobody looks at a closed window.
+    mind_waiting(mut s, false, 2900u64 * MS)
+    assert !s.waits.slow
+}
+
+test "the ring that says that something is on its way moves nothing" {
+    let s = with_seeds("find")
+    take_told(mut s, asked_of(s), "row Oak\nrow Elm\n", 0u64, false)
+    let before = shown(s)
+    s.waits.slow = true
+    let after = shown(s)
+    let hint = main_id().child("header").child("search_row").child("ring")
+    assert before.rect_of(hint) is .None && after.rect_of(hint) is .Some(_)
+    for i in 0u64..2u64 { assert before.rect_of(list_id().index(i)) == after.rect_of(list_id().index(i)) }
+    let (a, b) = (before.rect_of(search_id()) ?? ui.Rect.zero(), after.rect_of(search_id()) ?? ui.Rect.zero())
+    assert a.x == b.x && a.y == b.y && a.h == b.h && b.w < a.w
+}
+
+test "Return asks an extension again that failed" {
+    let s = with_seeds("all")
+    assert empty_does(s) == ""
+    take_told(mut s, asked_of(s), "nothing The site does not answer\n", 1u64, false)
+    assert empty_does(s) == "Try Again" && key_hints(s)[0] == ("↩", "Try Again")
+    update(mut s, .ActivateSelected)
+    assert coming(s) && empty_does(s) == "" && s.extending.answered == "" && is_extending(s)
+    // One that found nothing did not fail.
+    take_told(mut s, asked_of(s), "nothing No seeds\n", 0u64, false)
+    assert empty_does(s) == "" && empty_subtitle(s) == "No seeds"
+    take_told(mut s, asked_of(s), "row Oak\n", 0u64, false)
+    update(mut s, .SetQuery("zz"))
+    assert empty_title(s) == "No results" && empty_subtitle(s) == "Nothing here matches “zz”"
+}
+
+test "the marketplace shows nothing until it knows, and can be asked again when it could not be reached" {
+    let s = State {}
+    update(mut s, .SetMode(.Market))
+    // It is only asked a moment after the view opens. Until then it must not say that there is none.
+    assert coming(s) && spoken(s) == ""
+    s.market.opened = true
+    s.market.place = "https://example.org"
+    s.market.work = .Read
+    assert coming(s)
+    mind_waiting(mut s, true, 1000u64 * MS)
+    mind_waiting(mut s, true, 1300u64 * MS)
+    assert s.waits.slow
+    s.market.work = .Idle
+    s.market.failed = true
+    s.market.next = 5000
+    assert !coming(s) && empty_title(s) == "Unavailable" && empty_subtitle(s) == "The list of extensions could not be loaded" && empty_does(s) == "Try Again"
+    update(mut s, .ActivateSelected)
+    assert coming(s) && s.market.next == 0 && !s.market.opened
+}
+
+test "a history without one kind is not an empty history" {
+    let s = State {}
+    update(mut s, .SetMode(.Clipboard))
+    s.only = "link"
+    rebuild(mut s)
+    assert empty_title(s) == "Nothing copied yet" && empty_subtitle(s).starts_with("What you copy")
+    s.paused = true
+    assert empty_subtitle(s).contains("menu bar")
+    s.paused = false
+    s.clipboard = [Clip { text: "words" }]
+    rebuild(mut s)
+    assert s.results.len() == 0u64 && empty_title(s) == "No results" && empty_subtitle(s).starts_with("Showing Links only")
+}
+
+test "a view without anything in it says why, whatever is typed" {
+    let s = State {}
+    update(mut s, .SetMode(.Clipboard))
+    update(mut s, .SetQuery("invoice"))
+    assert empty_title(s) == "Nothing copied yet" && empty_subtitle(s).starts_with("What you copy")
+    s.pane.denied = true
+    assert empty_title(s) == "macOS keeps the clipboard from Bloodcast" && empty_subtitle(s).contains("Paste from Other Apps")
+    s.prefs.clipboard = false
+    assert empty_title(s) == "Clipboard history is off" && empty_subtitle(s).contains("to turn it on in Settings")
+    for (mode, said) in [(Mode.Snippets, "No snippets yet"), (Mode.Projects, "No projects yet"), (Mode.Bookmarks, "No bookmarks found")] {
+        update(mut s, .SetMode(mode))
+        update(mut s, .SetQuery("invoice"))
+        assert empty_title(s) == said && !empty_subtitle(s).contains("invoice")
+    }
+}
+
+test "Return makes the first snippet" {
+    let s = State {}
+    update(mut s, .SetMode(.Snippets))
+    assert s.results.len() == 0u64 && key_hints(s) == [("↩", "New Snippet")]
+    update(mut s, .ActivateSelected)
+    assert s.action is .Ask(_) || is_asking(s)
+    let full = State {}
+    update(mut full, .SetMode(.Snippets))
+    update(mut full, .SetQuery("nothing like it"))
+    assert empty_does(full) == ""
+}
+
+test "a list that a row led to has the way back in front, like a question" {
+    let s = with_seeds("all")
+    assert !leads_back(s)
+    enter_extension(mut s, ExtensionPlace { extension: "seeds", command: "all", title: "Oak", value: "oak" }, true)
+    assert leads_back(s) && lead_does(s) is .Some(does) && does.0 == "Back"
+    update(mut s, .Back)
+    assert is_extending(s) && !leads_back(s)
+}
+
+test "an extension speaks for itself, also where a text of ours begins the same" {
+    let s = with_seeds("all")
+    s.tongue = tongue_of("ar", "0\tSearch \u{1}x1\n0\tNo results\n0\tSeeds", "العربية\t0\t5\t0\t0\nقبل {1}\nلا توجد نتائج\nبذور") ?? Tongue {}
+    assert s.tongue.say("Search Shop").starts_with("قبل")
+    s.extensions[0].commands[0].hint = "Search by leaf, or read all"
+    take_told(mut s, asked_of(s), "nothing Search for a seed\n", 0u64, false)
+    assert said_field_hint(s) == "Search by leaf, or read all" && said_empty_title(s) == "Seeds" && said_empty_subtitle(s) == "Search for a seed"
+    // What Bloodcast says about it is still in the user's language.
+    take_told(mut s, asked_of(s), "", 0u64, false)
+    update(mut s, .SetQuery("zz"))
+    assert said_empty_title(s) == s.tongue.say("No results") && said_empty_title(s) != "No results"
+}
+
+/// How bright a part of a colour from 0 to 1 is.
+priv fn bright(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+
+test "quiet words can be read on the light panel" {
+    let panel: f32 = 247.0 / 255.0
+    for (more, least) in [(false, 4.5f32), (true, 7.0f32)] {
+        let ink = panel * (1.0 - quiet_share(more).1)
+        assert (bright(panel) + 0.05) / (bright(ink) + 0.05) >= least
+    }
+}
+
+test "the glass gives way to a Return that finds nothing to do, and to no other" {
+    let s = with_seeds("all")
+    // Still on its way.
+    update(mut s, .ActivateSelected)
+    assert !s.waits.nudge
+    take_told(mut s, asked_of(s), "row Oak\nrow Elm\n", 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert !s.waits.nudge
+    update(mut s, .SetQuery("zzz"))
+    assert s.results.len() == 0u64
+    update(mut s, .ActivateSelected)
+    assert s.waits.nudge
+}

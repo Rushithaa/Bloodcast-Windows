@@ -1,0 +1,159 @@
+/// Questions typed in Romanian: cronometru 10 minute, amintește-mi mâine la 9 să sun, ora în Tokyo. Each becomes the English one
+/// that Bloodcast answers, and only when all of it is understood. Letters may be typed without their marks.
+namespace bloodcast
+
+/// What stands before the `=` of the entry in `list` that has `said` behind it.
+priv fn english_of(list: str, said: str) -> Option<str> {
+    if said.len() == 0u64 { return .None }
+    let from: u64 = 0
+    while from < list.len() {
+        let at = list.find_from(said, from) ?? break
+        let end = at + said.len()
+        from = at + 1u64
+        while from < list.len() && !list.is_char_boundary(from) { from += 1 }
+        if at == 0u64 || (list.byte(at - 1u64) != 44u8 && list.byte(at - 1u64) != 61u8) || (end < list.len() && list.byte(end) != 44u8 && list.byte(end) != 124u8) { continue }
+        let start = at
+        while start > 0u64 && list.byte(start - 1u64) != 124u8 { start -= 1 }
+        return .Some(list[start..phrase_end(list, start, 61u8)].clone())
+    }
+    .None
+}
+
+/// How a name ends with its article or in the genitive, and what it ends with otherwise: wifi-ul, gradului, României.
+priv const RO_ENDINGS: [(str, str); 8] = [("-ului", ""), ("ului", ""), ("lui", ""), ("-ul", ""), ("ul", ""), ("l", ""), ("ei", "a"), ("ei", "")]
+
+/// The same for a name in any of its forms.
+priv fn english_name(list: str, said: str) -> Option<str> {
+    if english_of(list, said) is .Some(to) { return .Some(to) }
+    for (end, bare) in RO_ENDINGS {
+        if said.len() < end.len() + 3u64 || !said.ends_with(end) { continue }
+        if english_of(list, "${said[0u64..said.len() - end.len()]}$bare") is .Some(to) { return .Some(to) }
+    }
+    .None
+}
+
+pub struct Romanian {
+    /// The words of a question without their marks, and the place of the next one.
+    words: Vec<str>
+    /// As typed, for names.
+    own: Vec<str>
+    at: u64 = 0
+}
+
+/// The word that comes `ahead` words from here, or `""`.
+pub fn Romanian.next(r: Romanian, ahead: u64) -> str { if r.at + ahead < r.words.len() { r.words[r.at + ahead].clone() } else { "" } }
+pub fn Romanian.done(r: Romanian) -> bool { r.at >= r.words.len() }
+pub fn Romanian.text(r: Romanian, from: u64, to: u64) -> str { std.text.join([r.words[i].clone() for i in from..to], " ") }
+pub fn Romanian.rest(r: Romanian) -> str { r.text(r.at, r.words.len()) }
+pub fn Romanian.own_rest(r: Romanian) -> str { joined_words(r.own, r.at, r.own.len()) }
+
+pub fn Romanian.takes_words(mut r: Romanian, phrase: str) -> bool {
+    let n: u64 = 0
+    for part in phrase.split(" ") {
+        if r.next(n) != part { return false }
+        n += 1
+    }
+    r.at += n
+    true
+}
+
+/// Go past the first of `phrases` that comes next. A hyphen may be left out or typed as a space.
+pub fn Romanian.takes(mut r: Romanian, phrases: str) -> bool {
+    for p in phrases.split("|") {
+        if r.takes_words(p) || (p.contains("-") && (r.takes_words(p.replace("-", " ")) || r.takes_words(p.replace("-", "")))) { return true }
+    }
+    false
+}
+
+/// Go past the longest name that comes next and is in `list`.
+pub fn Romanian.named(mut r: Romanian, list: str, most: u64) -> Option<str> {
+    for ahead in 0..most {
+        let n = most - ahead
+        if r.at + n > r.words.len() { continue }
+        if english_of(list, r.text(r.at, r.at + n)) is .Some(to) {
+            r.at += n
+            return .Some(to)
+        }
+    }
+    .None
+}
+
+/// Read 12, 2,5, cinci or treizeci și cinci.
+pub fn Romanian.number(mut r: Romanian) -> Option<str> {
+    let word = r.next(0u64)
+    if word.len() == 0u64 { return .None }
+    if is_digit(word.byte(0u64)) {
+        // a 10-a
+        let bare = without_end(without_end(word, "-a"), "-lea")
+        if !all_digits(bare.replace(".", "").replace(",", "")) { return .None }
+        r.at += 1
+        return .Some(without_end(without_end(bare, ","), "."))
+    }
+    let first = english_of(RO_NUMBERS, word)?
+    r.at += 1
+    if first == "1" && r.takes("suta") { return .Some("100") }
+    if first.len() == 2u64 && first.ends_with("0") && first != "10" && r.next(0u64) == "si" {
+        if english_of(RO_NUMBERS, r.next(1u64)) is .Some(ones) { if ones.len() == 1u64 {
+            r.at += 2
+            return .Some("${first[0u64..1u64]}$ones")
+        } }
+    }
+    .Some(first)
+}
+
+/// The English that `typed` asks, or `None` when it is no Romanian or not understood. `home` is `ro` for whoever reads
+/// Romanian: maine is a state in America otherwise.
+pub fn asked_in_romanian(typed: str, home: str) -> Option<str> {
+    if home != "ro" || typed.len() > 200u64 { return .None }
+    let said = typed.trim()
+    while said.ends_with("?") || said.ends_with(".") || said.ends_with("!") { said = said[0u64..said.len() - 1u64].trim() }
+    let own = said_words(said)
+    let words: Vec<str> = [if is_digit(w.byte(0u64)) || w.len() == 1u64 { lower_word(plain(w)) } else { without_end(lower_word(plain(w)).replace(",", ""), ":") } for w in own]
+    for please in ["te rog", "va rog"] {
+        let n = words.len()
+        if n > 2u64 && "${words[n - 2u64]} ${words[n - 1u64]}" == please {
+            words.truncate(n - 2u64)
+            own.truncate(n - 2u64)
+        }
+    }
+    if words.len() == 0u64 { return .None }
+    let r = Romanian { words, own }
+    let all = r.rest()
+    if english_of(RO_WHOLE, all) is .Some(to) { return .Some(to) }
+    if english_of(RO_ACTIONS, all) is .Some(to) { return .Some(to) }
+    if english_of(RO_NAMES, all) is .Some(to) { return .Some(to) }
+    for i in 0..10u64 {
+        r.at = 0
+        let got = match i {
+            0 => r.note()
+            1 => r.reminder()
+            2 => r.alarm()
+            3 => r.timer()
+            4 => r.wording()
+            5 => r.time_there()
+            6 => r.about_days()
+            7 => r.doing()
+            8 => r.lookup()
+            _ => r.sum()
+        }
+        if got is .Some(to) { return .Some(to) }
+    }
+    if english_of(RO_EMOJI, all) is .Some(to) { return .Some("emoji $to") }
+    r.with_plain_in()
+}
+
+/// `în` is written like this in Romanian only, so the rest may be anything: 255 în hex, salut în base64.
+pub fn Romanian.with_plain_in(r: Romanian) -> Option<str> {
+    let any = false
+    let out: Vec<str> = []
+    for i in 0..r.own.len() {
+        let marked = r.words[i] == "in" && r.own[i].len() > 2u64
+        any = any || marked
+        out.push(if marked { "in" } else { r.own[i].clone() })
+    }
+    let text = std.text.join(out, " ")
+    if any && (has_digit(text) || asked_way(text) is .Some(_)) { .Some(text) } else { .None }
+}
+
+/// The name of an app, a page or an action that begins in Romanian with `word`.
+pub fn begun_in_romanian(word: str) -> Option<str> { if entry_begun(RO_NAMES, word) is .Some(to) { .Some(to) } else { entry_begun(RO_ACTIONS, word) } }

@@ -1,0 +1,203 @@
+/// What the user allows an extension while it runs: an address that they typed themselves, and a device at home that nobody but itself
+/// vouches for. Each is asked once. What was allowed is kept with the secrets, where no program can look, under names that no setting
+/// can have.
+namespace bloodcast
+
+priv const DO_ALLOW: str = "\0allow"
+priv const DO_REFUSE: str = "\0refuse"
+priv const DO_FORGET: str = "\0forget "
+priv const TYPED: str = "internet {typed}"
+/// How the native half says that nobody vouches for a certificate (native/mac/upload.h).
+const UNKNOWN_KEY: u64 = 9495
+
+@derive(Eq)
+pub struct Permit {
+    pub extension: str
+    pub host: str
+    /// The key of the device, or `""` for an address.
+    pub key: str = ""
+    pub allowed: Option<bool> = Option.None
+}
+
+/// Whether `e` may only ask the site of `url` because the user typed it.
+pub fn is_typed(e: Extension, url: str) -> bool {
+    e.needs.contains(TYPED) && !e.settings.any(|x| x.id == "typed") && !may_ask(e, url) && host_to_ask(url) is .Some(_)
+}
+
+/// Whether anything that `w` sends has the name of a secret in it. That never goes to an address that was only typed.
+pub fn names_a_secret(w: Want) -> bool {
+    w.what.contains("{secret:") || w.body.contains("{secret:") || w.with.any(|h| h.contains("{secret:")) || w.parts.any(|p| p.text.contains("{secret:"))
+}
+
+/// The device in the same network that `url` asks with encryption, or `""`. Only such a one can vouch for itself.
+pub fn device_of(url: str) -> str {
+    let host = host_to_ask(url) ?? ""
+    if host.starts_with("http://") { return "" }
+    if in_network(host.split(":")[0u64]) { host } else { "" }
+}
+
+/// What a device that vouches for itself is known by. Its certificate comes as Base64, with or without lines around it. One system
+/// goes by the whole of it, the other by the key in it. `""` when it is none.
+pub fn key_in(said: str, whole: bool) -> str {
+    let bare = std.text.join([l.trim().clone() for l in said.lines() if !l.starts_with("-----")], "")
+    let der = std.enc.base64_decode_vec_with(bare, .Standard, .Lenient) ?? []
+    let part: Option<(u64, u64)> = if whole && der.len() > 0u64 { .Some((0u64, der.len())) } else if whole { .None } else { public_key(der) }
+    let .Some((from, to)) = part else { return "" }
+    std.enc.base64_str(std.crypto.sha256(der.view_of()[from..to]), .Standard)
+}
+
+/// Where the public key stands in a certificate (RFC 5280), with its own head.
+priv fn public_key(der: Vec<u8>) -> Option<(u64, u64)> {
+    let (_, outer, _) = piece_at(der, 0u64)?
+    let (_, at, end) = piece_at(der, outer)?
+    // The version can be left out. Then come number, signature, issuer, time and subject.
+    let (first, _, after) = piece_at(der, at)?
+    if first == 160u8 { at = after }
+    for _ in 0..5 { at = piece_at(der, at)?.2 }
+    let (_, _, stop) = piece_at(der, at)?
+    if stop <= end { .Some((at, stop)) } else { .None }
+}
+
+/// The kind of what begins at `at`, and where its content begins and ends.
+priv fn piece_at(der: Vec<u8>, at: u64) -> Option<(u8, u64, u64)> {
+    if at + 2u64 > der.len() { return .None }
+    let long = der[at + 1u64].to_u64()
+    let from = at + 2u64
+    if long >= 128u64 {
+        let many = long - 128u64
+        if many == 0u64 || many > 3u64 || from + many > der.len() { return .None }
+        long = 0
+        for i in 0u64..many { long = long * 256u64 + der[from + i].to_u64() }
+        from += many
+    }
+    if long > der.len() - from { return .None }
+    .Some((der[at], from, from + long))
+}
+
+/// What the native half is told of the device that `w` asks: the key that was allowed.
+pub fn pin_for(w: Want, secrets: Vec<(str, str)>) -> str {
+    let host = device_of(w.what)
+    if host.len() == 0u64 { return "" }
+    let key = one_of(secrets, "@key.$host")
+    if key.len() > 0u64 { "pin $key" } else { "pin" }
+}
+
+// --- Asking
+
+/// The names of what was allowed, in the lines that are kept with the secrets.
+pub fn allowed_in(hidden: Vec<(str, str)>) -> Vec<str> { [h.0.clone() for h in hidden if h.0.starts_with("@")] }
+
+pub fn asks_permit(s: State) -> bool { is_extending(s) && is_asking(s) && s.asking.what.then is .Permit && s.delivery.permit is .Some(_) }
+
+/// Ask whether the extension of `t` may go on with `host`. It waits for that. Returns false when nobody can be asked.
+fn ask_permit(mut s: State, t: Thinking, host: str, key: str) -> bool {
+    if t.rests || !is_extending(s) || is_asking(s) || extension_place(s).extension != t.extension { return false }
+    // One that asks for its rows again and again would ask this each time.
+    if t.asked.len() > 0u64 && s.extending.refused.contains(host) { return false }
+    // Each letter of an address that is typed would be another one.
+    if key.len() == 0u64 && t.asked.len() > 0u64 && is_live(s) && s.query.trim().len() > 0u64 { return false }
+    s.delivery.permit = .Some(Permit { extension: t.extension.clone(), host: host.clone(), key: key.clone() })
+    s.thinking = Thinking { asks: true, waits: true, held: false, ..t.clone() }
+    let bare = std.text.strip_prefix(host, "http://") ?? host.clone()
+    begin_questions(mut s, Template { name: owner_name(s), then: .Permit }, [Question { key: "permit", name: bare, about: if key.len() > 0u64 { "Nobody vouches for this device. Is it yours?" } else { "Do you want to contact this address?" } }])
+    s.dirty = true
+    true
+}
+
+/// The answers. It can appear while the finger is on its way to Return, so that one does nothing.
+fn permit_rows(s: State, section: str) -> Vec<ResultItem> { account_answers(section, [("Cancel", "", "cross", DO_REFUSE), ("Allow", question(s).name, "check", DO_ALLOW)]) }
+
+fn permit_label(answer: Action) -> str { if answer == Action.Answer(DO_ALLOW) { "Allow" } else { "Cancel" } }
+
+/// Take one of these answers, or the wish to forget all that was allowed. Returns false for every other.
+fn takes_permit(mut s: State, answer: str) -> bool {
+    if answer.starts_with(DO_FORGET) {
+        s.delivery.forgets = answer[DO_FORGET.len()..].clone()
+        return true
+    }
+    if !asks_permit(s) || !(answer == DO_ALLOW || answer == DO_REFUSE) { return false }
+    if s.delivery.permit.clone() is .Some(p) { s.delivery.permit = .Some(Permit { allowed: .Some(answer == DO_ALLOW), ..p }) }
+    end_questions(mut s)
+    s.dirty = true
+    true
+}
+
+/// For the menu of an extension.
+fn add_forget(mut items: Vec<MenuItem>, s: State, id: str) {
+    let .Some(e) = extension_of(s, id) else { return }
+    if e.allowed.any(|a| a != RUNS_ITSELF) { items.push(MenuItem { label: "Forget Allowed Addresses", act: .Run(.Answer("$DO_FORGET$id")) }) }
+}
+
+/// Keep `value` under `name` with the secrets of the extension `id`, or no such line without one. With `""` for the name, no address and
+/// no device is allowed any more.
+fn keep_allowed(mut s: State, id: str, name: str, value: str) -> bool needs { std.sys.Fs } {
+    let .Some(at) = s.extensions.find_index(|e| e.id == id) else { return false }
+    let old = load_text(secrets_file(s, id))
+    let text = if name.len() > 0u64 { with_pair(old, name, if value.len() > 0u64 { .Some(value.clone()) } else { .None }) } else { std.text.join(["$l\n" for l in old.lines() if !l.starts_with("@") || l.starts_with("$RUNS_ITSELF ")], "") }
+    if !write_private("${s.own_dir}/secrets", "$id.txt", text) { return false }
+    take_allowed(mut s.extensions[at], pairs_in(text))
+    s.reading.allow(s.extensions[at])
+    true
+}
+
+/// Forget what was allowed, once that was chosen.
+fn poll_forgetting(mut s: State) needs { Native, std.sys.Fs } {
+    if s.delivery.forgets.len() == 0u64 { return }
+    let id = std.mem.replace(mut s.delivery.forgets, "")
+    if keep_allowed(mut s, id, "", "") { say(mut s, "Allowed addresses forgotten") } else { errand_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}")) }
+    s.dirty = true
+}
+
+/// Go on with what `t` asked for, once the user has answered or left the question.
+fn go_on_asking(mut s: State, t: Thinking) needs { Native, std.sys.Clock, std.sys.Fs } {
+    if asks_permit(s) { return }
+    let asked = std.mem.replace(mut s.delivery.permit, Option.None)
+    s.thinking = Thinking {}
+    let host = ""
+    if asked is .Some(p) {
+        if p.allowed == .Some(true) {
+            if keep_allowed(mut s, p.extension, if p.key.len() > 0u64 { "@key.${p.host}" } else { "@host.${p.host}" }, if p.key.len() > 0u64 { p.key.clone() } else { "yes" }) { return send_wants(mut s, Thinking { asks: false, ..t.clone() }) }
+            errand_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}"))
+        }
+        if p.allowed != .Some(true) {
+            s.extending.refused.push(p.host.clone())
+            // Which one it was, the user typed.
+            if p.key.len() == 0u64 { count_use(mut s, p.extension, TYPED, true, false) }
+        }
+        host = std.text.strip_prefix(p.host, "http://") ?? p.host.clone()
+    }
+    end_with(mut s, t, "You did not allow $host")
+}
+
+/// Say why `t` can't go on, in place of what its program would have.
+fn end_with(mut s: State, t: Thinking, words: str) needs { Native } {
+    if t.talk > 0u64 { Native.talk_close(t.talk) }
+    heard_from(mut s, t, "${if t.asked.len() == 0u64 || t.further { "say" } else { "nothing" }} $words", 0u64)
+}
+
+/// Whether `t` has to wait for the user before it is sent, or can't be.
+fn waits_for_permit(mut s: State, t: Thinking, e: Extension, secrets: Vec<(str, str)>) -> bool needs { Native } {
+    for i in t.left {
+        let w = t.wants[i]
+        if !(w.kind is .Fetch) || !is_typed(e, w.what) { continue }
+        let host = host_to_ask(w.what) ?? ""
+        if !names_a_secret(w) && one_of(secrets, "@host.$host") == "yes" { continue }
+        if names_a_secret(w) || !ask_permit(mut s, t, host, "") { refuse_wants(mut s, t) }
+        return true
+    }
+    false
+}
+
+/// Whether a device that `t` asked has a certificate that has to be allowed first, or is another one than it was.
+fn meets_stranger(mut s: State, t: Thinking, secrets: Vec<(str, str)>) -> bool needs { Native } {
+    let strange = [k for k in 0u64..t.wants.len() if Native.talk_failed(t.talk, t.came + k) == UNKNOWN_KEY]
+    if strange.len() == 0u64 { return false }
+    let host = device_of(t.wants[strange[0u64]].what)
+    let key = key_in(talk_text(t.talk, t.came + strange[0u64]), s.os is .Mac)
+    if host.len() == 0u64 || key.len() == 0u64 { refuse_wants(mut s, t); return true }
+    if one_of(secrets, "@key.$host").len() > 0u64 { end_with(mut s, t, "The certificate of $host has changed"); return true }
+    // What came from others is not asked for again.
+    let left = [k for k in strange if device_of(t.wants[k].what) == host]
+    if !ask_permit(mut s, Thinking { left, again: true, ..t.clone() }, host, key) { refuse_wants(mut s, t) }
+    true
+}

@@ -1,0 +1,57 @@
+/// The steps of the self-check in which an extension asks for what it needs to know.
+namespace bloodcast
+
+priv const ABOUT_ISSUES: str = "name Issues\nicon choose\nneeds internet git.example.org\nneeds clipboard\nsetting token Access Token\nkind secret\nmust\nabout It only has to read your issues\nlink https://git.example.org/settings/tokens\nsetting sort Sort By\nkind choice\nchoice new Newest First\nchoice old Oldest First\nchoice loud Most Comments\nstart new\ncommand mine My Issues\n"
+
+fn check_setup_of_one(mut c: SelfCheck, p: PaletteWindow, mut s: State, step: u64) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match step {
+        0 => {
+            if read_extension("issues", ABOUT_ISSUES) is .Some(e) { s.extensions = [e] }
+            update(mut s, .SetQuery("my issues"))
+            update(mut s, .ActivateSelected)
+        }
+        1 => {
+            expect(mut c, "an extension asks for its token", is_setting_up(s) && secret_question(s) && s.results.len() == 1u64)
+            save_palette(mut c, s, p, "100-extension-setup")
+            update(mut s, .SetQuery("example token"))
+            update(mut s, .ActivateSelected)
+            expect(mut c, "and goes on to its rows", is_extending(s) && !is_asking(s) && s.delivery.settings is .Some(_))
+            s.delivery.settings = .None
+            read_settings(mut s.extensions[0], "", "token example\n")
+            take_told(mut s, asked_of(s), "nothing This token is not valid any more", 0u64, false)
+        }
+        2 => {
+            save_palette(mut c, s, p, "101-extension-refused")
+            update(mut s, .OpenActions)
+            expect(mut c, "its settings are behind the actions, with what it may use below", is_setting_up(s) && s.results.len() == 5u64 && s.results[4].section == "Permissions")
+        }
+        _ => {
+            save_palette(mut c, s, p, "102-extension-settings")
+            s.extensions = []
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(""))
+        }
+    }
+    s.dirty = true
+}
+
+/// One that has nothing to set shows what it may use in the same place.
+fn check_permissions(mut c: SelfCheck, p: PaletteWindow, mut s: State, opens: bool) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    if opens {
+        if read_extension("lamp", "name Lamp\nicon bulb\nneeds internet lamp.example.org\nneeds clipboard\nneeds folder ~/Pictures write\ncommand flip Flip the Lamp\n") is .Some(e) { s.extensions = [e] }
+        update(mut s, .SetQuery("flip the lamp"))
+        update(mut s, .OpenActions)
+        let at = s.menu.items.find_index(|i| i.label == "Permissions") ?? 99u64
+        update(mut s, .Pick(at))
+        expect(mut c, "what an extension without settings may use is behind the actions", is_setting_up(s) && s.results.len() == 3u64)
+        s.extensions[0].alone = true
+        show_uses(mut s, [Used { what: "internet lamp.example.org", last: s.now - 180, days: [9u64, 3u64] }, Used { what: "clipboard", last: s.now - 12 * 86400, days: [1u64] }, Used { what: RUNS_ITSELF, last: s.now - 2400, days: [40u64] }, Used { what: "internet else.example", refused: true, last: s.now - 7200, days: [1u64] }, Used { what: "tool curl", refused: true, last: s.now - 90000, days: [2u64] }])
+        expect(mut c, "and how often it did, with what it tried and was refused", s.results.len() == 6u64 && s.results[1].note.contains("12 times this week") && s.results[5].section == "Not Allowed")
+    } else {
+        save_palette(mut c, s, p, "128-extension-permissions")
+        s.extensions = []
+        update(mut s, .SetMode(.All))
+        update(mut s, .SetQuery(""))
+    }
+    s.dirty = true
+}

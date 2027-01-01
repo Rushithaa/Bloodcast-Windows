@@ -1,0 +1,37 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodcast
+GenericName=Launcher
+GenericName[zh_CN]=启动器
+GenericName[zh_TW]=啟動器
+GenericName[zh_HK]=啟動器
+Comment=Open apps, find files and paste what you copied, from the keyboard
+Comment[zh_CN]=用键盘打开应用、查找文件和粘贴复制的内容
+Comment[zh_TW]=使用鍵盤打開 App、尋找檔案和貼上拷貝的內容
+Comment[zh_HK]=使用鍵盤開啟 App、搜尋檔案和貼上複製的內容
+Exec=/usr/bin/bloodcast %u
+MimeType=x-scheme-handler/bloodcast;
+Icon=bloodcast
+Categories=Utility;
+Keywords=launcher;search;clipboard;snippets;emoji;calculator;
+Keywords[zh_CN]=启动器;搜索;剪贴板;文本片段;表情符号;计算器;
+Keywords[zh_TW]=啟動器;搜尋;剪貼板;文字片段;表情符號;計算機;
+Keywords[zh_HK]=啟動器;搜尋;剪貼板;文字片段;表情符號;計算機;
+StartupNotify=false
+Actions=settings;quit;
+# KWin only lets a program paste that says so here, and that Exec names with its whole path.
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input
+
+[Desktop Action settings]
+Name=Settings
+Name[zh_CN]=设置
+Name[zh_TW]=設定
+Name[zh_HK]=設定
+Exec=/usr/bin/bloodcast settings
+
+[Desktop Action quit]
+Name=Quit
+Name[zh_CN]=退出
+Name[zh_TW]=結束
+Name[zh_HK]=結束
+Exec=/usr/bin/bloodcast quit

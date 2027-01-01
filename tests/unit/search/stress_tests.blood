@@ -1,0 +1,115 @@
+namespace bloodcast
+
+/// What can happen beside `anything`: a bar and its views, and the settings.
+priv fn elsewhere(mut r: std.rand.Rng) -> Msg {
+    let switches = [Switch.Clipboard, .Images, .Commands, .Snippets, .Notes, .Panes, .System, .Files]
+    match r.below(12u64) {
+        0 | 1 | 2 => .OpenViews
+        3 => .Pane(.OpenAs(BARS[r.below(BARS.len())].0.clone()))
+        4 => .Pane(.Bubble(drop_name(DROPS[r.below(DROPS.len())])))
+        5 | 6 => .Pane(.Flip(switches[r.below(switches.len())]))
+        7 => .Pane(.KeepHours(r.below(2u64).to_i64()))
+        8 => .Reload
+        9 => .CloseMenu
+        10 => .Page(if r.below(2u64) == 0u64 { -1 } else { 1 })
+        _ => .Hide
+    }
+}
+
+/// The language that has the widest menus and is written from right to left.
+priv fn wide_tongue() -> Tongue { tongue_of("ar", "0\tOpen\n0\tCancel", "العربية\t1\t0\t0\t1\nافتح\nإلغاء") ?? Tongue {} }
+
+/// What `reload_files` and a new language do to the palette, when somebody changed settings.txt by hand.
+priv fn read_again(mut s: State, bar: str, move tongue: Tongue) {
+    s.need_reload = false
+    s.prefs.bar = bar.clone()
+    s.tongue = tongue
+    rebuild_around(mut s)
+}
+
+/// What is wrong with the bar, or `""`.
+priv fn broken_bar(s: State) -> str {
+    if !is_bar(s) { "" } else if s.query.len() > 0u64 { "a bar with words in it" } else if !(s.mode is .All) || is_busy(s) { "a bar inside a view" } else if s.menu.open && !s.menu.drops { "a bar with a menu of actions" } else if s.status.len() > 0u64 { "a bar with a message it has no room for" } else { "" }
+}
+
+/// The first row that the search and the settings would not give now, or `""`. What was just used may stand elsewhere among them.
+priv fn stale_row(s: State) -> str {
+    // An emoji joins those used last when the view opens next, so that nothing moves under the pointer.
+    if s.mode is .Emoji { return "" }
+    let now = s.clone()
+    rebuild(mut now)
+    for r in s.results { if !now.results.any(|n| same_item(n, r)) { return "${r.title} for “${s.query}” in ${s.mode}" } }
+    if now.results.len() == s.results.len() { "" } else { "${s.results.len()} rows, and now ${now.results.len()}, for “${s.query}” in ${s.mode}" }
+}
+
+test "a bar, its views and changed settings leave nothing behind that was meant for something else" {
+    let wrong = ""
+    for seed in 0..24u64 {
+        let r = std.rand.seeded(seed)
+        let s = full()
+        s.native_glass = true
+        s.prefs.bar = BARS[seed % BARS.len()].0.clone()
+        for turn in 0..80u64 {
+            if wrong.len() > 0u64 { break }
+            let at = "seed $seed, turn $turn"
+            let msg = if r.below(3u64) == 0u64 { elsewhere(mut r) } else { anything(mut r) }
+            let copies = s.clipboard.len()
+            let may_delete = s.menu.open || msg is .Pane(_) | .ClipboardMarked(_)
+            let hides = msg is .Hide
+            take_in(mut s, msg)
+            mind_bar(mut s)
+            must(mut wrong, hides || !s.want_hide, "$at: it hid by itself")
+            must(mut wrong, may_delete || s.clipboard.len() >= copies, "$at: a copy went by itself")
+            if s.need_reload { read_again(mut s, BARS[r.below(BARS.len())].0, if r.below(2u64) == 0u64 { Tongue {} } else { wide_tongue() }) }
+            must(mut wrong, "${broken(s)}${broken_bar(s)}" == "", "$at: ${broken(s)}${broken_bar(s)}")
+            must(mut wrong, stale_row(s) == "", "$at: ${stale_row(s)}")
+            s.action = .None
+            if s.want_hide {
+                s.want_hide = false
+                s.unfolded = false
+                reset_after_hide(mut s)
+            }
+        }
+    }
+    assert wrong == ""
+}
+
+test "the list of a bar goes when the search opens as a whole" {
+    for by_hand in [false, true] {
+        let s = full()
+        s.native_glass = true
+        s.prefs.bar = "list"
+        take_in(mut s, .OpenViews)
+        assert s.menu.open && s.menu.drops
+        if by_hand {
+            take_in(mut s, .Reload)
+            read_again(mut s, "off", Tongue {})
+        } else { take_in(mut s, .Pane(.OpenAs("off"))) }
+        assert !s.menu.open && !is_bar(s)
+        // The next click is for the row it is on.
+        take_in(mut s, .Activate(0u64))
+        assert s.mode is .Clipboard
+    }
+}
+
+test "a menu is as wide as its language wants, and one that was open does not stick out" {
+    let s = full()
+    update(mut s, .SetQuery("saf"))
+    update(mut s, .OpenActions)
+    assert s.menu.open && menu_w(s) == MENU_W
+    update(mut s, .Reload)
+    read_again(mut s, "off", wide_tongue())
+    assert !s.menu.open && s.query == "saf"
+    update(mut s, .OpenActions)
+    assert s.menu.open && menu_w(s) == MENU_WIDER && broken(s) == ""
+}
+
+test "the menu of a picture goes with the pictures" {
+    let s = full()
+    update(mut s, .SetMode(.Clipboard))
+    s.sel = s.results.find_index(|r| s.clipboard[r.source].image.id != 0u64) ?? 0u64
+    update(mut s, .OpenActions)
+    assert s.menu.open
+    update(mut s, .Pane(.Flip(.Images)))
+    assert !s.menu.open && s.clipboard.all(|c| c.image.id == 0u64 && c.pin == 0u64)
+}

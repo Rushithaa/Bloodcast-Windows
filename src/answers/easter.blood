@@ -1,0 +1,37 @@
+/// The two Easters. Most of the churches in the east count theirs by the Julian calendar.
+namespace bloodcast
+
+priv fn easter(year: i64) -> Option<i64> {
+    let a = year % 19
+    let b = year / 100
+    let c = year % 100
+    let h = (19 * a + b - b / 4 - (b - (b + 8) / 25 + 1) / 3 + 15) % 30
+    let l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7
+    let m = (a + 11 * h + 22 * l) / 451
+    let n = h + l - 7 * m + 114
+    day_of(year, n / 31, n % 31 + 1)
+}
+
+priv fn orthodox_easter(year: i64) -> Option<i64> {
+    let d = (19 * (year % 19) + 15) % 30
+    let e = (2 * (year % 4) + 4 * (year % 7) - d + 34) % 7
+    let n = d + e + 114
+    // So many days is the Julian calendar behind.
+    day_of(year, n / 31, n % 31 + 1).map { move day => day + year / 100 - year / 400 - 2 }
+}
+
+/// The answer `a` to `query`, with the other Easter beside it when that is on another day.
+priv fn with_orthodox(query: str, move a: Answer, m: Moment) -> Answer {
+    let r = read(query)
+    let _ = r.any("when is|what day is|what date is|date of")
+    if !r.any("easter sunday|easter") { return a }
+    let today = local_day(m)
+    let year = r.said_year()
+    if !r.done() { return a }
+    let day = if year is .Some(y) { easter(y) } else { nearest_year(today, .Ahead) { y => easter(y) } }
+    let first = day ?? return a
+    let other = orthodox_easter(civil(first).year) ?? return a
+    if other == first { return a }
+    let told = "Orthodox: ${short_day(other, m)}"
+    Answer { note: "${a.note} · $told", ..a }
+}

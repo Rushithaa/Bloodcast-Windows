@@ -1,0 +1,97 @@
+/// What the opening types into the search, and what comes of it. The search itself finds that, so it is always what
+/// Bloodcast would show, in the user's own time and with their own apps. `native/opening.inc` reads the lines.
+namespace bloodcast
+
+/// Apps of which one is on almost every computer, for the last thing that is typed.
+priv const KNOWN_APPS: [str; 12] = ["Activity Monitor", "System Monitor", "Calculator", "Calendar", "Files", "Terminal", "Text Editor", "Settings", "System Settings", "Dolphin", "Konsole", "Firefox"]
+/// How many emoji there are at most: two lines, the second one not full.
+priv const MOST_EMOJI: u64 = 11
+
+/// A search with what this one knows, that leaves this one alone.
+fn trial(s: State) -> State {
+    State { os: s.os, now: s.now, utc_offset: s.utc_offset, zone: s.zone.clone(), style: s.style, apps: s.apps.clone(), system: s.system.clone(), settings: s.settings.clone(), prefs: s.prefs.clone(), home: s.home.clone(), tongue: s.tongue.clone(), pinyin: s.pinyin.clone(), romaji: s.romaji.clone(), setup: Setup {}, pane: Pane { light: s.pane.light } }
+}
+
+priv fn on_line(text: str) -> str { text.replace("\t", " ").replace("\n", " ") }
+
+/// What stands at the end of a row.
+priv fn end_word(s: State, item: ResultItem, first: bool) -> str {
+    let does = s.tongue.say(primary_label(s, item))
+    if !first { said_row_note(s, item) } else if item.kind is .Timer && item.note.len() > 0u64 { "${said_note(s, item)}  ·  $does" } else { does }
+}
+
+priv fn row_text(s: State, item: ResultItem, first: bool) -> str {
+    let art = in_light(row_art(item, s.tongue.right), is_light(s))
+    if art.kind is .Thumb { return "" }
+    let kind = art.native_kind()
+    "row\t$kind\t${art.pt}\t${art.ink}\t${on_line(said_title(s, item))}\t${on_line(end_word(s, item, first))}\t${on_line(art.name)}\n"
+}
+
+/// The first rows that are found.
+priv fn rows_text(s: State, most: u64) -> str {
+    let .Some(top) = s.results.get_view(0u64) else { return "" }
+    let answer = top.kind is .Calculator
+    let out = "list\t${on_line(said_section(s, top))}\t${if answer { on_line(asked_line(s.query.trim(), said_note(s, top))) } else { "" }}\n"
+    for i in 0..std.num.min<u64>(if answer { 1u64 } else { most }, s.results.len()) {
+        if s.results[i].section != top.section { break }
+        out.push(row_text(s, s.results[i], i == 0u64))
+    }
+    out
+}
+
+priv fn look_up(mut s: State, query: str) {
+    s.query = query.clone()
+    s.sel = 0
+    rebuild(mut s)
+}
+
+/// All of it. `t` comes from `trial`, with what this system can draw as its emoji.
+pub fn opening_text(mut t: State) -> str {
+    let out = "name\tBloodcast\nhint\t${on_line(t.tongue.say(Mode.All.hint()))}\n"
+    if t.tongue.right { out.push("right\n") }
+    t.mode = .All
+    look_up(mut t, "time in tokyo")
+    if t.results.get_view(0u64) is .Some(r) { if r.kind is .Calculator { out.push("ask\ttime in tokyo\n${rows_text(t, 1u64)}") } }
+    t.mode = .Emoji
+    look_up(mut t, "party")
+    let some: Vec<str> = [r.payload.clone() for r in t.results if !t.emoji.list[r.source].symbol]
+    if some.len() >= MOST_EMOJI { out.push("ask\tparty\nlist\t${on_line(said_section(t, t.results[0]))}\t\nemoji\t${std.text.join([some[i].clone() for i in 0..MOST_EMOJI], " ")}\n") }
+    t.mode = .All
+    look_up(mut t, "timer 10m")
+    if t.results.len() > 0u64 {
+        out.push("ask\ttimer 10m\n${rows_text(t, 1u64)}")
+        set_timer(mut t, Timer { secs: 600 }, t.now - 1)
+        look_up(mut t, "")
+        out.push(rows_text(t, 1u64))
+        // The same row in each of the seconds after it.
+        for _ in 0..2 {
+            tick(mut t, t.now + 1)
+            if t.results.get_view(0u64) is .Some(r) { out.push("tick\t${on_line(end_word(t, r, true))}\n") }
+        }
+        t.timers.clear()
+    }
+    let app = ""
+    for name in KNOWN_APPS { if app.len() == 0u64 && t.apps.any(|a| a.name == name) { app = name.clone() } }
+    // Elsewhere they have other names.
+    if app.len() == 0u64 { if t.apps.get_view(0u64) is .Some(a) { app = a.name.clone() } }
+    let typed = std.text.ascii_lower_str(head_of(app, 5u64)).replace("…", "").trim()
+    look_up(mut t, typed)
+    if t.results.get_view(0u64) is .Some(r) { if r.kind is .App && typed.len() > 1u64 { out.push("ask\t$typed\n${rows_text(t, 2u64)}") } }
+    out
+}
+
+/// What `opening_text` says here. The search that finds it, with all its emoji, is gone before the film begins.
+priv fn tried_text(s: State) -> str needs { Native } {
+    let t = trial(s)
+    t.mode = .Emoji
+    rebuild(mut t)
+    check_emoji(mut t)
+    opening_text(mut t)
+}
+
+/// Play it. The search is going to be `right` and `down` from the middle of it, and it goes there at its end. The user may cut it short, or see nothing where the system can't show it.
+/// Returns whether something is still on screen, for `Native.opening_leaves`.
+fn play_opening(s: State, right: f32, down: f32) -> bool needs { Native } {
+    if Native.less_motion() == 1u64 { return false }
+    Native.opening(if is_light(s) { 1u64 } else { 0u64 }, right, down, tried_text(s)) != 0u64
+}

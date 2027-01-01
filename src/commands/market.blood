@@ -1,0 +1,723 @@
+/// The catalog is read only when Extensions is opened. It describes programs but never supplies an action.
+/// Only the installed manifest can open a command.
+namespace bloodcast
+
+/// The marketplace: https://github.com/ChloeVPin/Bloodcast-extensions, as GitHub serves it.
+priv const MARKET_SITE: str = "https://chloevpin.github.io/Bloodcast-extensions"
+/// Names another one, or a folder of this computer, to try things out. Its list needs the same signature.
+priv const MARKET_PLACE: str = "BLOODCAST_MARKET"
+priv const MAX_CATALOG: u64 = 16777216
+priv const MAX_OFFERS: u64 = 8192
+
+fn market_place() -> str needs { std.sys.Env } { std.sys.Env.var(MARKET_PLACE) ?? MARKET_SITE }
+
+pub struct Offer {
+    pub id: str
+    pub name: str
+    pub about: str
+    pub version: str
+    pub icon: str
+    pub order: i64 = 0
+    pub group: str
+    pub words: str
+    /// The original about.txt, including settings, filters and words we do not know yet.
+    pub manifest: str
+    pub license: str
+    pub path: str
+    pub digest: str
+    pub bytes: u64
+}
+
+pub struct Catalog {
+    pub entries: Vec<Offer> = []
+    /// The terms that most of them share. A license has `{terms}` where they go.
+    pub terms: str = ""
+    pub groups: Vec<(str, str)> = []
+    /// When it was made, in seconds since 1970, or 0. That is signed too.
+    pub made: i64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum MarketWork {
+    Idle
+    Read
+    /// Only what the search needs of it, see offered.blood.
+    Names
+    Fetch
+    Install
+}
+
+pub struct Market {
+    pub place: str = ""
+    pub catalog: Catalog = Catalog {}
+    pub work: MarketWork = .Idle
+    pub opened: bool = false
+    pub failed: bool = false
+    pub next: i64 = 0
+    /// Frozen until Cancel or Install. The list may have been narrowed before this.
+    pub review: Option<u64> = .None
+    pub query: str = ""
+    /// Those to install next, and whether the user has agreed that it goes on running by itself, with all that is new.
+    pub pending: Vec<(u64, bool)> = []
+    /// The ID of one that was offered in the search, until the list is there.
+    pub wanted: str = ""
+    pub changing: str = ""
+    /// The same for the one on its way.
+    pub alone: bool = false
+    pub arriving: Arriving = Arriving {}
+}
+
+priv fn file_for_system(line: str) -> bool {
+    let fields = line.split(" ")
+    if fields.len() != 5u64 || fields[2].len() > 7u64 || fields[3].len() != 64u64 { return false }
+    if !(fields[1] is "macos-arm64" | "macos-x64" | "linux-arm64" | "linux-x64" | "any") || (fields[1] == "any") != fields[4].ends_with("/recipe.txt") { return false }
+    let bytes = std.text.parse_u64(fields[2]) ?? 0u64
+    if bytes == 0u64 || bytes > 4194304u64 { return false }
+    for i in 0..64u64 {
+        let b = ascii_lower(fields[3].byte(i))
+        if !(b >= 48u8 && b <= 57u8 || b >= 97u8 && b <= 102u8) { return false }
+    }
+    let path = fields[4]
+    if path.len() == 0u64 || path.len() > 512u64 { return false }
+    for word in path.split("/") {
+        if word.len() == 0u64 || word.len() > 255u64 || word.starts_with(".") { return false }
+        for i in 0..word.len() {
+            let b = ascii_lower(word.byte(i))
+            if !(b >= 48u8 && b <= 57u8 || b >= 97u8 && b <= 122u8 || b == 45u8 || b == 46u8 || b == 95u8) { return false }
+        }
+    }
+    true
+}
+
+/// A built-in sign or the small SVG path that both systems can draw. No file names or markup.
+priv fn market_icon(icon: str) -> bool {
+    if !icon.starts_with("M") { return is_plain_id(icon) }
+    if icon.len() > 900u64 { return false }
+    for i in 0..icon.len() {
+        let b = ascii_lower(icon.byte(i))
+        if !(b >= 48u8 && b <= 57u8 || b is 32u8 | 44u8 | 45u8 | 46u8 | 97u8 | 99u8 | 104u8 | 108u8 | 109u8 | 118u8 | 122u8) { return false }
+    }
+    true
+}
+
+priv fn offer_in(id: str, text: str, system: str) -> Option<Offer> {
+    let at = text.find("\nfile ") ?? return .None
+    if at > 65535u64 { return .None }
+    let manifest = text[0u64..at + 1u64].clone()
+    let tail = text[at + 1u64..].trim().lines()
+    if tail.len() < 3u64 || tail.len() > 6u64 { return .None }
+    let n = tail.len() - 2u64
+    let terms = std.text.strip_prefix(tail[n], "license ") ?? return .None
+    let group = std.text.strip_prefix(tail[n + 1u64], "kind ") ?? return .None
+    if terms.len() == 0u64 || terms.len() > 65536u64 || !is_plain_id(group) || group.len() > 24u64 { return .None }
+    let seen: Vec<str> = []
+    let path = ""
+    let digest = ""
+    let bytes: u64 = 0
+    for i in 0..n {
+        let line = tail[i]
+        if line.len() > 620u64 || !line.starts_with("file ") || !file_for_system(line) { return .None }
+        let fields = line.split(" ")
+        if seen.contains(fields[1]) { return .None }
+        seen.push(fields[1].clone())
+        if fields[1] == system || fields[1] == "any" {
+            path = fields[4].clone()
+            digest = std.text.ascii_lower_str(fields[3])
+            bytes = std.text.parse_u64(fields[2]) ?? 0u64
+        }
+    }
+    let lines = manifest.lines()
+    if lines.len() > 256u64 || lines.any(|l| l.len() > 1024u64) { return .None }
+    let e = read_extension(id, manifest)?
+    if !market_icon(e.icon) || e.commands.any(|c| !market_icon(c.icon)) || parse_version(e.version) is .None || e.needs.len() > 32u64 { return .None }
+    if system.starts_with("linux-") && (lines.contains("only macos") || e.needs.any(|n| only_on_a_mac(n))) { return .None }
+    // No permission may be silently dropped, even if put after the first command.
+    let count: u64 = 0
+    let words = "${e.name} $id ${e.about} ${e.by}"
+    for line in lines {
+        let (key, value) = word_and_text(line)
+        if key == "needs" {
+            if count >= e.needs.len() || e.needs[count] != value || permission(e, value) is .None || never_offered(id, value) { return .None }
+            count += 1u64
+        }
+        if key == "words" || key == "command" { words.push(" $value") }
+    }
+    // A kind that a later Bloodcast may know.
+    if group_name(group).len() == 0u64 { group = "tools" }
+    .Some(Offer { id: id.clone(), name: e.name, about: e.about, version: e.version, icon: e.icon, group, words: std.text.ascii_lower_str(plain(words)), manifest, license: unwritten(terms), path, digest, bytes })
+}
+
+/// Tools that come with macOS or are made for it alone.
+priv const TOOLS_OF_A_MAC: str = " afplay defaults hdiutil ipconfig lunar mdfind mdls networkQuality networksetup osascript pbcopy pbpaste pmset say screencapture scutil shortcuts simctl sips spacetile SwitchAudioSource system_profiler vm_stat "
+
+/// Whether what an extension needs can't be had on Linux. A recipe is the same file for every system. What this can't see says `only macos`.
+priv fn only_on_a_mac(need: str) -> bool {
+    let (kind, what) = word_and_text(need)
+    kind == "app" || (kind == "folder" && what.starts_with("~/Library")) || (kind == "tool" && TOOLS_OF_A_MAC.contains(" ${word_and_text(what).0} "))
+}
+
+/// Refuse an ambiguous catalog as a whole. An entry that is wrong, asks for something we do not know or has no build
+/// for this system is only left out itself: a later extension must not close the marketplace to an older Bloodcast.
+pub fn read_market(text: str, system: str) -> Option<Catalog> {
+    if text.len() > MAX_CATALOG || text.contains("\0") { return .None }
+    let out = Catalog {}
+    let seen = Map.new<str, u64>()
+    let start: u64 = 0
+    if text.starts_with("made ") {
+        let end = text.find("\n") ?? return .None
+        out.made = (std.num.parse_u64(text[5u64..end]) ?? return .None).to_i64()
+        start = end + 1u64
+    }
+    if text[start..].starts_with("terms ") {
+        let end = start + (text[start..].find("\n") ?? return .None)
+        if end - start > 65536u64 { return .None }
+        out.terms = unwritten(text[start + 6u64..end].clone())
+        start = end + 1u64
+    }
+    if !text[start..].starts_with("extension ") { return .None }
+    start += 10u64
+    while start <= text.len() {
+        if seen.len() >= MAX_OFFERS { return .None }
+        let rest = text[start..]
+        let end = rest.find("\nextension ") ?? rest.len()
+        if end > 134000u64 { return .None }
+        let entry = rest[0u64..end]
+        let first = entry.find("\n") ?? return .None
+        let id = entry[0u64..first].clone()
+        if !is_plain_id(id) || seen.get_view_str(id) is .Some(_) { return .None }
+        seen.insert(id.clone(), 1u64)
+        if offer_in(id, entry[first + 1u64..], system) is .Some(offer) && offer.bytes > 0u64 {
+            offer.order = (GROUPS.find_index(|g| g.0 == offer.group) ?? 0u64).to_i64()
+            out.entries.push(move offer)
+        }
+        start += end + 11u64
+    }
+    for g in GROUPS { if out.entries.any(|o| o.group == g.0) { out.groups.push((g.0.clone(), g.1.clone())) } }
+    .Some(out)
+}
+
+/// What the marketplace is sorted by, in the order it stands there. The same words are in `tools/market.py` of the marketplace.
+priv const GROUPS: [(str, str); 16] = [("apps", "Apps"), ("work", "Work"), ("web", "Web"), ("ai", "AI"), ("text", "Text"), ("design", "Design"), ("media", "Media"), ("files", "Files"), ("news", "News"), ("money", "Money"), ("travel", "Travel"), ("everyday", "Everyday"), ("fun", "Fun"), ("knowledge", "Knowledge"), ("tools", "Tools"), ("code", "Code")]
+
+priv fn group_name(group: str) -> str {
+    let at = GROUPS.find_index(|g| g.0 == group) ?? return ""
+    GROUPS[at].1.clone()
+}
+
+/// The label, sign and exact scope of one permission. Unknown requests cannot be approved.
+priv fn permission(e: Extension, need: str) -> Option<(str, str, str)> {
+    if need == "clipboard" { return .Some(("Read the clipboard", "clipboard", "")) }
+    if need == "selection" { return .Some(("Read what is selected", "align-left", "")) }
+    if need == "images" { return .Some(("Read pictures you choose and save changed copies", "image", "")) }
+    if need == "wallpaper" { return .Some(("Change the wallpaper", "image", "")) }
+    let (kind, what) = word_and_text(need)
+    // What stands there without being seen could make it look like something else.
+    if what.len() == 0u64 || what.len() > 256u64 || what != one_line(what, 256u64) || what.contains("\u{200B}") { return .None }
+    if kind == "talk" { return talk_permission(e, what) }
+    let writes = kind == "folder" && what.ends_with(" write")
+    let saves = kind == "folder" && what.ends_with(SAVES)
+    if writes || saves { what = what[0u64..what.len() - (if writes { 6u64 } else { SAVES.len() })].clone() }
+    // It does no more than the extension itself then, so what is in the lock is not said.
+    if kind == "tool" { what = std.text.strip_suffix(what, LOCKED) ?? what }
+    if need == "internet {typed}" && !e.settings.any(|x| x.id == "typed") { return .Some(("Contact addresses that you type", "globe", "")) }
+    // A setting can grant access by default. Only a site or folder can be named here, never a secret.
+    if (kind == "internet" || kind == "folder") && what.starts_with("{") {
+        let expected = if kind == "internet" { "site" } else { "folder" }
+        let at = e.settings.find_index(|x| x.kind == expected && what == "{${x.id}}")?
+        let setting = e.settings[at]
+        what = if setting.value.len() == 0u64 { setting.name.clone() } else if expected == "site" { typed_site(setting.value) } else { setting.value.clone() }
+        if what.len() == 0u64 || what.len() > 256u64 { return .None }
+    }
+    match kind {
+        "internet" => .Some(("Contact website", "globe", std.text.strip_prefix(what, "http://") ?? what))
+        "app" => .Some(("Control app", "apps", what))
+        "tool" => .Some(("Run a command", "terminal", what))
+        "folder" => if saves { .Some(("Save new files", "folder", what)) } else if writes { .Some(("Read and change files", "folder", what)) } else { .Some(("Read files", "folder", what)) }
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum MarketStep {
+    Choose
+    Approve
+    Cancel
+}
+
+pub fn market_filters(s: State) -> Vec<(str, str)> {
+    if s.market.review is .Some(_) || s.market.catalog.groups.len() < 2u64 { return [] }
+    let out: Vec<(str, str)> = [("", "Everything")]
+    for g in s.market.catalog.groups { out.push(g.clone()) }
+    out
+}
+
+pub fn market_empty(s: State) -> str {
+    if market_failed(s) { "Unavailable" } else { "No results" }
+}
+
+/// Whether the list is still to come. It is asked for a moment after the view opens.
+pub fn market_pending(s: State) -> bool { s.mode is .Market && s.market.catalog.entries.len() == 0u64 && (s.market.work is .Read | .Fetch || !s.market.opened && !s.sandbox) }
+
+pub fn market_failed(s: State) -> bool { s.market.failed && s.market.catalog.entries.len() == 0u64 }
+
+/// Ask for the list at once, however short ago that failed.
+fn market_again(mut s: State) {
+    s.market.next = 0
+    s.market.opened = false
+    s.market.failed = false
+}
+
+/// How well `q` finds an entry, or `-1`. Each of its words has to be there, in any order, and those that are all in
+/// the name count for more. Looking for the words as they are comes first: most entries have none of them.
+priv fn offer_score(q: str, parts: Vec<str>, o: Offer) -> i64 {
+    for w in parts { if !o.words.contains(w) { return if parts.len() > 1u64 { -1 } else { score_plain(q, o.name) } } }
+    if parts.len() < 2u64 || o.words.contains(q) { return text_score(q, o.words) }
+    if text_score(q, o.name) > 0 { 700 } else { 420 }
+}
+
+/// Sections have their own order. Search the precomputed text, including keywords of every command.
+fn add_market(mut out: Vec<ResultItem>, s: State, q: str) {
+    if s.market.review is .Some(at) {
+        if s.market.catalog.entries.get_view(at) is .Some(o) { review_rows(mut out, s, at, o) }
+        return
+    }
+    let lower = std.text.ascii_lower_str(q)
+    let parts: Vec<str> = [w.clone() for w in lower.split(" ") if w.len() > 0u64]
+    let installed = Map.new<str, u64>()
+    for i in 0..s.extensions.len() { installed.insert(s.extensions[i].id.clone(), i) }
+    for i in 0..s.market.catalog.entries.len() {
+        let o = s.market.catalog.entries[i]
+        if s.only.len() > 0u64 && o.group != s.only { continue }
+        let score: i64 = -o.order
+        if q.len() > 0u64 {
+            score = offer_score(lower, parts, o)
+            if score < 0 { continue }
+        }
+        let action: Action = .Market { index: i, step: .Choose }
+        let section = if q.len() > 0u64 { "Results" } else { group_name(o.group) }
+        let note = ""
+        if installed.get_view_str(o.id) is .Some(at) {
+            let e = s.extensions[at.to_owned()]
+            let c = e.commands[0]
+            action = .Enter(ExtensionPlace { extension: e.id.clone(), command: c.id.clone(), title: c.name.clone() })
+            let newer = e.from_market && is_newer(o.version, e.version)
+            note = if newer { "Update available" } else { "Installed" }
+            if q.len() == 0u64 {
+                section = if newer { "Updates" } else { "Installed" }
+                score = if newer { 2 } else { 1 }
+                if s.market.arriving.fresh.find(|f| f.0 == o.id) is .Some(f) {
+                    section = if f.1 { "Updates" } else { group_name(o.group) }
+                    score = if f.1 { 2 } else { -o.order }
+                }
+            }
+        }
+        add(mut out, ResultItem { kind: .Market, title: o.name.clone(), payload: o.icon.clone(), action, note, section, score, source: i })
+    }
+}
+
+/// Permission scopes are shown in full. A long path continues on the next row.
+/// Where one signs in to `a`, or what the setting is called that says it.
+priv fn sign_in_site(e: Extension, a: Account) -> str {
+    let site = host_of(account_address(e, a.sign_in))
+    if site.len() > 0u64 { return site }
+    if e.settings.find_index(|x| x.kind == "site" && a.sign_in.starts_with("{${x.id}}")) is .Some(at) { e.settings[at].name.clone() } else { "" }
+}
+
+/// All that `e` may use, as a text, a sign, what exactly, and the line that says so.
+priv fn permissions_of(e: Extension) -> Vec<(str, str, str, str)> {
+    let all: Vec<(str, str, str, str)> = if e.needs.any(|n| can_do_all(n)) { [("It can do everything you can", "info", "", "")] } else { [] }
+    for need in e.needs { if permission(e, need) is .Some(p) { all.push((p.0, p.1, p.2, need.clone())) } }
+    for x in e.settings { if x.kind == "account" { all.push(("Sign In", "lock", sign_in_site(e, x.account), "")) } }
+    all
+}
+
+fn uses_something(e: Extension) -> bool { permissions_of(e).len() > 0u64 }
+
+/// The same below its settings, where they were opened to look at them. Nothing can be chosen there.
+fn add_permissions(mut out: Vec<ResultItem>, s: State) {
+    let p = extension_place(s)
+    if !s.asking.shows { return }
+    let .Some(e) = extension_of(s, p.extension) else { return }
+    let known = s.asking.used.clone() ?? []
+    if runs_itself(e) { out.push(told_row(s, ("Run in the Background", "clock", ""), use_words(known, RUNS_ITSELF, false, s.now), "Permissions", out.len())) }
+    for (what, sign, exactly, line) in permissions_of(e) { out.push(told_row(s, (what.clone(), sign.clone(), exactly.clone()), use_words(known, line, false, s.now), "Permissions", out.len())) }
+    // What it tried although it never said that it needs it.
+    for u in known { if u.refused { if permission(e, u.what) is .Some(p) { out.push(told_row(s, p, use_words(known, u.what, true, s.now), "Not Allowed", out.len())) } } }
+}
+
+/// A row about something that an extension may use or not, with how often it did.
+priv fn told_row(s: State, p: (str, str, str), often: str, section: str, order: u64) -> ResultItem {
+    let (what, sign, exactly) = p
+    let says = if exactly.len() > 0u64 { what.clone() } else { "" }
+    ResultItem { kind: .Fallback, title: if exactly.len() > 0u64 { exactly.clone() } else { s.tongue.word(what) }, note: if says.len() > 0u64 && often.len() > 0u64 { "$says  ·  $often" } else { "$says$often" }, payload: sign.clone(), section: section.clone(), score: -1, order }
+}
+
+/// Whether the one that `e` takes the place of runs by itself, and so would `e`.
+priv fn goes_on_alone(s: State, e: Extension) -> bool { (if extension_of(s, e.id) is .Some(old) { runs_itself(old) } else { false }) && e.commands.any(|c| c.every.minutes > 0) }
+
+priv fn review_rows(mut out: Vec<ResultItem>, s: State, index: u64, o: Offer) {
+    let .Some(e) = read_extension(o.id, o.manifest) else { return }
+    let updating = s.extensions.any(|x| x.id == o.id)
+    let section = "${head_of(o.name, 60u64)}  ·  ${o.version}${if e.by.len() > 0u64 { "  ·  ${head_of(e.by, 40u64)}" } else { "" }}"
+    add(mut out, ResultItem { kind: .Market, title: s.tongue.word("Cancel"), payload: "cross", section: section.clone(), action: .Market { index, step: .Cancel } })
+    add(mut out, ResultItem { kind: .Market, title: s.tongue.word(if updating { "Update" } else { "Install" }), payload: "import", section, action: .Market { index, step: .Approve } })
+    if goes_on_alone(s, e) { add(mut out, ResultItem { kind: .Market, title: s.tongue.word("Run in the Background"), payload: "clock", section: "Permissions" }) }
+    for p in permissions_of(e) {
+        let at: u64 = 0
+        loop {
+            let end = at
+            for _ in 0..30 {
+                if end >= p.2.len() { break }
+                end = std.text.next_grapheme(p.2, end)
+            }
+            let title = if p.2.len() == 0u64 { s.tongue.word(p.0) } else { p.2[at..end].clone() }
+            add(mut out, ResultItem { kind: .Market, title, note: if at == 0u64 && p.2.len() > 0u64 { p.0.clone() } else { "" }, payload: p.1.clone(), section: "Permissions" })
+            if end >= p.2.len() { break }
+            at = end
+        }
+    }
+}
+
+pub fn market_label(s: State, item: ResultItem) -> str {
+    if item.action is .Enter(_) { return "Open" }
+    if item.action is .None { return "" }
+    if s.market.review is .Some(_) { return item.title.clone() }
+    "Install"
+}
+
+fn market_actions(s: State, item: ResultItem) -> Vec<MenuItem> {
+    if s.market.review is .Some(_) || item.action is .None { return [] }
+    let items: Vec<MenuItem> = [MenuItem { label: market_label(s, item), act: .Run(item.action.clone()) }]
+    if item.action is .Enter(p) {
+        if s.market.changing == p.extension || waits(s, item.source) { return items }
+        let path = "${s.own_dir}/extensions/${p.extension}"
+        if item.note == "Update available" { items.push(MenuItem { label: "Update", act: .Run(.Market { index: item.source, step: .Choose }) }) }
+        items.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(path.clone())) })
+        items.push(MenuItem { label: "Remove", act: .AskFirst { question: "Remove ${item.title} with its files, settings and secrets?", act: .Trash(path) }, danger: true, apart: true })
+    }
+    items
+}
+
+fn cancel_review(mut s: State) -> bool {
+    let .Some(at) = s.market.review else { return false }
+    s.market.review = .None
+    s.query = std.mem.take(mut s.market.query)
+    s.views += 1
+    restart(mut s)
+    if s.results.find_index(|r| r.source == at) is .Some(i) { s.sel = i }
+    reveal_selection(mut s)
+    true
+}
+
+/// Whether the one at `index` of the list is to be installed once those before it are.
+fn waits(s: State, index: u64) -> bool { s.market.pending.any(|p| p.0 == index) }
+
+fn choose_offer(mut s: State, index: u64, step: MarketStep) {
+    if !(s.mode is .Market) { return }
+    if step is .Cancel {
+        let _ = cancel_review(mut s)
+        return
+    }
+    if step is .Approve && s.market.review != .Some(index) { return }
+    let .Some(o) = s.market.catalog.entries.get_view(index) else { return }
+    if waits(s, index) || s.market.changing == o.id { return }
+    let .Some(e) = read_extension(o.id, o.manifest) else { return }
+    let old = extension_of(s, o.id)
+    let more = if old is .Some(x) { asks_anew(x, e) || adds_alone(x, e) || e.needs.any(|n| n.contains("{") && permission(e, n) != permission(x, n)) } else { e.needs.len() > 0u64 }
+    if more && step is .Choose {
+        s.market.review = .Some(index)
+        s.market.query = std.mem.take(mut s.query)
+        s.views += 1
+        restart(mut s)
+        return
+    }
+    let _ = cancel_review(mut s)
+    s.market.pending.push((index, step is .Approve && goes_on_alone(s, e)))
+    say(mut s, "")
+}
+
+/// Only the confirmation in Extensions covers the separately stored secrets.
+fn trash_chosen(s: State, path: str) -> bool needs { Native } {
+    if !(s.mode is .Market) { return Native.trash(path) == 1u64 }
+    let id = std.text.strip_prefix(path, "${s.own_dir}/extensions/") ?? return false
+    is_plain_id(id) && s.extensions.any(|e| e.id == id) && s.market.changing != id && Native.market_trash(s.own_dir, id) == 1u64
+}
+
+fn market_removed(mut s: State, path: str) {
+    if !path.starts_with("${s.own_dir}/extensions/") { return }
+    s.extensions.retain(|e| "${s.own_dir}/extensions/${e.id}" != path)
+}
+
+/// Read from disk first. Only an expired or missing HTTPS copy leads to a request.
+priv fn begin_catalog(mut s: State, refresh: bool) needs { Native } {
+    if Native.market_begin(s.market.place, s.own_dir, "", 0u64, if refresh { 1u64 } else { 0u64 }) == 0u64 {
+        s.market.failed = true
+        return
+    }
+    s.market.work = if refresh { .Fetch } else { .Read }
+    s.market.failed = false
+}
+
+/// Who can make a list: the key that `signed` in its first line is checked with. Its other half is on one Mac and never on GitHub.
+priv const MARKET_KEY: str = "442b527aef6ad49c5ca82a6ee8b71af55147c7e8f4ec7de340e0c89d35a4ee0e"
+priv const SIGNED: str = "signed "
+
+/// What stands below the first line of a list, when that is the signature of all of it by `key`.
+pub fn signed_part(bytes: [u8], key: str) -> Option<str> {
+    let head = SIGNED.len() + 129u64
+    if bytes.len < head { return .None }
+    let first = std.text.from_utf8_slice(bytes[0u64..head]) ?? return .None
+    if !first.starts_with(SIGNED) || !first.ends_with("\n") { return .None }
+    let seal = std.enc.hex_decode_vec(first[SIGNED.len()..head - 1u64]) ?? return .None
+    let half = std.enc.hex_decode_vec(key) ?? return .None
+    if half.len() != 32u64 { return .None }
+    let whole: [u8; 32] = [0u8; 32]
+    for i in 0u64..32u64 { whole[i] = half[i] }
+    if !(std.crypto.ed25519_verify_bytes(whole, bytes[head..], seal.view_of()) is .Valid) { return .None }
+    .Some(std.text.from_utf8_slice(bytes[head..]) ?? return .None)
+}
+
+/// The list in `bytes`, for this system, when it is signed.
+fn signed_catalog(bytes: [u8], arm: u64) -> Option<Catalog> {
+    let text = signed_part(bytes, MARKET_KEY)?
+    read_market(text, "${this_os().pick("macos", "linux")}-${if arm == 1u64 { "arm64" } else { "x64" }}")
+}
+
+/// Called by the catalog worker. Only a completed index crosses into the event loop.
+@c_fn("bloodcast_market_index")
+pub fn market_index(bytes: [u8], arm: u64) -> u64 {
+    let .Some(c) = signed_catalog(bytes, arm) else { return 0u64 }
+    std.hot.box_new_shared<Catalog>(move c)
+}
+
+/// When a site may be asked again. A list from the cache counts from when it came. After a failure the next opening
+/// tries again, since the computer may only have been offline.
+pub fn next_asking(now: i64, came: i64, failed: bool) -> i64 {
+    if failed { return now + 30 }
+    if came > 0 && now >= came && now - came < ASK_EVERY_S { came + ASK_EVERY_S } else { now + ASK_EVERY_S }
+}
+
+/// Where the time of the newest list that was seen is kept. Whoever stands between could show an old one again, with a version of an
+/// extension that had a hole.
+priv const SEEN_LIST: str = "market.txt"
+
+/// Whether a list that was made at `made` may take the place of the newest that was ever seen, which `kept` names.
+pub fn is_new_enough(made: i64, kept: str) -> bool { made >= (std.num.parse_u64(kept.trim()) ?? 0u64).to_i64() }
+
+/// Whether `c` may be shown. Notes when it was made.
+fn may_show(s: State, c: Catalog, now: i64) -> bool needs { std.sys.Fs } {
+    let kept = load_text("${s.own_dir}/$SEEN_LIST")
+    if !is_new_enough(c.made, kept) { return false }
+    // One from a clock that was far ahead would keep out all that come after it.
+    let made = std.num.min<i64>(c.made, now + 86400)
+    if made > 0 && "$made" != kept.trim() { let _ = write_private(s.own_dir, SEEN_LIST, "$made\n") }
+    true
+}
+
+priv fn take_catalog(mut s: State, now: i64) needs { Native, std.sys.Fs } {
+    let handle = Native.market_catalog()
+    let online = s.market.place.starts_with("https://")
+    let cached = online && s.market.work is .Read
+    let came: Option<Catalog> = if handle > 0u64 { .Some(std.hot.box_into_inner<Catalog>(handle)) } else { .None }
+    // A list to try things out with, from this Mac, can be as old as it likes.
+    if online { if came is .Some(c) { if !may_show(s, c, now) { came = .None } } }
+    let when = Native.market_finish(if came is .Some(_) { 1u64 } else { 0u64 })
+    s.market.work = .Idle
+    s.market.failed = came is .None
+    if came is .Some(c) {
+        s.market.catalog = c
+        if s.mode is .Market {
+            if !s.market.catalog.groups.any(|g| g.0 == s.only) { s.only = "" }
+            rebuild_around(mut s)
+            choose_wanted(mut s)
+        }
+    }
+    if cached && (s.market.failed || when > now || now - when >= ASK_EVERY_S) {
+        begin_catalog(mut s, true)
+    }
+    if online { s.market.next = next_asking(now, if cached { when } else { 0 }, s.market.failed) }
+    s.dirty = true
+}
+
+/// The whole license of an offer, as it is kept beside the extension.
+pub fn terms_of(c: Catalog, o: Offer) -> str { o.license.replace("{terms}", c.terms) }
+
+/// Tell what went wrong now, or when Bloodcast opens again.
+priv fn market_problem(mut s: State, problem: str, visible: bool) {
+    complain(mut s, problem)
+    if !visible { s.notice = problem.clone() }
+}
+
+/// What to say when an extension could not be installed, and why when that is known.
+pub fn install_failure(s: State, id: str, code: i64) -> str needs { std.sys.Fs } {
+    if code == -4i64 { return unsaved(s.home, "${s.own_dir}/extensions", "Could not install the extension") }
+    let name = if s.market.catalog.entries.find_index(|o| o.id == id) is .Some(i) { s.market.catalog.entries[i].name.clone() } else if extension_of(s, id) is .Some(e) { e.name.clone() } else { id.clone() }
+    let why = if code == -2i64 { s.tongue.say("Could not reach ${host_of(s.market.place)}") } else if code == -3i64 { s.tongue.say("The file is damaged") } else { s.tongue.say("Could not install the extension") }
+    "“${head_of(name, 60u64)}” failed: $why"
+}
+
+fn start_install(mut s: State, index: u64, visible: bool) needs { Native, std.sys.Fs } {
+    let .Some(o) = s.market.catalog.entries.get_view(index) else { return }
+    let update = s.extensions.any(|e| e.id == o.id)
+    // Until its settings fit the new one, what the older one said is kept. Without room for that nothing is changed.
+    if update && !write_private(s.own_dir, CHANGING, "${o.id}\n${load_text("${s.own_dir}/extensions/${o.id}/about.txt")}") {
+        errand_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}"))
+        return
+    }
+    let recipe = "${o.id}\0${o.path}\0${o.digest}\0${o.manifest}\0${terms_of(s.market.catalog, o)}"
+    if !update && s.extensions.len() >= MOST_EXTENSIONS || Native.market_begin(s.market.place, s.own_dir, recipe, o.bytes, if update { 1u64 } else { 0u64 }) == 0u64 {
+        market_problem(mut s, install_failure(s, o.id.clone(), 0i64), visible)
+        return
+    }
+    s.market.changing = o.id.clone()
+    s.market.work = .Install
+    begin_arriving(mut s, o.id)
+}
+
+/// What an update changes, for as long as it is not done: the ID, and below it the about.txt of before.
+priv const CHANGING: str = "extension-update.txt"
+
+/// End an update that was cut off when its files were there and its settings were not looked through yet: the disk was full, or the
+/// Mac lost power. Without that a secret could go to another site, and nobody was asked.
+fn settle_left(mut s: State) needs { std.sys.Fs } {
+    let text = load_text("${s.own_dir}/$CHANGING")
+    if text.len() == 0u64 || s.market.work is .Install { return }
+    let cut = text.find("\n") ?? return
+    let id = text[0u64..cut].clone()
+    let about = text[cut + 1u64..].clone()
+    let folder = "${s.own_dir}/extensions/$id"
+    if is_plain_id(id) && extension_of(s, id) is .Some(_) && load_text("$folder/about.txt") != about {
+        let old = read_extension(id, about) ?? Extension { id: id.clone(), name: "" }
+        read_settings(mut old, load_text("$folder/settings.txt"), load_text("${s.own_dir}/secrets/$id.txt"))
+        if !settle_update(mut s, old) {
+            s.problems.push("The extension “$id” can’t be used")
+            return
+        }
+    }
+    end_change(s)
+}
+
+/// Take out of the open files of settings what is a secret by now: an update that an older Bloodcast made left it there.
+fn hide_typed(s: State) needs { std.sys.Fs } {
+    if s.market.work is .Install || load_text("${s.own_dir}/$CHANGING").len() > 0u64 { return }
+    for e in s.extensions {
+        if !e.settings.any(|x| x.kind is "secret" | "account") { continue }
+        let folder = "${s.own_dir}/extensions/${e.id}"
+        let open = load_text("$folder/settings.txt")
+        let set = without_typed(e, open)
+        if set != open { let _ = write_private(folder, "settings.txt", set) }
+    }
+}
+
+/// Without a file there is nothing to end. One that stays is looked at again at the next start, and then nothing is left to do.
+priv fn end_change(s: State) needs { std.sys.Fs } { if (try std.sys.Fs.remove("${s.own_dir}/$CHANGING")) is .Err { return } }
+
+/// Take away what the settings may not keep after an update from `old`. Returns false when that can't be written.
+priv fn settle_update(mut s: State, old: Extension) -> bool needs { std.sys.Fs } {
+    let .Some(at) = s.extensions.find_index(|e| e.id == old.id) else { return true }
+    let (folder, secrets) = ("${s.own_dir}/extensions/${old.id}", "${s.own_dir}/secrets")
+    let (open, hidden) = (load_text("$folder/settings.txt"), load_text("$secrets/${old.id}.txt"))
+    let (set, kept) = after_update(old, s.extensions[at], open, hidden)
+    // The secrets first: what becomes one is in the open file until then.
+    let ok = (kept == hidden || write_private(secrets, "${old.id}.txt", kept)) && (set == open || write_private(folder, "settings.txt", set))
+    // What can't be written is not used either.
+    if !ok {
+        s.extensions.retain(|e| e.id != old.id)
+        return false
+    }
+    read_settings(mut s.extensions[at], set, kept)
+    true
+}
+
+/// Say how it went: its files are there, and what was set is `kept` or could not be saved.
+fn tell_installed(mut s: State, id: str, kept: bool, visible: bool) needs { std.sys.Fs } {
+    if !kept { market_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}"), visible) } else if extension_of(s, id) is .Some(e) { say(mut s, "Installed “${e.name}”") } else { market_problem(mut s, "The extension “$id” can’t be used", visible) }
+}
+
+priv fn finish_install(mut s: State, how: i64, visible: bool) needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let _ = Native.market_finish(0u64)
+    s.market.work = .Idle
+    let id = std.mem.take(mut s.market.changing)
+    let done = true
+    if how > 0i64 {
+        let before = extension_of(s, id)
+        take_extension(mut s, id)
+        // Whoever signs in right now does so where the older one led to.
+        stop_signing_in(mut s, id)
+        if before is .Some(old) { done = settle_update(mut s, old) }
+        if done && s.market.alone { if extension_of(s, id) is .Some(e) { done = keep_allowed(mut s, id, RUNS_ITSELF, alone_with(e)) } }
+        end_arriving(mut s, extension_of(s, id) is .Some(_), before is .Some(_), std.sys.Clock.now())
+        rebuild_around(mut s)
+        tell_installed(mut s, id, done, visible)
+    } else {
+        end_arriving(mut s, false, false, 0u64)
+        market_problem(mut s, install_failure(s, id, how), visible)
+    }
+    s.market.alone = false
+    if done { end_change(s) }
+    s.dirty = true
+}
+
+/// What `Native.market_size` says until it is done. Below that it says what went wrong.
+const MARKET_RUNNING: i64 = -1
+/// For `Native.market_begin`: read what the search needs from the list that is here, and ask nobody for another.
+const ONLY_NAMES: u64 = 2
+
+fn poll_market(mut s: State, visible: bool) needs { Native, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if s.sandbox || s.market.work is .Names { return }
+    let open = visible && s.mode is .Market
+    if !open {
+        s.market.opened = false
+        s.market.arriving.fresh = []
+    }
+    mind_arriving(mut s, Native.market_share(), std.sys.Clock.now())
+    if s.market.work is .Fetch && s.market.pending.len() > 0u64 && Native.market_defer() == 1u64 { s.market.work = .Idle }
+    if !(s.market.work is .Idle) {
+        let n = Native.market_size()
+        if n == MARKET_RUNNING { return }
+        if s.market.work is .Install { finish_install(mut s, n, visible) } else {
+            // Never let a refresh change what the person is about to install.
+            if s.menu.open || s.market.review is .Some(_) { return }
+            if s.market.pending.len() > 0u64 {
+                if n > 0 { std.hot.box_drop<Catalog>(Native.market_catalog()) }
+                let _ = Native.market_finish(0u64)
+                s.market.work = .Idle
+            } else { take_catalog(mut s, wall_seconds()) }
+        }
+        return
+    }
+    if s.market.pending.len() > 0u64 {
+        let (index, alone) = s.market.pending.remove(0u64) ?? (0u64, false)
+        s.market.alone = alone
+        start_install(mut s, index, visible)
+        return
+    }
+    if !open || s.market.opened { return }
+    s.market.opened = true
+    let now = wall_seconds()
+    if now < s.market.next && s.market.next - now <= ASK_EVERY_S { return }
+    let place = market_place()
+    if place.contains("://") && !place.starts_with("https://") {
+        s.market.failed = true
+        return
+    }
+    s.market.place = place
+    begin_catalog(mut s, false)
+    s.dirty = true
+}
+
+fn market_about(s: State, item: ResultItem) -> str {
+    if s.market.review is .Some(_) { return "" }
+    if s.market.catalog.entries.get_view(item.source) is .Some(o) { o.about.clone() } else { "" }
+}
+
+fn market_note(mut v: ui.View<Msg>, s: State, item: ResultItem, on: bool, font: ui.Font) -> str {
+    if s.market.review is .Some(_) { return fit(mut v, s.tongue.word(item.note), font, 270.0) }
+    if is_arriving(s, item) { return "" }
+    let label = if on { s.tongue.word(market_label(s, item)) } else { "" }
+    if item.note == "Update available" {
+        let version = s.market.catalog.entries[item.source].version.clone()
+        return if on { "↑ $version  ·  $label" } else { "↑ $version" }
+    }
+    if !on && item.action is .Enter(_) { "✓" } else { label }
+}

@@ -1,0 +1,105 @@
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    # THIRD_PARTY.md and licenses/ ship in the app.
+    paths-ignore:
+      - 'README.md'
+      - 'CHANGELOG.md'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
+      - 'docs/**/*.md'
+  # For a branch that has no pull request.
+  workflow_dispatch:
+
+# Pull requests run a stranger's code. This token can only read what is public anyway.
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    # The oldest macOS that Bloodcast runs on, whose SDK has no Liquid Glass, and the one releases are built on.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Get Blood
+        run: ./scripts/get-blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood lint --dead
+      - run: python3 -B scripts/sizes.py
+      - run: blood test
+      - run: cd extensions && blood check && blood test
+      - run: python3 -B benchmarks/workload.py --check
+      - run: python3 -B scripts/texts.py check
+      - run: ./tests/native/run.sh
+      - name: Build and pack the app for each kind of Mac, and check the oldest macOS it is for
+        shell: bash
+        run: |
+          app=dist/Bloodcast.app/Contents
+          # The one for Apple silicon comes last and stays, for the size below.
+          for arch in x86_64 arm64; do
+            ./scripts/make-app.sh "$arch"
+            plutil -extract LSMinimumSystemVersion raw "$app/Info.plist" | grep -Fx 15.0
+            xcrun vtool -show-build "$app/MacOS/bloodcast" | grep -cE '^[[:space:]]*minos 15\.0$' | grep -Fx 1
+            lipo -archs "$app/MacOS/bloodcast" | grep -Fx "$arch"
+            ditto -c -k --norsrc --noextattr --keepParent dist/Bloodcast.app "Bloodcast-check-$arch.zip"
+          done
+      - name: Report packaged size
+        # A pull request builds its base too, so once is enough.
+        if: matrix.os == 'macos-26'
+        env:
+          # What the merge that is checked out goes onto. The base in the event is not here once main has moved on.
+          BASE_SHA: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
+        run: ./scripts/report-size.sh >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.os == 'macos-26'
+        with:
+          name: app
+          path: Bloodcast-check-*.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  run:
+    needs: check
+    # The app itself, on each kind of Mac it is for. It works on made-up data and reports what it finds.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+      - name: Run the self-check
+        run: |
+          unzip -q "Bloodcast-check-$(uname -m).zip"
+          codesign --verify --strict Bloodcast.app
+          mkdir home frames
+          echo "$(sw_vers -productVersion) on $(uname -m)"
+          HOME=$PWD/home CFFIXED_USER_HOME=$PWD/home BLOODCAST_VERIFY_DIR=$PWD/frames \
+            perl -e 'alarm 300; exec @ARGV' Bloodcast.app/Contents/MacOS/bloodcast
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frames-${{ matrix.os }}
+          path: frames
+          retention-days: 7

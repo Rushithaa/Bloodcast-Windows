@@ -1,0 +1,156 @@
+/// The settings window as both systems see it: opening it, showing what changed, and hearing what the user did.
+namespace bloodcast
+
+/// Look up what the window shows but Bloodcast does not decide.
+fn refresh_pane(mut s: State) needs { Native } {
+    if !s.sandbox { s.pane.rights = Native.paste_rights() }
+    if s.os is .Mac && !s.sandbox {
+        s.pane.input_sources.clear()
+        let list = text_from(32768u64) { mut out => Native.input_sources(mut out) }
+        for line in list.lines() {
+            let pair = line.split("\t")
+            if pair.len() == 2u64 { s.pane.input_sources.push((pair[0].clone(), pair[1].clone())) }
+        }
+    }
+    s.pane.login = Native.login_item()
+    ask_reader(mut s)
+    s.pane.denied = Native.clipboard_denied() == 1u64
+    s.pane.no_calendar = s.prefs.calendar && !s.sandbox && !s.pane.asks_calendar && Native.events_right() != 1u64
+    s.pane.no_tray = s.os is .Linux && s.prefs.menu_bar && Native.menu_icon(if s.paused { 2u64 } else { 1u64 }) == 0u64
+    s.dirty = true
+}
+
+/// After sending the user to System Settings, notice when they have allowed pasting.
+fn poll_rights(mut s: State) needs { Native } {
+    if s.pane.asked is .None || !(s.pane.open || s.setup.on) || s.sandbox { return }
+    if s.pane.open { Native.step_aside() }
+    s.pane.rights = Native.paste_rights()
+    if s.pane.rights == 0u64 { return }
+    s.pane.asked = .None
+    s.dirty = true
+}
+
+/// Have macOS ask for the calendar once it is turned on, and notice the answer.
+fn poll_calendar(mut s: State) needs { Native } {
+    if s.pane.want_calendar {
+        s.pane.want_calendar = false
+        if s.sandbox || !(s.os is .Mac) { return }
+        let right = Native.events_right()
+        // What macOS asks stands on the screen then, and there is nothing to do in System Settings yet.
+        s.pane.asks_calendar = right == 0u64
+        s.pane.no_calendar = right > 1u64
+        if right != 1u64 { Native.events_ask() }
+        s.dirty = true
+    } else if s.pane.asks_calendar {
+        let right = Native.events_right()
+        if right == 0u64 { return }
+        s.pane.asks_calendar = false
+        s.pane.no_calendar = right > 1u64 && s.prefs.calendar
+        s.dirty = true
+    } else if s.pane.no_calendar && s.pane.open && (!s.prefs.calendar || Native.events_right() == 1u64) {
+        s.pane.no_calendar = false
+        s.dirty = true
+    }
+}
+
+/// Open the window, or bring it in front of everything else.
+fn open_pane(mut s: State) needs { Native } {
+    if !s.pane.open {
+        s.pane.open = true
+        s.pane.version = app_version()
+        // Good news from before, such as "Reloaded", is old by now.
+        if !s.pane.note_bad { s.pane.note = "" }
+        settle_bindings(mut s)
+    }
+    refresh_pane(mut s)
+    if !(s.os is .Linux) { Native.form_open(form(s)) }
+}
+
+/// Do what the window says with `key` and `value`.
+fn hear_pane(mut s: State, key: str, value: str) {
+    let .Some(msg) = pane_event(s, key, value) else { return }
+    // A recording that ended already has nothing to stop, and must not clear what was said about it. Cancel says the same to a question.
+    if !s.pane.recording && (msg is .LostKeyboard || (msg is .StopRecording && s.pane.sure is .None)) { return }
+    update(mut s, .Pane(msg))
+    s.dirty = true
+}
+
+/// Do what the user did in the window. Returns whether there was anything.
+fn poll_pane(mut s: State) -> bool needs { Native } {
+    let any = false
+    loop {
+        let event = text_from(8192u64) { mut out => Native.form_event(mut out) }
+        if event.len() == 0u64 { return any }
+        any = true
+        let parts = event.split("\t")
+        let value = if parts.len() > 1u64 { parts[1].clone() } else { "" }
+        if parts[0] == "look" {
+            // The user may come back from System Settings.
+            refresh_pane(mut s)
+        } else if parts[0] == "no_chooser" {
+            pane_note(mut s, "Nothing here can show a file chooser. Install zenity or kdialog", true)
+            s.dirty = true
+        } else { hear_pane(mut s, parts[0], value) }
+        if s.pane.want_app {
+            s.pane.want_app = false
+            if !s.sandbox { Native.form_choose_app() }
+        }
+        if s.pane.want_folder {
+            s.pane.want_folder = false
+            if !s.sandbox { Native.form_choose_folder() }
+        }
+        // A sheet has its button for that, so what comes from there is all of it.
+        if parts[0] == "import_words" { update(mut s, .Pane(.Import(.Unlock))) }
+    }
+}
+
+/// Read, import or undo, as the Search page asked. The user's files are read anew afterwards.
+fn poll_import(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Native } {
+    if s.sandbox { return }
+    if s.pane.importing.want_file && s.pane.open {
+        s.pane.importing.want_file = false
+        Native.form_choose_export()
+    }
+    follow_file_by_hand(mut s)
+    if !s.pane.importing.looked { look_back(mut s.pane.importing) }
+    if s.pane.importing.path.len() > 0u64 {
+        let bad = open_export(mut s.pane.importing)
+        pane_note(mut s, bad, bad.len() > 0u64)
+        let p = s.pane.importing
+        if p.locked.len() > 0u64 {
+            Native.form_ask_words(open_name(p.locked), if p.wrong { 1 } else { 0 })
+            if s.os is .Linux { s.pane.touch.seek = control_id(s, "import_words") }
+        }
+        s.dirty = true
+    }
+    if !s.pane.importing.want_run && !s.pane.importing.want_undo { return }
+    // An alias typed just before must be in the file, or the import would not know it.
+    save_changes(mut s)
+    if s.pane.importing.want_run { run_import(mut s.pane.importing) } else { run_undo(mut s.pane.importing) }
+    s.need_reload = true
+    s.dirty = true
+}
+
+/// Write the files for another launcher, and show where they are.
+fn poll_export(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Random, Native } {
+    if !s.pane.importing.want_export { return }
+    s.pane.importing.want_export = false
+    if s.sandbox { return }
+    let into = downloads_of(s)
+    match run_export(if into.len() > 0u64 { into } else { s.home.clone() }, s.tongue, (try std.sys.Random.bytes(32u64)).ok() ?? []) {
+        .Ok(folder) => {
+            let _ = Native.reveal(folder)
+            pane_note(mut s, "Saved as “${file_name(folder)}”", false)
+        }
+        .Err(why) => pane_note(mut s, why, true),
+    }
+    s.dirty = true
+}
+
+/// Close the window, and take what was typed in it last.
+fn close_pane(mut s: State) needs { Native, std.sys.Fs } {
+    Native.form_close()
+    let _ = poll_pane(mut s)
+    if !s.sandbox { s.pane.editor.keep() }
+    leave_pane(mut s)
+}

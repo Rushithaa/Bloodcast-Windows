@@ -1,0 +1,97 @@
+/// The way back: snippets and quicklinks as files that the launchers they came from can read. They are written into a new
+/// folder among the downloads, and nothing of the user's is changed.
+namespace bloodcast
+
+pub const EXPORT_NAME: str = "Bloodcast Export"
+priv const README_NAME: str = "Read Me.txt"
+priv const BOX_NAME: str = "Bloodcast.rayconfig"
+/// What stands in the plain files as well is no secret. Some launchers only take a file that is locked.
+pub const EXPORT_WORDS: str = "bloodcast"
+
+/// A link as others write it: they call an argument what is a query here.
+priv fn as_theirs(text: str) -> str { text.replace(QUERY_MARK, "{argument}") }
+
+/// What can be taken along: a snippet is a name, its text and its keyword, and a link a name and an address.
+pub struct Taken {
+    pub snippets: Vec<Exported> = []
+    pub links: Vec<Exported> = []
+}
+
+/// The user's own ones. A command for the shell is no link, and what can't be read is left out.
+pub fn taken_from(own: Own) -> Taken {
+    let out = Taken {}
+    let aliases = aliases_in(own.bindings)
+    for f in own.snippets {
+        let .Some(text) = f.text else { continue }
+        let name = snippet_name(f.file)
+        out.snippets.push(Exported { name, body: text.clone(), extra: aliases.lookup_str("snip:$name") ?? "" })
+    }
+    for c in own_commands(own.commands) {
+        if c.entry.kind == "url" || c.entry.kind == "app" { out.links.push(Exported { name: c.entry.name.clone(), body: as_theirs(c.entry.value) }) }
+    }
+    out
+}
+
+/// `text` as it stands in JSON.
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+
+priv fn json_list(lines: Vec<str>) -> str { if lines.len() == 0u64 { "[]" } else { "[\n  ${std.text.join(lines, ",\n  ")}\n]" } }
+
+priv fn snippet_list(all: Vec<Exported>, title: str) -> str {
+    json_list(["{ \"$title\": ${quoted(x.name)}, \"text\": ${quoted(x.body)}${if x.extra.len() > 0u64 { ", \"keyword\": ${quoted(x.extra)}" } else { "" }} }" for x in all])
+}
+
+priv fn link_list(all: Vec<Exported>) -> str { json_list(["{ \"name\": ${quoted(x.name)}, \"link\": ${quoted(x.body)} }" for x in all]) }
+
+/// Both kinds in one text, as a whole setup has them.
+pub fn setup_text(t: Taken) -> str { "{ \"snippets\": ${snippet_list(t.snippets, "title")}, \"quicklinks\": { \"quicklinks\": ${link_list(t.links)} } }\n" }
+
+/// What to do with them, by the name of the launcher.
+priv fn how_to(tongue: Tongue) -> str {
+    let folder = this_os().own_folder()
+    let parts: Vec<str> = [
+        FROM_A
+        tongue.say("Run “Import Snippets” and choose Snippets.json. Then run “Import Quicklinks” and choose Quicklinks.json.")
+        FROM_B
+        tongue.say("Run “Import from $FROM_A”, choose Bloodcast.rayconfig and type this passphrase: $EXPORT_WORDS")
+        tongue.say("Your notes and scripts are ordinary files in $folder.")
+    ]
+    "${std.text.join(parts, "\n\n")}\n"
+}
+
+/// The files of the folder, with their texts, without the locked one.
+pub fn export_files(t: Taken, tongue: Tongue) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(README_NAME, how_to(tongue))]
+    if t.snippets.len() > 0u64 { out.push(("Snippets.json", "${snippet_list(t.snippets, "name")}\n")) }
+    if t.links.len() > 0u64 { out.push(("Quicklinks.json", "${link_list(t.links)}\n")) }
+    out
+}
+
+/// Write them into a new folder in `into`. `chance` is 32 random bytes. Returns the folder, or why there is none.
+pub fn run_export(into: str, tongue: Tongue, chance: [u8]) -> Result<str, str> needs { std.sys.Fs, std.sys.Env, Native } {
+    let own = read_files()
+    if own.problem.len() > 0u64 { return .Err(own.problem) }
+    for o in own.snippets { if o.text is .None { return .Err("Snippet ${o.file} can’t be read or is too long") } }
+    let t = taken_from(own)
+    if t.snippets.len() + t.links.len() == 0u64 { return .Err("There is nothing to export yet") }
+    if chance.len() != 32u64 { return .Err("Could not write the export") }
+    let .Some(box) = locked_box(setup_text(t), EXPORT_WORDS, chance[0u64..16u64], chance[16u64..]) else { return .Err("Could not write the export") }
+    let folder = "$into/$EXPORT_NAME"
+    let n: u64 = 1
+    while std.sys.Fs.exists(folder) ?? true {
+        n += 1u64
+        if n > 999u64 { return .Err("Could not write the export") }
+        folder = "$into/$EXPORT_NAME $n"
+    }
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err { return .Err(unsaved(home_dir(), into, "Could not write the export")) }
+    let failed = for f in export_files(t, tongue) {
+        if (try std.sys.write_text("$folder/${f.0}", f.1)) is .Err { break true }
+    } else { false }
+    if !failed && (try std.sys.Fs.write("$folder/$BOX_NAME", box)) is .Err { failed = true }
+    if failed {
+        let why = unsaved(home_dir(), folder, "Could not write the export")
+        match try std.sys.Fs.remove_tree(folder) { .Ok(_) => {}, .Err(_) => {} }
+        return .Err(why)
+    }
+    .Ok(folder)
+}

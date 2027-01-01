@@ -1,0 +1,32 @@
+namespace kit
+
+priv const SAID: str = "{\"data\":{\"items\":[{\"name\":\"Älg \\\"one\\\"\",\"stars\":12,\"price\":\"3.50\",\"old\":false,\"site\":null},{\"name\":\"two\",\"stars\":1.9e3}]},\"by\":{\"a\":1,\"b\\u00fc\":\"x\"}}"
+
+test "what a site says is found by its path, and what is missing is empty" {
+    let j = json(SAID)
+    assert j.say("data.items.0.name") == "Älg \"one\"" && j.say("data.items.1.name") == "two"
+    assert j.count("data.items.0.stars") == 12 && j.count("data.items.1.stars") == 1900 && j.number("data.items.0.price") == 3.5
+    assert j.at("data.items.0.old").there() && !j.is("data.items.0.old") && !j.at("data.items.0.site").there() && !j.at("data.nothing.0").there()
+    for path in ["data", "data.items", "data.items.2.name", "data.items.x", "nothing", "", "data.items.0.name.more"] { assert j.say(path) == "" }
+}
+
+test "lists and objects are gone through one by one" {
+    let j = json(SAID)
+    assert [x.say("name") for x in j.list("data.items")] == ["Älg \"one\"", "two"] && json("[1,\"b\"]").list("").len() == 2u64
+    assert [p.0.clone() for p in j.pairs("by")] == ["a", "bü"] && j.pairs("by")[0].1.text() == "1"
+    for odd in ["", "<html>", "{\"data\":[1,", "nope"] { assert json(odd).list("data").len() == 0u64 && json(odd).say("data") == "" }
+}
+
+test "what is no JSON is known as such" {
+    for good in [SAID, "[]", " {} ", "\"a\""] { assert is_json(good) }
+    for odd in ["", "<html>", "{\"a\":", "nope", "1 2", "{} {}", "[1,]"] { assert !is_json(odd) }
+}
+
+test "a text goes into JSON with its quotes" { assert in_json("a \"b\"\n") == "\"a \\\"b\\\"\\n\"" }
+
+test "a name with dots in it is found" {
+    let a = json("{\"@odata.nextLink\":\"https://a.example\",\"file\":{\"@microsoft.graph.downloadUrl\":\"b\"},\"a\":{\"b\":1}}")
+    assert a.say("@odata.nextLink") == "https://a.example"
+    assert a.say("file.@microsoft.graph.downloadUrl") == "b"
+    assert a.say("a.b") == "1" && a.say("a.c") == "" && a.say("x.y.z") == ""
+}

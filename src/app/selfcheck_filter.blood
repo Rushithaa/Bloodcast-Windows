@@ -1,0 +1,27 @@
+/// The steps of the self-check in which the search is narrowed to one kind, see src/search/filter.blood.
+namespace bloodcast
+
+fn check_filter(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    let button = main_id().child("header").child("search_row").child("filter")
+    match c.step {
+        141 => post_text(p.sh, "s")
+        142 => {
+            expect(mut c, "the search offers to narrow what it found", s.query == "s" && has_filter(s) && p.w.rect_of(button) is .Some(_))
+            save_palette(mut c, s, p, "83-filter-at-rest")
+            update(mut s, .OpenFilter)
+            s.dirty = true
+        }
+        143 => {
+            expect(mut c, "its menu lists the kinds there are", s.menu.open && s.menu.title == "Show" && s.menu.sel == 0u64 && s.menu.items.len() > 2u64)
+            save_palette(mut c, s, p, "84-kinds")
+            update(mut s, .Pick(s.menu.items.find_index(|m| m.act is .Only(o) && o == "setting") ?? 0u64))
+            s.dirty = true
+        }
+        _ => {
+            expect(mut c, "only that kind is left, and the words stay", s.query == "s" && s.only == "setting" && s.results.len() > 0u64 && s.results.all(|r| r.section == "Settings"))
+            save_palette(mut c, s, p, "85-narrowed")
+            update(mut s, .Hide)
+            expect(mut c, "one step back takes both away", s.query == "" && s.only == "" && !has_filter(s) && !s.want_hide)
+        }
+    }
+}

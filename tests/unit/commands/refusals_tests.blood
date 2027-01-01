@@ -1,0 +1,64 @@
+namespace bloodcast
+
+priv fn asking(lines: str) -> Want { read_wants("fetch https://up.example.org/a\n$lines").get_cloned(0u64) ?? Want { kind: .Tool, what: "" } }
+
+test "a request names the headers that it wants to know, and all of an answer say why they refuse" {
+    let w = read_wants("fetch https://a.example/\nanswer-header X-Reset\nanswer-header link\nfetch https://b.example/\nrefusals\n")
+    assert w[0].heads == ["x-reset", "link"] && w[0].tells && w[1].tells && beside_answer(w[0], "") == "refusal\ntext\nheader x-reset\nheader link" && beside_answer(w[1], "pin a=") == "refusal\npin a=\ntext"
+    assert !asking("").tells && beside_answer(asking(""), "") == "text" && read_wants("refusals\n").len() == 0u64
+    let e = read_extension("up", "name Up\nneeds internet up.example.org\ncommand a A\n") ?? Extension { id: "", name: "" }
+    assert may_have(e, asking("answer-header X-Transmission-Session-Id\n"))
+    for bad in ["", "a b", "a:b", "a\\nrefusal", "ü", "a".repeat(101u64)] { assert !may_have(e, asking("answer-header $bad\n")) }
+    assert !may_have(e, asking("answer-header a\n".repeat(11u64)))
+}
+
+test "a site that says back what it was sent tells no secret with it" {
+    let keys: Vec<(str, str)> = [("token", "s3cret/w\"rd"), ("pin", "42")]
+    let bearer = asking("header Authorization: Bearer {secret:token}\n")
+    let said = "bad key s3cret/w\"rd, {\"key\":\"s3cret/w\\\"rd\"}, s3cret%2Fw%22rd, ${std.enc.base64_str("s3cret/w\"rd", .Standard)}"
+    assert may_hear(bearer, 400u64, "link https://x/?k=s3cret%2Fw%22rd\n", said, keys) == ("link https://x/?k=•••\n", "bad key •••, {\"key\":\"•••\"}, •••, •••")
+    // One that is refused for its secret says nothing but its number.
+    assert may_hear(bearer, 401u64, "x 1\n", "Wrong key", keys) == ("x 1\n", "")
+    // Without a secret all of it is told, also of a 401.
+    assert may_hear(asking("header X: {pin}\n"), 401u64, "", said, keys).1 == said
+    // One that is too short to be found again keeps everything back.
+    assert may_hear(asking("body {\"pin\":\"{secret:pin}\"}\n"), 422u64, "x 42\n", "42 is wrong", keys) == ("", "")
+    for made in ["header Authorization: Basic {base64:me:{secret:token}}", "body {\"a\":{\"b\":\"{hmac-sha256:{secret:token}|x}\"}}", "part key {sha1:{secret:token}}"] {
+        let w = asking("$made\n")
+        let sent = "${std.text.join([with_secrets(h, keys) for h in w.with], "")}${with_secrets(w.body, keys)}${std.text.join([with_secrets(p.text, keys) for p in w.parts], "")}"
+        let heard = may_hear(w, 400u64, "", sent, keys).1
+        assert heard.contains("•••") && !heard.contains(with_secrets("{base64:me:{secret:token}}", keys)) && !heard.contains(with_secrets("{hmac-sha256:{secret:token}|x}", keys)) && !heard.contains(with_secrets("{sha1:{secret:token}}", keys))
+    }
+    assert secrets_sent(Want { kind: .Fetch, what: "https://a.b/?k={secret:pin}" }, keys) == ["42"]
+}
+
+test "no piece of a secret comes back, however a site writes it" {
+    let keys: Vec<(str, str)> = [("token", "gho_Ab12Cd34Ef56Gh78"), ("pin", "a7-c9x")]
+    let w = asking("header Authorization: Bearer {secret:token}\n")
+    let key = "gho_Ab12Cd34Ef56Gh78"
+    for bad in [
+        "not known: GHO_AB12CD34EF56GH78"
+        "it begins with gho_Ab12Cd and ends elsewhere"
+        "gho_Ab12 Cd34 Ef56 Gh78"
+        "g-h-o-A-b-1-2-C-d-3-4-E-f-5-6"
+        std.enc.hex_str(std.bytes.of_str(key))
+        std.enc.base64_str("Bearer $key", .Standard)
+        std.enc.base64_str("me:$key and more", .Standard)
+        std.enc.base64_str("you:$key", .Standard)
+        "gho_Ab12\\u0043d34Ef56"
+    ] {
+        assert may_hear(w, 400u64, "", bad, keys).1 == ""
+        assert may_hear(w, 0u64, "x-a $bad\n", "", keys).0 == ""
+    }
+    // What has nothing of it is told whole, and so is a hint of a few letters.
+    for good in ["The key that ends in Gh78 has run out", "{\"error\":\"no such repository\",\"code\":42}"] { assert may_hear(w, 400u64, "", good, keys).1 == good }
+    let short = asking("body {\"a\":\"{secret:pin}\"}\n")
+    assert may_hear(short, 400u64, "", "a7c9x is wrong", keys).1 == "" && may_hear(short, 400u64, "", "wrong pin", keys).1 == "wrong pin"
+    // A long answer costs no time.
+    assert may_hear(w, 400u64, "", "word ".repeat(13000u64), keys).1.len() == 65000u64
+    // Text that is not ASCII goes through the same check.
+    for t in ["100% café", "é\\u0041", "日%41", "\\u0041é%"] {
+        assert may_hear(w, 400u64, "", t, keys).1 == t
+        assert may_hear(w, 400u64, "x: $t\n", "", keys).0 == "x: $t\n"
+    }
+}

@@ -1,0 +1,169 @@
+namespace bloodcast
+
+test "a question in Chinese becomes the one in English" {
+    for (typed, wanted) in [
+        ("倒计时10分钟", "timer 10 minutes"), ("倒計時 10 分鐘", "timer 10 minutes"), ("一个半小时倒计时", "timer 1 hours 30 minutes"), ("半小时计时器", "timer 30 minutes"), ("计时两分半", "timer 2 minutes 30 seconds"),
+        ("1小时20分钟的计时器", "timer 1 hours 20 minutes"), ("倒计时九十秒", "timer 1 minutes 30 seconds"), ("倒计时", "timer"), ("碼錶", "stopwatch"),
+        ("闹钟7点", "alarm at 7:00"), ("早上七點半的鬧鐘", "alarm at 7:30am"), ("明天早上6点45分叫我起床", "alarm tomorrow at 6:45am"), ("闹钟17:30", "alarm at 17:30"), ("中午12点闹钟", "alarm at 12:00pm"),
+        ("10分钟后提醒我喝水", "remind me in 10 minutes to 喝水"), ("過半小時提醒我關火", "remind me in 30 minutes to 關火"), ("下午5点提醒我给妈妈打电话", "remind me at 5:00pm to 给妈妈打电话"), ("提醒我明晚8点开会", "remind me tomorrow at 8:00pm to 开会"), ("提醒我一小時後打電話", "remind me in 1 hours to 打電話"),
+        ("东京现在几点？", "time in tokyo"), ("紐約現在幾點", "time in new york"), ("伦敦时间", "time in london"), ("现在巴黎几点", "time in paris"),
+        ("距离圣诞节还有几天", "days until christmas"), ("離12月25日還有多少天", "days until december 25"), ("2030年1月1号还有多久", "days until january 1 2030"), ("到下周五还有几天", "days until march 13 2026"),
+        ("100天后是几号", "100 days from now"), ("三周后", "3 weeks from now"), ("两个月前", "2 months ago"), ("今天星期几", "today"),
+        ("今天", "today"), ("明天", "tomorrow"), ("聖誕節", "christmas"), ("现在几点", "time now"), ("現在幾點", "time now"),
+        ("還有多少空間", "free space"), ("記憶體使用", "memory usage"), ("系統版本", "os version"), ("關於本機", "which mac do i have"),
+        ("打开深色模式", "turn on dark mode"), ("開啟深色模式", "turn on dark mode"), ("關閉深色模式", "turn off dark mode"), ("静音", "mute"), ("靜音", "mute"),
+        ("100華氏度等於多少攝氏度", "100 fahrenheit to celsius"),
+        ("200的15%", "15% of 200"), ("兩百的百分之十五", "15% of 200"), ("80打八折", "20% off 80"), ("120打85折", "15% off 120"),
+        ("10公里等于多少英里", "10 km to mi"), ("5尺10寸等于多少厘米", ""), ("180厘米是多少英寸", "180 cm to in"), ("摄氏30度是多少华氏度", "30 celsius to fahrenheit"), ("两千克等于多少磅", "2 kg to lb"), ("三千米等于多少英里", "3 km to mi"),
+        ("100美元等于多少人民币", "100 usd to cny"), ("3萬日圓換成港幣", "30000 jpy to hkd"), ("100欧元兑USD", "100 eur to USD"), ("1.5万韩元换成美元", "15000 krw to usd"), ("五十英镑", "50 gbp"),
+        ("50英镑", "50 gbp"), ("把早上好翻译成日语", "translate 早上好 to japanese"), ("謝謝用法文怎麼說", "translate 謝謝 to french"), ("翻译你好", "translate 你好"),
+        ("3加5", "3 + 5"), ("十二乘以八等于多少", "12 * 8"), ("一百零五除以三", "105 / 3")
+    ] {
+        let got = asked_in_chinese(typed, "zh-Hans", 20516) ?? ""
+        assert got == wanted
+    }
+}
+
+test "numbers are read as they are said" {
+    for (typed, wanted) in [
+        ("一亿五千万公里等于多少英里", "150000000 km to mi"), ("一亿五公里等于多少英里", "150000000 km to mi"), ("两万五公里等于多少英里", "25000 km to mi"), ("三百五公里等于多少英里", "350 km to mi"), ("三百五十公里等于多少英里", "350 km to mi"), ("二十五公里等于多少英里", "25 km to mi"),
+        ("一百零五公里等于多少英里", "105 km to mi"), ("两千零五公里等于多少英里", "2005 km to mi"), ("一万零五百公里等于多少英里", "10500 km to mi"), ("三万五千米等于多少公里", "35000 m to km"), ("一万两千米等于多少公里", "12000 m to km"), ("五千米等于多少英里", "5 km to mi"),
+        ("一万亿韩元换成美元", "1000000000000 krw to usd"), ("1.13万韩元换成美元", "11300 krw to usd"), ("1.23456万韩元换成美元", ""), ("一千亿一亿韩元换成美元", ""), ("两万三万韩元换成美元", ""), ("一亿五万韩元换成美元", ""), ("一亿零五万韩元换成美元", "100050000 krw to usd"),
+        ("三十五百公里等于多少英里", ""), ("两三公里等于多少英里", ""), ("三四公里", ""), ("二零二六公里等于多少英里", "2026 km to mi")
+    ] {
+        let got = asked_in_chinese(typed, "zh-Hans", 20516) ?? ""
+        assert got == wanted
+    }
+}
+
+test "the parts of a day are what people mean by them" {
+    for (typed, wanted) in [
+        ("下午12点半闹钟", "alarm at 12:30pm"), ("晚上8点闹钟", "alarm at 8:00pm"), ("晚上12点闹钟", ""), ("晚上2点闹钟", ""), ("今晚1点提醒我睡觉", ""), ("凌晨12点半闹钟", "alarm at 12:30am"), ("凌晨2点闹钟", "alarm at 2:00am"), ("早上15点闹钟", ""),
+        ("晚上20点闹钟", "alarm at 8:00pm"), ("傍晚6点闹钟", "alarm at 6:00pm")
+    ] {
+        let got = asked_in_chinese(typed, "zh-Hans", 20516) ?? ""
+        assert got == wanted
+    }
+}
+
+test "a reminder can begin with a number" {
+    assert asked_in_chinese("5分钟后提醒我10点开会", "zh-Hans", 20516) == .Some("remind me in 5 minutes about 10点开会")
+    let s = State { now: 1772600000 }
+    s.tongue = Tongue { code: "zh-Hans" }
+    update(mut s, .SetQuery("5分钟后提醒我3号楼开会"))
+    assert s.results.any(|r| r.note.contains("3号楼开会"))
+}
+
+test "what is reminded of is not taken for minutes" {
+    for (typed, wanted) in [
+        ("提醒我5点一起吃饭", "remind me at 5:00 to 一起吃饭"), ("提醒我下午5点三楼开会", "remind me at 5:00pm to 三楼开会"), ("提醒我下午3点 2号楼开会", "remind me at 3:00pm about 2号楼开会"), ("提醒我明天上午10点两个会", "remind me tomorrow at 10:00am to 两个会"),
+        ("提醒我下午5点30一起吃饭", "remind me at 5:30pm to 一起吃饭"), ("提醒我下午5点20个人聚餐", "remind me at 5:00pm about 20个人聚餐"), ("提醒我下午8点30分钟会议", "remind me at 8:00pm about 30分钟会议"), ("提醒我8点整理房间", "remind me at 8:00 to 整理房间"), ("提醒我下午6点半价抢购", "remind me at 6:00pm to 半价抢购"), ("提醒我下午6点半开会", "remind me at 6:30pm to 开会"), ("提醒我下午5点30开会", "remind me at 5:30pm to 开会"), ("提醒我下午5点30分开会", "remind me at 5:30pm to 开会"),
+        ("提醒我七点四十五出门", "remind me at 7:45 to 出门"), ("提醒我下午5点一刻开会", "remind me at 5:15pm to 开会"), ("提醒我17:30开会", "remind me at 17:30 to 开会"), ("提醒我8点整开会", "remind me at 8:00 to 开会"), ("提醒我10分钟后喝水", "remind me in 10 minutes to 喝水"),
+        ("3天后提醒我交房租", "remind me in 3 days to 交房租"), ("提醒我3天后交房租", "remind me in 3 days to 交房租"), ("1天后提醒我交房租", "remind me in 24 hours to 交房租")
+    ] {
+        let got = asked_in_chinese(typed, "zh-Hans", 20516) ?? ""
+        assert got == wanted
+    }
+    // It is over, and nothing else is meant by it.
+    let s = State { now: 1772600000 }
+    s.tongue = Tongue { code: "zh-Hans" }
+    update(mut s, .SetQuery("今天早上4点提醒我开会"))
+    assert !s.results.any(|r| r.title.contains("9:00") || r.note.contains("am"))
+    update(mut s, .SetQuery("3天后提醒我交房租"))
+    assert s.results.any(|r| r.note.contains("交房租"))
+}
+
+test "what is translated stays as it is typed" {
+    for (typed, wanted) in [
+        ("翻译你吃饭了吗", "translate 你吃饭了吗"), ("翻译你好吗？", "translate 你好吗？"), ("请坐用英语怎么说", "translate 请坐 to english"), ("请稍等翻译成英语", "translate 请稍等 to english"), ("设置密码用英语怎么说？", "translate 设置密码 to english"), ("请帮我把早上好翻译成日语", "translate 早上好 to japanese"),
+        ("将来用英语怎么说", "translate 将来 to english"), ("把手用英语怎么说呢", "translate 把手 to english"), ("将军翻译成英语", "translate 将军 to english"), ("将这句话翻译成英语", "translate 这句话 to english"), ("信用卡用英语怎么说", "translate 信用卡 to english"), ("用英语怎么说", ""), ("幫我翻譯謝謝", "translate 謝謝")
+    ] {
+        let got = asked_in_chinese(typed, "zh-Hans", 20516) ?? ""
+        assert got == wanted
+    }
+}
+
+test "days are those of the week and the place" {
+    // A Wednesday, March 4, 2026
+    for (home, typed, wanted) in [
+        ("zh-Hans", "这周三是几号", "march 4 2026"), ("zh-Hans", "本周一是几号", "march 2 2026"), ("zh-Hans", "下周一是几号", "march 9 2026"), ("zh-Hans", "这周日是几号", "march 8 2026"), ("zh-Hans", "周五是几号", "friday"),
+        ("zh-Hant", "父親節還有幾天", "days until august 8"), ("zh-Hant", "國慶還有幾天", "days until october 10"), ("zh-HK", "兒童節還有幾天", "days until april 4"), ("zh-Hans", "儿童节还有几天", "days until june 1"), ("zh-HK", "父親節還有幾天", "days until fathers day"),
+        ("zh-Hans", "国庆节有几天", ""), ("zh-Hans", "距国庆节有几天", "days until october 1"), ("zh-Hans", "2020年以后", ""), ("zh-Hans", "1000年前", "1000 years ago"), ("zh-Hans", "3年后", "3 years from now")
+    ] {
+        let got = asked_in_chinese(typed, home, 20516) ?? ""
+        assert got == wanted
+    }
+    assert civil(20516).year == 2026 && civil(20516).month == 3 && civil(20516).day == 4
+    // The Sunday is the last day of its week.
+    assert asked_in_chinese("这周六是几号", "zh-Hans", 20520) == .Some("march 7 2026") && asked_in_chinese("下周日是几号", "zh-Hans", 20520) == .Some("march 15 2026")
+}
+
+test "discounts and sizes are read as they are written" {
+    for (typed, wanted) in [("100打八五折", "15% off 100"), ("100打8.5折", "15% off 100"), ("100打九折", "10% off 100"), ("100打十折", ""), ("100打10折", ""), ("1T等于多少G", "1 TB to GB"), ("500G等于多少M", "500 GB to MB"), ("1TB等于多少GB", "1 TB to GB"), ("1T等于多少GB", "1 TB to GB"), ("1T等于多少kg", "1 T to kg"), ("1000g等于多少kg", "1000 g to kg")] {
+        let got = asked_in_chinese(typed, "zh-Hans", 20516) ?? ""
+        assert got == wanted
+    }
+}
+
+test "feet and inches are those of Hong Kong" {
+    for (home, typed, wanted) in [("zh-HK", "5尺等於多少厘米", "5 ft to cm"), ("zh-HK", "10吋等於多少厘米", "10 in to cm"), ("zh-Hans", "5尺等于多少厘米", ""), ("zh-Hant", "10寸等於多少公分", ""), ("zh-Hant", "6呎等於多少公分", "6 ft to cm"), ("zh-Hans", "5英尺等于多少厘米", "5 ft to cm")] {
+        let got = asked_in_chinese(typed, home, 20516) ?? ""
+        assert got == wanted
+    }
+}
+
+test "another can be made of what was asked in Chinese" {
+    let s = State { now: 1772600000 }
+    s.tongue = Tongue { code: "zh-Hans" }
+    assert wish_of(as_asked(s, "新密码")) is .Some(_) && wish_of(as_asked(s, "掷硬币")) is .Some(_)
+}
+
+test "whose money it is goes by the language" {
+    for (home, wanted) in [("zh-Hans", "100 cny to usd"), ("zh-Hant", "100 twd to usd"), ("zh-HK", "100 hkd to usd"), ("", "100 cny to usd")] { assert asked_in_chinese("100元等于多少美元", home, 20516) == .Some(wanted.clone()) }
+    assert asked_in_chinese("¥100 to usd", "zh-Hans", 20516) == .Some("cny 100 to usd") && asked_in_chinese("¥100 to usd", "ja", 20516) is .None && asked_in_chinese("¥100 to usd", "", 20516) is .None
+    assert asked_in_chinese("100 usd to eur", "zh-Hans", 20516) is .None
+}
+
+test "what is no question stays a search" {
+    for typed in ["微信", "计算器", "时间", "时间机器", "提醒事项", "闹钟设置", "天气", "翻译", "几点", "三国", "十", "百度", "千千静听", "万达", "计时", "地图", "北京地图", "元", "半", "后天", "一加", "爱心", "把", "用", "的", "倒计时日", "公里", "3天", "点", "提醒我", "两点", "前", "后", "美元", "12月", "截图 2026年3月"] {
+        let got = asked_in_chinese(typed, "zh-Hans", 20516) ?? ""
+        assert got == "" || (typed == "提醒我" && got == "remind me") || (typed == "3天" && got == "3 days")
+    }
+    // Neither do half letters or long texts matter.
+    for typed in ["¥", "：", "倒计时99999999999999999999分钟", "一二三四五六七八九一二三四五六七八九一二三四五六七八九加1", "十十", "亿亿", "距离2月年还有几天", "半半小时计时器", "提醒我后喝水"] { let _ = asked_in_chinese(typed, "zh-Hans", 20516) }
+    assert asked_in_chinese("倒计时${"1".repeat(900u64)}分钟", "zh-Hans", 20516) is .None
+}
+
+priv fn english(pair: str) -> str { pair[(pair.find(" ") ?? 0u64) + 1u64..].clone() }
+
+test "every name in the lists is one that Bloodcast knows" {
+    for pair in CITIES.split(",") { assert find_place(english(pair), true) is .Some(_) }
+    for pair in UNITS.split(",") {
+        let unit = english(pair)
+        assert ["g", "kg", "seconds", "hours", "cm", "m", "ml", "l", "cm²", "celsius", "km/h", "fahrenheit", "mph"].any(|to| answer("2 $unit to $to", moment_of(State {})) is .Some(_))
+    }
+    for pair in MONEY.split(",") { assert "\n$MONEY_NAMES".contains("\n${std.text.ascii_upper_str(english(pair))}|") }
+    for pair in LANGUAGES_SAID.split(",") { assert "|$LANGUAGES".contains("|${english(pair)}=") }
+    // The same place in both texts.
+    let n: u64 = 0
+    for c in WRITTEN_ALSO.chars() {
+        assert std.text.from_scalar(c).len() == 3u64
+        n += 1
+    }
+    assert n % 2u64 == 0u64 && in_simple("鐘表 A").len() == "鐘表 A".len()
+}
+
+test "the answers come up in the search" {
+    let s = State { now: 1772600000 }
+    s.tongue = Tongue { code: "zh-Hans" }
+    for (typed, wanted) in [("10公里等于多少英里", "6.2"), ("200的15%", "30"), ("十二乘以八", "96"), ("距离圣诞节还有几天", "day")] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results.len() > 0u64 && s.results[0].title.contains(wanted)
+    }
+    update(mut s, .SetQuery("倒计时10分钟"))
+    assert s.results.any(|r| r.action is .StartTimer(_) && r.title.contains("10"))
+    update(mut s, .SetQuery("10分钟后提醒我喝水"))
+    assert s.results.any(|r| r.note.contains("喝水"))
+    update(mut s, .SetQuery("把早上好翻译成日语"))
+    assert s.results.any(|r| r.title.contains("早上好") && r.title.contains("Japanese"))
+}

@@ -1,0 +1,411 @@
+/// Pure fuzzy/substring matching and scoring for Bloodcast.
+///
+/// Scores are integers: higher is better, `-1` means "no match". Empty query matches
+/// everything with score `0`. The tiers are ordered so an exact title always outranks a
+/// prefix, a prefix outranks the initials of the whole name, those outrank a word-start match, that outranks
+/// the initials of its first words, those outrank an interior substring, every substring outranks separate
+/// words, and those outrank a scattered subsequence.
+namespace bloodcast
+
+/// ASCII-lowercase of `b`; other bytes pass through unchanged.
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// `b` as a small and as a capital letter. Long texts are looked through for these two, without turning each of their bytes.
+pub fn both_cases(b: u8) -> (u8, u8) {
+    let low = ascii_lower(b)
+    (low, if low >= 97u8 && low <= 122u8 { low - 32u8 } else { low })
+}
+
+pub const ALL_LETTERS: u64 = 0xFFFFFFFFFFFFFFFF
+
+/// The letters of `q`, one bit for each, that are not among those of a text. Such a text can't fit it, however it is looked at.
+priv fn missing(q: str, there: u64) -> u64 {
+    let wanted = letters_in(q)
+    if wanted == ALL_LETTERS { 0u64 } else { wanted & (there ^ ALL_LETTERS) }
+}
+
+/// Which letters and digits `text` has, one bit for each. All bits when it has others, for they can be found in more than one way. A
+/// text that lacks one of those of what is typed can't fit it, and this says so without looking for it. Dashes, dots and quotation
+/// marks beyond ASCII are no letters.
+pub fn letters_in(text: str) -> u64 {
+    let out: u64 = 0
+    let skip: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 128u8 {
+            let low = b | 32u8
+            if low >= 97u8 && low <= 122u8 { out = out | (1u64 << (low - 97u8).to_u64()) } else if b >= 48u8 && b <= 57u8 { out = out | (1u64 << (b - 22u8).to_u64()) }
+        } else if b == 0xE2u8 && i + 2u64 < text.len() && (text.byte(i + 1u64) | 1u8) == 0x81u8 { skip = 2u64 } else if skip > 0u64 { skip -= 1u64 } else { return ALL_LETTERS }
+    }
+    out
+}
+
+/// Case-insensitive (ASCII) equality of `a` and `b`.
+pub fn eq_ci(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if ascii_lower(a.byte(i)) != ascii_lower(b.byte(i)) { return false }
+    }
+    true
+}
+
+/// The unaccented letters of U+00C0 to U+017F, or `.` where there is none.
+priv const BASE_LETTERS: str = "AAAAAA.CEEEEIIII.NOOOOO.OUUUUY..aaaaaa.ceeeeiiii.nooooo.ouuuuy.yAaAaAaCcCcCcCcDdDdEeEeEeEeEeGgGgGgGgHhHhIiIiIiIiIi..JjKk.LlLlLl..LlNnNnNn...OoOoOo..RrRrRrSsSsSsSsTtTtTtUuUuUuUuUuUuWwYyYZzZzZz."
+
+/// The same from U+01CD to U+0233: those of Pinyin, Romanian and others.
+priv const LATER_LETTERS: str = "AaIiOoUuUuUuUuUu.AaAa..GgGgKkOoOo..j...Gg..NnAa....AaAaEeEeIiIiOoOoRrRrUuUuSsTt..Hh......AaEeOoOoOoOoYy"
+
+/// The same from U+1E00 to U+1EF9, with all that Vietnamese has.
+priv const MORE_LETTERS: str = "AaBbBbBbCcDdDdDdDdDdEeEeEeEeEeFfGgHhHhHhHhHhIiIiKkKkKkLlLlLlLlMmMmMmNnNnNnNnOoOoOoOoPpPpRrRrRrRrSsSsSsSsSsTtTtTtTtUuUuUuUuUuVvVvWwWwWwWwWwXxXxYyZzZzZzhtwy......AaAaAaAaAaAaAaAaAaAaAaAaEeEeEeEeEeEeEeEeIiIiOoOoOoOoOoOoOoOoOoOoOoOoUuUuUuUuUuUuUuYyYyYyYy"
+
+/// Letters of other scripts as people type them: Greek and Arabic without their marks, `ё` as `е`. All are small already.
+priv fn other_letter(c: u32) -> u32 {
+    match c {
+        0x3AC => 0x3B1
+        0x3AD => 0x3B5
+        0x3AE => 0x3B7
+        0x3AF | 0x3CA | 0x390 => 0x3B9
+        0x3CC => 0x3BF
+        0x3CD | 0x3CB | 0x3B0 => 0x3C5
+        0x3CE => 0x3C9
+        0x3C2 => 0x3C3
+        0x451 | 0x450 => 0x435
+        0x439 | 0x45D => 0x438
+        0x457 => 0x456
+        0x45E => 0x443
+        0x453 => 0x433
+        0x45C => 0x43A
+        0x622 | 0x623 | 0x625 | 0x671 => 0x627
+        0x624 => 0x648
+        0x626 | 0x649 => 0x64A
+        0x629 => 0x647
+        0x958 => 0x915
+        0x959 => 0x916
+        0x95A => 0x917
+        0x95B => 0x91C
+        0x95C => 0x921
+        0x95D => 0x922
+        0x95E => 0x92B
+        0x95F => 0x92F
+        _ => c
+    }
+}
+
+/// Accents that stand apart from their letter: those of Arabic and Thai, and the dot below that all scripts of India have at the same place.
+priv fn stands_apart(c: u32) -> bool { (c >= 0x300u32 && c <= 0x36Fu32) || (c >= 0x64Bu32 && c <= 0x655u32) || (c >= 0xE47u32 && c <= 0xE4Cu32) || (c >= 0x900u32 && c < 0xD00u32 && c % 128u32 == 0x3Cu32) }
+
+/// `text` with Korean syllables and Japanese voiced signs in one piece. Names from the file system can have them in parts.
+priv fn in_one_piece(text: str) -> str {
+    let whole = for c in text.chars() { if (c >= 0x1100u32 && c <= 0x11FFu32) || c == 0x3099u32 || c == 0x309Au32 { break false } } else { true }
+    if whole { return text.clone() }
+    let out: Vec<u32> = []
+    for c in text.chars() {
+        let n = out.len()
+        let last = if n > 0u64 { out[n - 1u64] } else { 0u32 }
+        let one: u32 = if c >= 0x1161u32 && c <= 0x1175u32 && last >= 0x1100u32 && last <= 0x1112u32 {
+            0xAC00u32 + ((last - 0x1100u32) * 21u32 + (c - 0x1161u32)) * 28u32
+        } else if c >= 0x11A8u32 && c <= 0x11C2u32 && last >= 0xAC00u32 && last <= 0xD7A3u32 && (last - 0xAC00u32) % 28u32 == 0u32 {
+            last + (c - 0x11A7u32)
+        } else if c == 0x3099u32 && last >= 0x3046u32 && last <= 0x30FDu32 {
+            match last { 0x3046u32 => 0x3094u32, 0x30A6u32 => 0x30F4u32, _ => last + 1u32 }
+        } else if c == 0x309Au32 && last >= 0x3046u32 && last <= 0x30FDu32 { last + 2u32 } else { 0u32 }
+        if one > 0u32 && n > 0u64 { out[n - 1u64] = one } else { out.push(c + 0u32) }
+    }
+    let said = ""
+    for c in out { std.text.push_scalar(mut said, c) }
+    said
+}
+
+/// `text` as it is searched: accents dropped, so that "cafe" finds "Café", and other scripts in lower
+/// case. Marks that nobody sees are left out: some apps, such as WhatsApp, have one in their name. ASCII
+/// stays as it is, because its capitals tell where words start.
+pub fn plain(text: str) -> str {
+    let ascii = for i in 0..text.len() { if text.byte(i) >= 128u8 { break false } } else { true }
+    if ascii { return text.clone() }
+    let out = ""
+    for c in in_one_piece(text).chars() {
+        // Combining marks follow their letter in names that come from the file system.
+        if stands_apart(c) { continue }
+        // Soft hyphens, direction marks, joiners and what picks the look of an emoji.
+        if c == 0xADu32 || (c >= 0x200Bu32 && c <= 0x200Fu32) || (c >= 0x202Au32 && c <= 0x202Eu32) || (c >= 0x2060u32 && c <= 0x2069u32) || c == 0xFE0Fu32 || c == 0xFEFFu32 || c == 0x640u32 { continue }
+        if c == 0xA0u32 || c == 0x202Fu32 {
+            std.text.push_scalar(mut out, 32u32)
+            continue
+        }
+        if c == 0x2018u32 || c == 0x2019u32 {
+            std.text.push_scalar(mut out, 39u32)
+            continue
+        }
+        if c == 0x2010u32 || c == 0x2011u32 {
+            std.text.push_scalar(mut out, 45u32)
+            continue
+        }
+        let one = if c >= 0xC0u32 && c < 0x180u32 { BASE_LETTERS.byte((c - 0xC0u32).to_u64()) } else if c >= 0x1CDu32 && c <= 0x233u32 { LATER_LETTERS.byte((c - 0x1CDu32).to_u64()) } else if c >= 0x1E00u32 && c <= 0x1EF9u32 { MORE_LETTERS.byte((c - 0x1E00u32).to_u64()) } else { 46u8 }
+        if one != 46u8 {
+            std.text.push_scalar(mut out, one.to_u32())
+            continue
+        }
+        let two = match c { 0xDFu32 | 0x1E9Eu32 => "ss", 0xC6u32 | 0xE6u32 => "ae", 0x152u32 | 0x153u32 => "oe", 0x132u32 | 0x133u32 => "ij", _ => "" }
+        if two.len() > 0u64 {
+            out.push(two)
+            continue
+        }
+        if c == 0x1A0u32 || c == 0x1A1u32 || c == 0x1AFu32 || c == 0x1B0u32 {
+            std.text.push_scalar(mut out, if c < 0x1AFu32 { 111u32 } else { 117u32 })
+            continue
+        }
+        std.text.push_scalar(mut out, if c < 128u32 { c } else { other_letter(std.text.fold_char(c)) })
+    }
+    out
+}
+
+priv fn is_letter_or_digit(b: u8) -> bool { (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
+
+/// First byte offset `>= from` where `needle` occurs in `hay`, ignoring ASCII case.
+pub fn find_ci(needle: str, hay: str, from: u64) -> Option<u64> {
+    let m = needle.len()
+    let n = hay.len()
+    if m == 0u64 {
+        if from <= n { return .Some(from) } else { return .None }
+    }
+    if from > n || m > n - from { return .None }
+    let (low, high) = both_cases(needle.byte(0u64))
+    for i in from..n - m + 1u64 {
+        let b = hay.byte(i)
+        if (b == low || b == high) && continues(needle, 1u64, hay, i + 1u64) { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether `pos` starts a new word in `text`: the beginning, after a space or a sign other than an
+/// apostrophe, or at a capital after a small letter or a digit, as in TextEdit and 1Password.
+pub fn is_boundary(text: str, pos: u64) -> bool {
+    if pos == 0u64 { return true }
+    if pos >= text.len() { return false }
+    let prev = text.byte(pos - 1)
+    if prev < 128u8 && !is_letter_or_digit(prev) && prev != 39u8 { return true }
+    let cur = text.byte(pos)
+    ((prev >= 97u8 && prev <= 122u8) || (prev >= 48u8 && prev <= 57u8)) && cur >= 65u8 && cur <= 90u8
+}
+
+/// Score the letters of `q` scattered in `text`, in their order, or `-1`. They start a word, and go on in it or at the
+/// start of a later one: `cntr` is Control Center. Letters from the middle of words on are in too many names that nobody
+/// meant, as those of `paris` are in Clipboard History.
+fn subseq_score(q: str, text: str) -> i64 {
+    let best: i64 = -1
+    for at in 0..text.len() {
+        if ascii_lower(text.byte(at)) != ascii_lower(q.byte(0u64)) || !is_boundary(text, at) { continue }
+        best = std.num.max<i64>(best, std.num.max<i64>(subseq_from(q, text, at, false), subseq_from(q, text, at, true)))
+    }
+    best
+}
+
+/// Where the letter `b` comes next in `text` from `from` on: in the same word, or at the start of a later one, which
+/// goes first with `ahead`.
+priv fn next_letter(b: u8, text: str, from: u64, ahead: bool) -> Option<u64> {
+    if from < text.len() && ascii_lower(text.byte(from)) == b { return .Some(from) }
+    let inside: Option<u64> = .None
+    let left = false
+    for i in from..text.len() {
+        let starts = is_boundary(text, i)
+        if starts { left = true }
+        if ascii_lower(text.byte(i)) != b { continue }
+        if starts { return .Some(i) }
+        if !left && inside is .None {
+            inside = .Some(i)
+            if !ahead { return inside }
+        }
+    }
+    inside
+}
+
+priv fn subseq_from(q: str, text: str, from: u64, ahead: bool) -> i64 {
+    let gaps: u64 = 0
+    let boundaries: u64 = 1
+    let last = from
+    for qi in 1..q.len() {
+        let .Some(at) = next_letter(ascii_lower(q.byte(qi)), text, last + 1u64, ahead) else { return -1 }
+        gaps += at - last - 1u64
+        if is_boundary(text, at) { boundaries += 1 }
+        last = at
+    }
+    let s: i64 = 340
+    s -= if gaps > 60u64 { 120 } else { (gaps * 2u64).to_i64() }
+    s -= if from > 80u64 { 40 } else { (from / 2u64).to_i64() }
+    let bonus = if boundaries > 8u64 { 8 } else { boundaries }
+    s += (bonus * 6u64).to_i64()
+    if s < 40 { 40 } else { s }
+}
+
+/// Score a match of every word in `q` on its own, in any order, in `text` or `more`, or `-1`.
+pub fn words_score(q: str, text: str, more: str) -> i64 {
+    let words: u64 = 0
+    let from: u64 = 0
+    while from < q.len() {
+        let to = from
+        while to < q.len() && q.byte(to) != 32u8 { to += 1 }
+        if to > from {
+            words += 1u64
+            if find_ci(q[from..to], text, 0u64) is .None && find_ci(q[from..to], more, 0u64) is .None { return -1 }
+        }
+        from = to + 1u64
+    }
+    if words > 1u64 { 420 } else { -1 }
+}
+
+/// Score `q` as the first letters of the first words in `text`, like "vsc" for Visual Studio Code, or `-1`.
+/// All of the words are better than the start of a later word: "as" is App Store before Migration Assistant.
+/// Some of them are not.
+priv fn initials_score(q: str, text: str) -> i64 {
+    if q.len() < 2u64 { return -1 }
+    let n: u64 = 0
+    let letters: u64 = 0
+    for at in 0..text.len() {
+        if !is_boundary(text, at) || (text.byte(at) < 128u8 && !is_letter_or_digit(text.byte(at))) { continue }
+        if n == q.len() { return if letters > 1u64 { 660 } else { -1 } }
+        // A letter is several bytes in most scripts.
+        let end = n + 1u64
+        while end < q.len() && !q.is_char_boundary(end) { end += 1 }
+        for i in 0..end - n { if at + i >= text.len() || ascii_lower(text.byte(at + i)) != ascii_lower(q.byte(n + i)) { return -1 } }
+        n = end
+        letters += 1u64
+    }
+    if letters < 2u64 { return -1 }
+    if n == q.len() { 750 } else { -1 }
+}
+
+priv fn is_ascii(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) >= 128u8 { return false } }
+    true
+}
+
+/// How well `q`, which is `plain`, matches `name`. Nearly all names are plain too, and are not copied for it.
+pub fn score_name(q: str, name: str) -> i64 { if is_ascii(name) { score_plain(q, name) } else { score_plain(q, plain(name)) } }
+
+/// The same for a longer text, see `text_score`.
+pub fn score_words(q: str, text: str) -> i64 { if is_ascii(text) { text_score(q, text) } else { text_score(q, plain(text)) } }
+
+/// Score how well `q` matches `text`, both `plain` already. `-1` means no match.
+pub fn score_plain(q: str, text: str) -> i64 {
+    if q.len() > 1u64 && missing(q, letters_in(text)) != 0u64 { return -1 }
+    let whole = text_score(q, text)
+    if whole >= 800 { return whole }
+    let initials = initials_score(q, text)
+    // Letters of more than one byte can't be told apart one byte at a time.
+    if initials > whole { initials } else if whole >= 0 || !is_ascii(q) { whole } else { subseq_score(q, text) }
+}
+
+/// The same for a longer text, where scattered letters mean nothing: they are in nearly every one.
+pub fn text_score(q: str, text: str) -> i64 {
+    if q.len() == 0u64 { return 0 }
+    let tl = text.len()
+    if tl == 0u64 { return -1 }
+    let ql = q.len()
+    if ql == tl && eq_ci(q, text) { return 1000 }
+    let hit = find_ci(q, text, 0u64)
+    if hit is .Some(p) {
+        if p == 0u64 {
+            let diff = (tl - ql).to_i64()
+            let pen = if diff > 60 { 60 } else { diff }
+            return 880 - pen
+        }
+        if is_boundary(text, p) {
+            let pen = if p > 40u64 { 40 } else { p.to_i64() }
+            return 740 - pen
+        }
+        // A later one may start a word: "art" in Smart Art.
+        let at = p
+        while find_ci(q, text, at + 1u64) is .Some(next) {
+            at = next
+            if is_boundary(text, at) { return 740 - (if at > 40u64 { 40 } else { at.to_i64() }) }
+        }
+        let pen = if p > 60u64 { 60 } else { p.to_i64() }
+        return 560 - pen
+    }
+    if q.contains(" ") { words_score(q, text, "") } else { -1 }
+}
+
+/// Whether all of `q` from `qi` on stands in `text` from `ti` on, ignoring ASCII case.
+pub fn continues(q: str, qi: u64, text: str, ti: u64) -> bool {
+    if qi > q.len() || ti > text.len() || q.len() - qi > text.len() - ti { return false }
+    for i in 0..q.len() - qi { if ascii_lower(q.byte(qi + i)) != ascii_lower(text.byte(ti + i)) { return false } }
+    true
+}
+
+/// Whether a word that starts at `at` in `text` begins with `q`, but for one wrong, extra, missing or
+/// swapped letter. The first letter must be right.
+priv fn nearly_starts(q: str, text: str, at: u64) -> bool {
+    let i: u64 = 0
+    while i < q.len() && at + i < text.len() && ascii_lower(q.byte(i)) == ascii_lower(text.byte(at + i)) { i += 1 }
+    if i == 0u64 { return false }
+    let t = at + i
+    if i == q.len() || continues(q, i + 1u64, text, t + 1u64) || continues(q, i + 1u64, text, t) || continues(q, i, text, t + 1u64) { return true }
+    i + 1u64 < q.len() && t + 1u64 < text.len()
+        && ascii_lower(q.byte(i)) == ascii_lower(text.byte(t + 1u64)) && ascii_lower(q.byte(i + 1u64)) == ascii_lower(text.byte(t))
+        && continues(q, i + 2u64, text, t + 2u64)
+}
+
+/// Shorter words have too many neighbours for a guess.
+priv const GUESS_FROM: u64 = 5
+
+/// Score a word of `text` that `q` misses by one letter, or `-1`. Both are `plain` already.
+pub fn guess_score(q: str, text: str) -> i64 {
+    if q.len() < GUESS_FROM || (!is_ascii(q) && (has_chinese(q) || std.text.char_count(q) < GUESS_FROM)) { return -1 }
+    // More than one letter that is not there at all.
+    let gone = missing(q, letters_in(text))
+    if gone & (gone - std.num.min<u64>(gone, 1u64)) != 0u64 { return -1 }
+    for at in 0..text.len() {
+        if is_boundary(text, at) && nearly_starts(q, text, at) { return 300 - (if at > 40u64 { 40 } else { at.to_i64() }) }
+    }
+    -1
+}
+
+/// Whether some word in `text` starts with `q`, ignoring ASCII case.
+pub fn has_word(q: str, text: str) -> bool {
+    if q.len() == 0u64 { return text.len() > 0u64 }
+    let first = ascii_lower(q.byte(0u64))
+    for at in 0..text.len() { if ascii_lower(text.byte(at)) == first && is_boundary(text, at) && continues(q, 0u64, text, at) { return true } }
+    false
+}
+
+/// Best score over a title and an optional subtitle. Even the start of a subtitle counts for less than the
+/// start of a word in a title. Last come words of which one has some and the other the rest: "mail inbox" for the
+/// window Inbox of Mail.
+pub fn best_score(query: str, title: str, subtitle: str) -> i64 {
+    best_ready(plain(query.trim()), title, subtitle)
+}
+
+/// The same for a query that is `plain` already.
+pub fn best_ready(q: str, title: str, subtitle: str) -> i64 {
+    if missing(q, letters_in(title) | letters_in(subtitle)) != 0u64 { return -1 }
+    let a = score_name(q, title)
+    let b = score_words(q, subtitle)
+    if a <= 0 && b <= 0 && q.contains(" ") { b = words_score(q, plain(title), plain(subtitle)) }
+    better_of(a, b)
+}
+
+priv fn better_of(a: i64, b: i64) -> i64 { if b > 0 && b - 240 > a { b - 240 } else { a } }
+
+/// A name and what else it is found by, both `plain`, and `letters_in` them, for what there can be thousands of.
+@derive(Eq)
+pub struct Findable {
+    pub name: str = ""
+    pub words: str = ""
+    pub letters: u64 = 0
+}
+
+pub fn findable(name: str, words: str) -> Findable {
+    let out = Findable { name: plain(name), words: plain(words) }
+    out.letters = letters_in(out.name) | letters_in(out.words)
+    out
+}
+
+/// `best_ready` for what is ready too.
+pub fn best_found(q: str, k: Findable) -> i64 {
+    let a = score_plain(q, k.name)
+    let b = text_score(q, k.words)
+    if a <= 0 && b <= 0 && q.contains(" ") { b = words_score(q, k.name, k.words) }
+    better_of(a, b)
+}

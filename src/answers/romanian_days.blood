@@ -1,0 +1,249 @@
+/// Days and places in Romanian: ce zi e pe 1 martie, câte zile mai sunt până la Crăciun, peste 10 zile, ora în Tokyo.
+namespace bloodcast
+
+/// Read a year behind a day.
+pub fn Romanian.year(mut r: Romanian) -> str {
+    let start = r.at
+    if r.takes("anul viitor") { return " next year" }
+    if r.takes("anul asta|anul acesta") { return " this year" }
+    let _ = r.takes("din anul|in anul|din|in")
+    let year = r.next(0u64)
+    if year.len() == 4u64 && all_digits(year) && !year.starts_with("0") {
+        r.at += 1
+        return " $year"
+    }
+    r.at = start
+    ""
+}
+
+/// Read 1 martie, 25 decembrie 2027, 01.03.2027 or 1.3.
+pub fn Romanian.date(mut r: Romanian) -> Option<str> {
+    let start = r.at
+    let word = r.next(0u64)
+    let parts = word.split(".")
+    if parts.len() == 2u64 || parts.len() == 3u64 {
+        let day = plain_number(parts[0]) ?? 0
+        let month = plain_number(parts[1]) ?? 0
+        if day < 1 || day > 31 || month < 1 || month > 12 || parts[1].len() > 2u64 || (parts.len() == 3u64 && (parts[2].len() != 4u64 || !all_digits(parts[2]))) { return .None }
+        r.at += 1
+        let name = english_of(RO_MONTHS, nth_word("ian feb martie apr mai iun iul aug sept oct nov dec", month - 1))?
+        return .Some("$name $day${if parts.len() == 3u64 { " ${parts[2]}" } else { "" }}")
+    }
+    let day = if word == "intai" { "1" } else { word }
+    if !all_digits(day) || day.len() > 2u64 { return .None }
+    let month = english_of(RO_MONTHS, r.next(1u64)) ?? return .None
+    r.at = start + 2u64
+    .Some("$month $day${r.year()}")
+}
+
+/// Read any day: mâine, lunea viitoare, 1 martie, Paște 2027. With `ahead` one that is over is none.
+pub fn Romanian.day(mut r: Romanian, ahead: bool) -> Option<str> {
+    if r.named(RO_DAYS, 1u64) is .Some(day) { return if ahead && day.contains("yesterday") { .None } else if ahead && day.starts_with("day after") { .Some("in 2 days") } else { .Some(day) } }
+    if r.takes("saptamana viitoare") { return .Some("next week") }
+    if r.takes("luna viitoare") { return .Some("next month") }
+    let start = r.at
+    // Without its mark that is what is pasted.
+    let pasted = r.next(0u64) == "paste" && r.words.len() == 1u64 && r.own[0u64].len() == 5u64
+    if !pasted { if r.named(RO_FEASTS, 5u64) is .Some(feast) { return .Some("$feast${r.year()}") } }
+    if r.named(RO_WEEKDAYS, 1u64) is .Some(day) {
+        if r.takes("viitoare|viitor|urmatoare") { return .Some("next $day") }
+        if !ahead && r.takes("trecuta|trecut") { return .Some("last $day") }
+        let _ = r.takes("asta|aceasta")
+        // Luni 4 ianuarie
+        return .Some(r.date() ?? day)
+    }
+    r.at = start
+    r.date()
+}
+
+/// The unit in câte zile, zile lucrătoare or câte săptămâni.
+pub fn Romanian.unit(mut r: Romanian) -> Option<str> {
+    if r.takes("zile lucratoare") { return .Some("business days") }
+    let word = r.next(0u64)
+    if !among(word, "secunde|minute|ore|zile|saptamani|luni|ani") { return .None }
+    r.at += 1
+    english_of(RO_SPANS, word)
+}
+
+/// 9 stands for 9:00 where hours are asked for.
+pub fn Romanian.hour_of_day(mut r: Romanian) -> Option<str> {
+    let _ = r.takes("ora")
+    let (hour, minutes) = r.hour()?
+    .Some("$hour:${if minutes.len() == 0u64 { "00" } else { minutes }}")
+}
+
+/// câte zile mai sunt până la Crăciun, zile între 1 martie și 1 iunie, câți ani au trecut din 1989
+pub fn Romanian.counted_days(mut r: Romanian) -> Option<str> {
+    let asks = r.takes("cate|cati|cat|cata")
+    let _ = r.takes("timp")
+    let unit = r.unit()
+    let start = r.at
+    let of = (unit ?? "days").clone()
+    let counts = unit is .Some(_)
+    let since_days = unit == .Some("days")
+    let _ = r.takes("mai")
+    let _ = r.takes("e|este|sunt|avem|am|au mai ramas|au ramas|a mai ramas|a ramas|ramase|raman|ramane")
+    if (asks || counts) && r.takes("pana") {
+        let _ = r.takes("la|pe|in|de")
+        let from = r.at
+        if r.day(false) is .Some(day) { if r.done() { return .Some("$of until $day") } }
+        r.at = from
+        if r.hour_of_day() is .Some(at) { if r.done() && (!counts || of == "hours" || of == "minutes") { return .Some("${if counts { of } else { "time" }} until $at") } }
+        return .None
+    }
+    if counts && r.takes("intre|dintre") {
+        if of == "hours" || of == "minutes" {
+            let from = r.at
+            if r.hour_of_day() is .Some(a) { if r.takes("si") { if r.hour_of_day() is .Some(b) { if r.done() { return .Some("$of between $a and $b") } } } }
+            r.at = from
+        }
+        let a = r.day(false)?
+        if !r.takes("si") { return .None }
+        let b = r.day(false)?
+        return if r.done() { .Some("$of between $a and $b") } else { .None }
+    }
+    r.at = start
+    let passed = r.takes("au trecut|a trecut")
+    if ((counts || passed) && r.takes("de la|de pe|din")) || (!counts && !asks && r.takes("de la")) {
+        let from = r.at
+        let a = r.day(false) ?? r.next(0u64)
+        if r.at == from {
+            if a.len() != 4u64 || !all_digits(a) { return .None }
+            r.at += 1
+        }
+        if r.done() { return if counts || passed { .Some("$of since $a") } else { .None } }
+        if passed || !r.takes("pana la|pana pe|pana in|la") { return .None }
+        let b = r.day(false)?
+        return if r.done() { .Some("$of between $a and $b") } else { .None }
+    }
+    r.at = start
+    if since_days && r.takes("are|sunt in|in") {
+        let _ = r.takes("luna|anul")
+        let month = r.named(RO_MONTHS, 1u64) ?? ""
+        let year = r.year()
+        if r.done() && (month.len() > 0u64 || year.len() > 0u64) { return .Some("days in ${"$month$year".trim()}") }
+    }
+    .None
+}
+
+/// de la 9:00 la 17:30, 9:00 până la 17:30
+pub fn Romanian.clock_range(mut r: Romanian) -> Option<str> {
+    let _ = r.takes("de la")
+    if !r.next(0u64).contains(":") { return .None }
+    let a = r.hour_of_day()?
+    if !r.takes("pana la|la|-") { return .None }
+    let b = r.hour_of_day()?
+    if r.done() { .Some("$a to $b") } else { .None }
+}
+
+/// peste 10 zile, acum 3 săptămâni, azi + 10 zile, 30 de zile de la 1 martie
+pub fn Romanian.moved_day(mut r: Romanian) -> Option<str> {
+    let ahead = r.takes("peste|in|dupa")
+    let ago = !ahead && r.takes("acum|in urma cu")
+    if !ahead && r.takes("in urma cu") { ago = true }
+    if ahead && r.next(0u64) == "urma" {
+        r.at = 0
+        ahead = false
+        ago = r.takes("in urma cu")
+    }
+    if r.span() is .Some(s) {
+        if r.done() { return if ahead { .Some("in $s") } else if ago { .Some("$s ago") } else { .None } }
+        if ahead || ago { return .None }
+        if r.takes("in urma") { return if r.done() { .Some("$s ago") } else { .None } }
+        let how = if r.takes("inainte de|inaintea") { "before" } else if r.takes("dupa") { "after" } else if r.takes("de la|incepand cu|incepand de|de") { "from" } else { return .None }
+        let _ = r.takes("pe|la")
+        let day = r.day(false)?
+        return if r.done() { .Some("$s $how $day") } else { .None }
+    }
+    if ahead || ago { return .None }
+    let day = r.day(false)?
+    let sign = if r.takes("+|plus") { "+" } else if r.takes("-|minus") { "-" } else { return .None }
+    let s = r.span()?
+    if r.done() { .Some("$day $sign $s") } else { .None }
+}
+
+pub fn Romanian.about_days(mut r: Romanian) -> Option<str> {
+    if r.counted_days() is .Some(to) { return .Some(to) }
+    r.at = 0
+    if r.clock_range() is .Some(to) { return .Some(to) }
+    r.at = 0
+    if r.moved_day() is .Some(to) { return .Some(to) }
+    r.at = 0
+    if r.takes("saptamana") {
+        let week = r.next(0u64)
+        if all_digits(week) && week.len() > 0u64 && week.len() <= 2u64 {
+            r.at += 1
+            let year = r.year()
+            return if r.done() { .Some("week $week$year") } else { .None }
+        }
+        r.at = 0
+    }
+    if r.words.any(|w| w == "bisect") {
+        let left: Vec<str> = [w.clone() for w in r.words if !among(w, "e|este|a|fost|an|anul|bisect")]
+        return if left.len() == 1u64 && left[0u64].len() == 4u64 && all_digits(left[0u64]) { .Some("is ${left[0u64]} a leap year") } else { .None }
+    }
+    let born = r.takes("nascut|nascuta")
+    if born || r.takes("varsta|cati ani am daca sunt nascut|cati ani am daca sunt nascuta|cati ani am daca m-am nascut|cati ani are cineva nascut") {
+        let _ = r.takes("pe|in|la")
+        let day = r.date()?
+        return if r.done() { .Some("${if born { "born" } else { "age" }} $day") } else { .None }
+    }
+    let asks = r.takes("in ce zi|ce zi|ce data|in ce data|cand|data")
+    let was = false
+    if asks {
+        was = r.takes("a fost|a picat|a cazut")
+        if !was { let _ = r.takes("e|este|va fi|pica|cade|vine|avem") }
+        let _ = r.takes("pe|in")
+    }
+    let from = r.at
+    let day = r.day(false)?
+    if !r.done() { return .None }
+    r.at = from
+    if !(asks && r.named(RO_DAYS, 1u64) is .Some(_)) && r.named(RO_FEASTS, 5u64) is .Some(_) { return .Some("when is $day") }
+    r.at = from
+    if !asks || r.named(RO_DAYS, 1u64) is .Some(_) { return .Some(day) }
+    .Some(if was { "what day was $day" } else { "what day is $day" })
+}
+
+/// The place that all of `said` names, by its English name.
+priv fn ro_place(said: str) -> str { english_name(RO_PLACES, said) ?? said.clone() }
+
+priv fn is_place_name(said: str) -> bool { english_name(RO_PLACES, said) is .Some(_) || find_place(said, false) is .Some(_) }
+
+/// diferența de oră între București și New York
+pub fn Romanian.apart(mut r: Romanian) -> Option<str> {
+    if !r.takes("diferenta de fus orar|diferenta de ora|diferenta de ore|diferenta de fus|diferenta orara|cate ore diferenta sunt|cate ore diferenta e|cate ore diferenta este|cate ore diferenta") { return .None }
+    let _ = r.takes("intre|dintre|fata de|cu|la")
+    if r.done() { return .None }
+    let n = r.words.len()
+    for i in r.at + 1u64..n { if r.words[i] == "si" && i + 1u64 < n && is_place_name(r.text(r.at, i)) { return .Some("time difference between ${ro_place(r.text(r.at, i))} and ${ro_place(r.text(i + 1u64, n))}") } }
+    .Some("time difference ${ro_place(r.rest())}")
+}
+
+/// ora în Tokyo, cât e ceasul la Londra, 15:00 în Londra
+pub fn Romanian.time_there(mut r: Romanian) -> Option<str> {
+    if r.apart() is .Some(to) { return .Some(to) }
+    r.at = 0
+    let words: Vec<str> = [w.clone() for w in r.words if w != "acum"]
+    let own: Vec<str> = [r.own[i].clone() for i in 0..r.own.len() if r.words[i] != "acum"]
+    let q = Romanian { words, own }
+    let n = q.words.len()
+    if n < 2u64 { return .None }
+    let hour = q.takes("ora")
+    if q.next(0u64).contains(":") { if q.hour() is .Some((h, m)) {
+        let _ = q.takes("ora")
+        let from = q.next(0u64)
+        let led = q.takes("in|la|din")
+        for i in q.at + 1u64..n { if among(q.words[i], "in|la") && i + 1u64 < n && is_place_name(q.text(q.at, i)) && is_place_name(q.text(i + 1u64, n)) { return .Some("$h:$m ${ro_place(q.text(q.at, i))} in ${ro_place(q.text(i + 1u64, n))}") } }
+        if q.done() || !is_place_name(q.rest()) { return .None }
+        return .Some("$h:$m ${if led && !hour && from != "din" { "in " } else { "" }}${ro_place(q.rest())}")
+    } }
+    q.at = 0
+    if q.takes("cat e ceasul|cat este ceasul|cat e ora|cat este ora|ce ora e|ce ora este|ora exacta|ora actuala|ora curenta|ora locala|ora|ceasul|ceas|fusul orar|fus orar") {
+        let led = q.takes("in|la|din|pentru")
+        if q.done() || (!led && !is_place_name(q.rest())) { return .None }
+        return .Some("time in ${ro_place(q.rest())}")
+    }
+    if q.words[n - 1u64] == "ora" && is_place_name(q.text(0u64, n - 1u64)) { return .Some("time in ${ro_place(q.text(0u64, n - 1u64))}") }
+    .None
+}

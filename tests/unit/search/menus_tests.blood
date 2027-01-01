@@ -1,0 +1,61 @@
+namespace bloodcast
+
+test "every menu row has a choice, and every key is a number" {
+    for rows in [APP_ROWS.clone(), HELP_ROWS.clone(), icon_rows(State {})] {
+        for line in rows.lines() {
+            if line.len() == 0u64 { continue }
+            let parts = line.split("\t")
+            assert parts.len() == 4u64 && parts[3].len() > 0u64
+            assert menu_choice_at((std.num.parse_i64(parts[0]) ?? 0).to_u64()) is .Some(_)
+            assert (std.num.parse_i64(parts[1]) ?? -1) >= 0 && (std.num.parse_i64(parts[2]) ?? -1) >= 0
+        }
+    }
+}
+
+test "the icon's menu shows the shortcut that is set" {
+    assert menu_key("option+space") == (32u64, 4u64)
+    assert menu_key("cmd+shift+K") == (107u64, 3u64)
+    assert menu_key("ctrl+f5") == (0xF708u64, 8u64)
+    assert menu_key("banana") == (32u64, 4u64)
+    let s = State {}
+    s.prefs.hotkey = "cmd+shift+k"
+    assert icon_rows(s).starts_with("1\t107\t3\tOpen Bloodcast\n")
+}
+
+test "menu choices show the palette whatever it does now" {
+    let s = State {}
+    s.want_hide = true
+    menu_chosen(mut s, .Clipboard)
+    assert s.summon && s.mode is .Clipboard
+    menu_chosen(mut s, .About)
+    assert s.action is .OpenSettings && s.pane.page is .About
+    menu_chosen(mut s, .Quit)
+    assert s.want_quit
+}
+
+test "dragging the icon away turns the setting off once" {
+    let s = State {}
+    menu_chosen(mut s, .Removed)
+    assert !s.prefs.menu_bar && s.changed.len() == 1u64 && s.changed[0].0 == "menu_bar" && s.changed[0].1 == "off"
+    menu_chosen(mut s, .Removed)
+    assert s.changed.len() == 1u64
+}
+
+test "a paused history keeps what it has and takes nothing new" {
+    let s = State {}
+    s.clipboard = [Clip { text: "kept" }]
+    assert icon_rows(s).contains("Pause Clipboard History")
+    menu_chosen(mut s, .Pause)
+    assert s.paused && icon_rows(s).contains("Resume Clipboard History")
+    s.clip_stamp = 5
+    assert !clipboard_turn(mut s, 6, 0, "Mail") && !clipboard_turn(mut s, 6, 1000, "Mail")
+    assert s.clipboard.len() == 1u64
+    // What was copied meanwhile is not picked up afterwards.
+    menu_chosen(mut s, .Pause)
+    assert !s.paused && s.clip_stamp == 6 && !clipboard_turn(mut s, 6, 2000, "Mail")
+    // Switched off there is nothing to pause, and switched on again it runs.
+    menu_chosen(mut s, .Pause)
+    update(mut s, .Pane(.Flip(.Clipboard)))
+    assert !s.paused && !icon_rows(s).contains("Clipboard History\n\n4\t44\t1\tPause")
+    assert !icon_rows(s).contains("Pause")
+}

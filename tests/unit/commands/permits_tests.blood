@@ -1,0 +1,121 @@
+namespace bloodcast
+
+/// Certificates made for this test. The older has no version in it.
+priv const OLDER: str = "MIICAjCCAagCCQCBUtq+lMuJrTAKBggqhkjOPQQDAjAPMQ0wCwYDVQQDDARsYW1wMB4XDTI2MTIzMDA2NDI1MFoXDTM2MTIyNzA2NDI1MFowDzENMAsGA1UEAwwEbGFtcDCCAUswggEDBgcqhkjOPQIBMIH3AgEBMCwGByqGSM49AQECIQD/////AAAAAQAAAAAAAAAAAAAAAP///////////////zBbBCD/////AAAAAQAAAAAAAAAAAAAAAP///////////////AQgWsY12Ko6k+ez671VdpiGvGUdBrDMU7D2O848PifSYEsDFQDEnTYIhucEk2pmeOETnSa3gZ9+kARBBGsX0fLhLEJH+Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT+NC4v4af5uO5+tKfA+eFivOM1drMV7Oy7ZAaDe/UfUCIQD/////AAAAAP//////////vOb6racXnoTzucrC/GMlUQIBAQNCAAQQ0AfO8XNM+x6tZOEePcpOAF80OuA7u1HASgBXsR2oqdnZAB1P61967o069GV/5NAXRsb97TbqJ5VvMRyf8uU0MAoGCCqGSM49BAMCA0gAMEUCIQCnn3Bvvc0rksbC+lrzJiu1LxeZFvbYrmHCIEq2x7AUbAIgOUDpoHfuJ6bWNbkuL2MQcyPr2R8ab8cElhTApOub/sI="
+priv const NEWER: str = "MIIBIzCBy6ADAgECAgkArwnTZKd8M9AwCgYIKoZIzj0EAwIwDzENMAsGA1UEAwwEbGFtcDAeFw0yNjEyMzAwNjQzMTlaFw0zNjEyMjcwNjQzMTlaMA8xDTALBgNVBAMMBGxhbXAwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARx5v5XxDnP0EEIq+i3cbn8slg9mFctvUYJkKNKZLGsjaPGsLQRCQVgewUaaBYUuqZkodilOdcSq5bBfW9Q6E/moxAwDjAMBgNVHRMEBTADAQH/MAoGCCqGSM49BAMCA0cAMEQCIC/mJa8N5sNZIF6vM2yWhUVS75gPTKHnpe13g7dLbseYAiAQcQp/vEXRRgQiqimRH76d7Ch060RASXawVRk4yJGCgA=="
+
+test "a device is known by its certificate, or by the key in it" {
+    assert key_in(OLDER, true) == "rzAywL6oPDiFyerbtSr5Gc9jLSeifOghdbYWN5/vO5I=" && key_in(OLDER, false) == "ko+s3MEWOdkHaubqAtOABoJhzBgcukF9kJiRx6c/J30="
+    assert key_in("-----BEGIN CERTIFICATE-----\n${NEWER[0u64..64u64]}\n${NEWER[64u64..]}\n-----END CERTIFICATE-----\n", true) == "wrY8TQ52xYeKY7kCzwKRzhNf14R0XmX955YSrefwVAA="
+    assert key_in(NEWER, false) == "R0z6zyNUID1Zy0ADKYkLjyxIAkI6HaANujqoLNW7KNA="
+    // One that is cut off anywhere, or something else, has none and does no harm.
+    for end in [0u64, 4u64, 8u64, 40u64, 200u64, 280u64] { assert key_in(NEWER[0u64..end], false) == "" }
+    for none in ["hello", "MIIC", "////////", "MIP///8="] { assert key_in(none, false) == "" }
+    assert key_in("", true) == ""
+}
+
+test "only a device in the same network can vouch for itself" {
+    let all: Vec<(str, str)> = [("https://192.168.1.5/api", "192.168.1.5"), ("https://10.0.0.2:8443/a", "10.0.0.2:8443"), ("https://lamp.local", "lamp.local"), ("http://192.168.1.5/", ""), ("https://example.org/", ""), ("https://192.168.1.5.evil.com/", ""), ("https://8.8.8.8/", ""), ("https://x@192.168.1.5/", "")]
+    for (url, host) in all { assert device_of(url) == host }
+    let w = Want { kind: .Fetch, what: "https://192.168.1.5/api" }
+    assert pin_for(w, []) == "pin" && pin_for(w, [("@key.192.168.1.5", "abc=")]) == "pin abc=" && pin_for(w, [("@key.192.168.1.5:443", "abc=")]) == "pin"
+    assert pin_for(Want { kind: .Fetch, what: "https://example.org/" }, [("@key.example.org", "abc=")]) == ""
+}
+
+priv const TYPIST: str = "name Typist\nneeds internet {typed}\nneeds internet api.example.org\nneeds internet {lamp}\nsetting lamp Lamp\nkind site\nsetting token Token\nkind secret\ncommand send Send\n"
+
+/// The extension with what it was allowed, open, and something for it to do.
+priv fn typist(hidden: str) -> State {
+    let s = State { home: "/Users/jo" }
+    let e = read_extension("typist", TYPIST) ?? Extension { id: "", name: "" }
+    read_settings(mut e, "", hidden)
+    s.extensions = [e]
+    update(mut s, .SetQuery("Send"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), "row Send\n", 0u64, false)
+    s
+}
+
+test "an address that was typed is one that was not named" {
+    let e = typist("").extensions[0].clone()
+    assert is_typed(e, "https://example.com/hook") && is_typed(e, "http://192.168.1.9:8080/") && is_typed(e, "https://api.example.com/")
+    for url in ["https://api.example.org/", "http://example.com/", "https://a@b.com/", "file:///etc/passwd", ""] { assert !is_typed(e, url) }
+    read_settings(mut e, "lamp 192.168.1.5\n", "")
+    // A device that was typed without `https://` can have it all the same, and nothing but that.
+    assert may_ask(e, "http://192.168.1.5/") && may_ask(e, "https://192.168.1.5/") && !may_ask(e, "https://192.168.1.5:8443/") && !may_ask(e, "https://192.168.1.6/")
+    let plain = read_extension("a", "name A\nneeds internet a.example\ncommand a A\n") ?? Extension { id: "", name: "" }
+    assert !is_typed(plain, "https://example.com/")
+}
+
+test "no secret goes to an address that was typed" {
+    let e = typist("").extensions[0].clone()
+    let to = "fetch https://example.com/hook\nmethod POST\n"
+    assert may_have(e, read_wants("${to}body {\"a\":1}\nheader X: y\n")[0])
+    for bad in ["header Authorization: Bearer {secret:token}", "body {\"a\":\"{base64:{secret:token}}\"}", "part a {hmac-sha256:{secret:token}|x}"] {
+        assert names_a_secret(read_wants("$to$bad\n")[0]) && !may_have(e, read_wants("$to$bad\n")[0])
+    }
+    assert names_a_secret(read_wants("fetch https://example.com/{secret:token}\n")[0])
+    // The site that it named may have it.
+    assert may_have(e, read_wants("fetch https://api.example.org/\nheader Authorization: {secret:token}\n")[0])
+}
+
+test "the user is asked, and what they say is taken only from the row for it" {
+    let s = typist("")
+    let t = Thinking { extension: "typist", parts: "do\0send\0x\0", wants: read_wants("fetch https://example.com/hook\n"), left: [0u64] }
+    assert ask_permit(mut s, t, "example.com", "") && asks_permit(s) && s.thinking.asks && s.results.len() == 2u64 && question(s).name == "example.com"
+    // The rows say what they do: nothing says it again, and there is no menu for one.
+    assert decides(s) && more_shown(s) == 0.0 && key_hints(s)[0].1 == "Cancel" && !key_hints(s).any(|h| h.0 == "⌘K")
+    // Typing answers nothing, and two questions at once there are not.
+    update(mut s, .SetQuery("Allow"))
+    assert s.results.len() == 2u64 && !takes_permit(mut s, "allow") && !ask_permit(mut s, t, "other.com", "")
+    // It can come up while the finger is on its way to Return.
+    update(mut s, .ActivateSelected)
+    assert !is_asking(s) && (s.delivery.permit.clone() ?? Permit { extension: "", host: "" }).allowed == .Some(false)
+    assert ask_permit(mut s, t, "example.com", "")
+    s.sel = 1
+    update(mut s, .ActivateSelected)
+    assert !is_asking(s) && (s.delivery.permit.clone() ?? Permit { extension: "", host: "" }).allowed == .Some(true)
+    // Escape is no answer.
+    assert ask_permit(mut s, t, "example.com", "k=")
+    update(mut s, .Back)
+    assert !asks_permit(s) && (s.delivery.permit.clone() ?? Permit { extension: "", host: "" }).allowed is .None
+}
+
+test "nobody is asked behind their back, or for each letter" {
+    let t = Thinking { extension: "typist", asked: "x", wants: read_wants("fetch https://exa.m/\n"), left: [0u64] }
+    let s = typist("")
+    assert !ask_permit(mut s, Thinking { extension: "other", ..t.clone() }, "exa.m", "")
+    s.extensions[0].commands[0].live = true
+    s.query = "https://exa.m"
+    assert !ask_permit(mut s, t, "exa.m", "")
+    update(mut s, .SetMode(.All))
+    assert !ask_permit(mut s, t, "exa.m", "")
+}
+
+test "what was allowed is kept out of sight, and can be forgotten" {
+    let s = typist("token very\n@host.example.com yes\n@key.192.168.1.5 abc=\n")
+    let e = s.extensions[0].clone()
+    assert e.allowed == ["@host.example.com", "@key.192.168.1.5"] && !talk_facts(s, e).contains("example.com")
+    // A program can't name it, nor can a setting be called so.
+    assert with_secrets("{secret:@key.192.168.1.5}", [p.clone() for p in pairs_in("@key.192.168.1.5 abc=\n") if !is_inner(p.0)]) == ""
+    assert read_extension("a", "name A\nsetting @host X\ncommand a A\n") is .None
+    let items: Vec<MenuItem> = []
+    add_forget(mut items, s, "typist")
+    assert items.len() == 1u64
+    if items[0].act is .Run(.Answer(a)) { assert takes_permit(mut s, a) && s.delivery.forgets == "typist" } else { assert false }
+}
+
+test "a view that is made again does not ask again for what was refused" {
+    let s = typist("")
+    let shows = Thinking { extension: "typist", asked: asked_of(s), wants: read_wants("fetch https://example.com/\n"), left: [0u64] }
+    s.extending.refused = ["example.com"]
+    assert !ask_permit(mut s, shows, "example.com", "") && ask_permit(mut s, shows, "other.com", "")
+    // Whoever has it do something, or goes there again, is asked.
+    let t = typist("")
+    t.extending.refused = ["example.com"]
+    assert ask_permit(mut t, Thinking { asked: "", ..shows.clone() }, "example.com", "")
+    let u = typist("")
+    u.extending.refused = ["example.com"]
+    enter_extension(mut u, extension_place(u), true)
+    assert u.extending.refused.len() == 0u64
+}

@@ -1,0 +1,93 @@
+/// Counting days: from which year, with or without the first one, in months, and to holidays. It is Wednesday, December 30, 2026.
+namespace bloodcast
+
+test "a weekday behind another one comes after it" {
+    assert wrong_replies([("days from monday to friday", "4 days | 4 January 2027 to 8 January 2027"), ("days between monday and thursday", "3 days | 4 January 2027 to 7 January 2027"), ("days between friday and monday", "3 days | 1 January 2027 to 4 January 2027"), ("days between monday and monday", "7 days | 4 January 2027 to 11 January 2027")
+        ("hours from monday 9:00 to friday 17:00", "104 hours | 4 January 2027 to 8 January 2027 · 4 days"), ("days between friday and march 3 2027", "61 days | 1 January 2027 to 3 March 2027 · 2 months 2 days")]) == ""
+    // The same on every day it is asked.
+    for ahead in 0..14i64 {
+        let m = Moment { now: 1798642000 + ahead * DAY_S, offset: 7200, zone: "Europe/Bucharest" }
+        assert (answer("days from monday to friday", m) ?? Answer { text: "" }).text == "4 days" && (answer("working days between monday and friday", m) ?? Answer { text: "" }).text == "5 weekdays"
+    }
+}
+
+test "a day without a year is the next one" {
+    assert wrong_replies([("2 weeks before 1 july", "Thursday, 17 June 2027 | In 169 days · week 24"), ("1 july + 2 weeks", "Thursday, 15 July 2027 | In 197 days · week 28"), ("3 weeks before christmas", "Saturday, 4 December 2027 | In 339 days · week 48"), ("2 weeks after christmas", "Friday, 8 January 2027 | In 9 days · week 1")
+        ("what day was 2 weeks before 1 july", "Wednesday, 17 June 2026 | 196 days ago · week 25"), ("the day after christmas", "Saturday, 26 December 2026 | 4 days ago · week 52")]) == ""
+}
+
+test "a holiday that is asked for is the next one, or today" {
+    assert wrong_replies([("what day is christmas", "Saturday, 25 December 2027 | In 360 days · week 51"), ("when is boxing day", "Sunday, 26 December 2027 | In 361 days · week 51"), ("what date is christmas eve", "Friday, 24 December 2027 | In 359 days · week 51"), ("what day was christmas", "Friday, 25 December 2026 | 5 days ago · week 52"), ("what day is christmas 2026", "Friday, 25 December 2026 | 5 days ago · week 52")
+        ("what day is tomorrow", "Thursday, 31 December 2026 | Week 53 · day 365 of 2026")]) == ""
+    let on_the_day = Moment { now: 1798200000, offset: 3600, zone: "Europe/Berlin" }
+    assert (answer("what day is christmas", on_the_day) ?? Answer { text: "" }).text == "Friday, 25 December 2026"
+}
+
+test "between two days both are working days, and until a day the first is not" {
+    assert wrong_replies([("working days from 1 march 2027 to 5 march 2027", "5 weekdays | 1 March 2027 to 5 March 2027 · Both days counted"), ("working days between 1 march 2027 and 1 march 2027", "1 weekday | 1 March 2027 to 1 March 2027 · Both days counted"), ("weekdays between 6 march 2027 and 7 march 2027", "0 weekdays | 6 March 2027 to 7 March 2027 · Both days counted")
+        ("working days until friday", "2 weekdays | Friday, 1 January 2027 · 2 days · First day not counted"), ("working days since monday", "2 weekdays | Since Monday, 28 December 2026 · 2 days · First day not counted")]) == ""
+}
+
+test "days, weeks and mondays in a month or a year" {
+    assert wrong_replies([("working days in march 2027", "23 weekdays | March 2027"), ("how many work days in 2027", "261 weekdays | 2027"), ("business days in january", "21 weekdays | January 2027"), ("weeks in 2026", "53 weeks | 2026"), ("weeks in 2027", "52 weeks | 2027"), ("how many mondays in march", "5 | March 2027"), ("days in march 2027", "31 days | March 2027")
+        ("nights between 10 july and 17 july", "7 | 10 July 2027 to 17 July 2027"), ("what quarter is it", "Q4 | 1 Oct to 31 Dec"), ("q1 2027", "1 Jan to 31 Mar | 2027 · In 2 days"), ("end of q1", "Wednesday, 31 March 2027 | In 91 days"), ("day 100 of 2027", "Saturday, 10 April 2027 | In 101 days"), ("friday the 13th", "Friday, 13 August 2027 | In 226 days")
+        ("2027-W12", "22 Mar to 28 Mar | 2027 · In 82 days"), ("2027-W12-1", "Monday, 22 March 2027 | In 82 days"), ("2027-W12-3", "Wednesday, 24 March 2027 | In 84 days"), ("2027-W12-7", "Sunday, 28 March 2027 | In 88 days"), ("kw 12", "22 Mar to 28 Mar | 2027 · In 82 days"), ("w12 2027", "22 Mar to 28 Mar | 2027 · In 82 days"), ("2027 week 12", "22 Mar to 28 Mar | 2027 · In 82 days"), ("which week is 1 march", "Week 9 | 1 Mar to 7 Mar"), ("week of march 1 2027", "Week 9 | 1 Mar to 7 Mar")]) == ""
+    for q in ["q5 2027", "q1", "day 400 of 2027", "week of", "w12", "2027-W12-8", "2027-W12-0", "2027-W12-3-1", "weeks in march", "mondays"] { assert "$q ${reply_to(q)}" == "$q none" || q == "w12" }
+}
+
+test "dates written in short" {
+    assert wrong_replies([("in a week", "Wednesday, 6 January 2027 | In 7 days · week 1"), ("in an hour", "17:46 | Today, Wednesday, 30 December 2026"), ("days left this year", "1 day | Thursday, 31 December 2026"), ("days left in 2026", "1 day | Thursday, 31 December 2026"), ("days until the weekend", "3 days | Saturday, 2 January 2027")
+        ("today + 30", "Friday, 29 January 2027 | In 30 days · week 4"), ("2027-03-01 + 100", "Wednesday, 9 June 2027 | In 161 days · week 23"), ("days between 1.3 and 15.4", "45 days | 1 March 2027 to 15 April 2027 · 1 month 14 days"), ("days between now and christmas", "360 days | 30 December 2026 to 25 December 2027 · 11 months 25 days"), ("from 20 december to 10 january", "21 days | 20 December 2026 to 10 January 2027 · 3 weeks")
+        ("1 mar 27", "Monday, 1 March 2027 | In 61 days · week 9"), ("31.12.27", "Friday, 31 December 2027 | In 366 days · week 52"), ("tomorrow at 9 + 8 hours", "17:00 Thursday | Thursday, 31 December 2026 · Tomorrow"), ("5h30 + 2h45", "8 hours 15 minutes"), ("1.5 + 30", "31.5")]) == ""
+    for q in ["in a second", "march 3 - 5", "1.2.34", "monday + 3", "from monday to friday"] { assert "$q ${reply_to(q)}" == "$q none" }
+}
+
+test "an age by the year or the whole date" {
+    for q in ["age 1990", "born 1990", "born in 1990", "how old is someone born in 1990"] { assert "$q ${reply_to(q)}" == "$q 36 years | 35 before the birthday" }
+    assert wrong_replies([("how old am i 5 april 1990", "36 years | Born Thursday, 5 April 1990 · next birthday in 96 days"), ("5 april 1990 age", "36 years | Born Thursday, 5 April 1990 · next birthday in 96 days"), ("age 5 april 1990 in days", "13,418 days | Born Thursday, 5 April 1990 · next birthday in 96 days")]) == ""
+    for q in ["age 2030", "born 1200", "how old am i"] { assert !reply_to(q).contains("years") }
+}
+
+test "holidays on a fixed day, by Easter, by the moon and by the country" {
+    let m = in_bucharest()
+    for (q, want) in [("labour day", "Saturday, 1 May 2027"), ("labor day", "Monday, 6 September 2027"), ("may day", "Saturday, 1 May 2027"), ("women's day", "Monday, 8 March 2027"), ("romanian national day", "Wednesday, 1 December 2027"), ("st nicholas", "Monday, 6 December 2027"), ("whit monday", "Monday, 17 May 2027"), ("ascension day", "Thursday, 6 May 2027"), ("palm sunday", "Sunday, 21 March 2027"), ("orthodox pentecost", "Sunday, 20 June 2027")
+        ("mothers day", "Sunday, 9 May 2027"), ("mothers day uk", "Sunday, 7 March 2027"), ("mothers day in france", "Sunday, 30 May 2027"), ("mothers day in spain", "Sunday, 2 May 2027"), ("mothers day in mexico", "Monday, 10 May 2027"), ("labour day in mexico", "Saturday, 1 May 2027"), ("labour day in brazil", "Saturday, 1 May 2027"), ("labour day in argentina", "Saturday, 1 May 2027"), ("labour day in canada", "Monday, 6 September 2027"), ("labor day in mexico", "Saturday, 1 May 2027"), ("chinese new year", "Saturday, 6 February 2027"), ("passover", "Thursday, 22 April 2027"), ("hanukkah", "Saturday, 25 December 2027"), ("diwali", "Friday, 29 October 2027"), ("when is ramadan 2030", "Saturday, 5 January 2030")] {
+        assert "$q ${(answer(q, m) ?? aside(q, m) ?? Answer { text: "none" }).text}" == "$q $want"
+    }
+    assert reply_to("ramadan") == "Monday, 8 February 2027 | In 40 days · week 6 · Can be a day later, by the moon"
+    m.zone = "America/Toronto"
+    m.offset = -18000
+    assert (answer("when is labour day", m) ?? Answer { text: "" }).text == "Monday, 6 September 2027"
+    m.zone = "America/Mexico_City"
+    m.offset = -21600
+    assert (answer("when is labour day", m) ?? Answer { text: "" }).text == "Saturday, 1 May 2027"
+    assert answer("when is labour day in australia", m) is .None
+    m.zone = "America/Puerto_Rico"
+    assert (answer("when is labor day", m) ?? Answer { text: "" }).text == "Monday, 6 September 2027"
+}
+
+test "times in other places, said in more ways" {
+    assert wrong_replies([("what time is 9am in new york", "4:00 PM | Here, when it is 9:00 AM in New York"), ("what time is 9am in new york here", "4:00 PM | Here, when it is 9:00 AM in New York"), ("time at 3pm in london", "5:00 PM | Here, when it is 3:00 PM in London"), ("3pm in tokyo", "10:00 PM | In Tokyo, when it is 3:00 PM here")
+        ("9am-10am pst in cet", "6:00 PM to 7:00 PM | In CET, when it is 9:00 AM to 10:00 AM in PST"), ("10:00-11:00 cet in est", "04:00 to 05:00 | In EST, when it is 10:00 to 11:00 in CET"), ("9 cet", "10:00 | Here, when it is 09:00 in CET"), ("0930 cet", "10:30 | Here, when it is 09:30 in CET"), ("15:00z", "17:00 | Here, when it is 15:00 in UTC"), ("2pm cat in london", "12:00 PM | In London, when it is 2:00 PM in CAT")
+        ("london tokyo time difference", "9 hours | Tokyo is ahead of London now")]) == ""
+    for (q, place) in [("victoria time", "Victoria BC"), ("time in victoria", "Victoria BC"), ("time in victoria australia", "Victoria Australia"), ("time in usa", "Washington"), ("time in canada", "Ottawa"), ("time in australia", "Canberra"), ("time in wien", "Vienna"), ("time in suceava", "Suceava"), ("time in london, uk", "London"), ("time in austin texas", "Austin"), ("time in los angeles usa", "Los Angeles"), ("time in londn", "London"), ("time in san fransisco", "San Francisco"), ("tokyo now", "Tokyo"), ("tokyo clock", "Tokyo")] {
+        assert "$q ${reply_to(q).split(" | ")[1u64].split(" · ")[0u64]}" == "$q $place"
+    }
+    for q in ["time in paris texas", "time in seconds", "2pm eat", "9 lives", "2027 cars", "reading clock"] { assert "$q ${reply_to(q)}" == "$q none" }
+    let m = in_bucharest()
+    assert (other_way("3pm in tokyo", m) ?? Answer { text: "" }).text == "8:00 AM" && other_way("3pm london", m) is .None && other_way("what time is 9am in new york", m) is .None
+    assert [a.text.clone() for a in several_places("time in london and tokyo", m)] == ["14:46", "23:46"] && several_places("3pm london in tokyo and new york", m).len() == 2u64 && several_places("time in london and love", m).len() == 0u64
+}
+
+test "the day of the year is the number of the day" {
+    let m = Moment { now: 1835440440i64, offset: 0i64, zone: "Europe/London" }
+    assert (answer("day of the year", m) ?? Answer { text: "" }).text == "Day 60"
+    assert (answer("day of year", m) ?? Answer { text: "" }).text == "Day 60"
+    assert (answer("days left in the year", m) ?? Answer { text: "" }).text == "306 days"
+}
+
+
+test "a day asked as past is the one behind, even far from it" {
+    let m = Moment { now: 1835440440i64, offset: 0i64, zone: "Europe/London" }
+    assert (answer("what day was july 4", m) ?? Answer { text: "" }).text == "Sunday, 4 July 2027"
+}

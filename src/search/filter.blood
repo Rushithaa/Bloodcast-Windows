@@ -1,0 +1,215 @@
+/// Narrowing a view, or the search over everything, to one kind of thing: the button at the end of the field and its menu.
+namespace bloodcast
+
+priv const IS_APP: u64 = 1
+priv const IS_FILE: u64 = 2
+priv const IS_COMMAND: u64 = 4
+priv const IS_SETTING: u64 = 8
+priv const IS_WEB: u64 = 16
+/// What the search over everything can be narrowed to, in the order of the menu: its bit, the filter's value and its name.
+priv const KINDS: [(u64, str, str); 5] = [(IS_APP, "app", "Apps"), (IS_FILE, "file", "Files"), (IS_COMMAND, "command", "Commands"), (IS_SETTING, "setting", "Settings"), (IS_WEB, "web", "Web")]
+
+@derive(Copy)
+pub struct Narrow {
+    /// The bits of the kinds there are for these words.
+    pub there: u64 = 0
+    /// Two of them were found since the first letter. It stays so while there are words: what is found changes with every
+    /// letter, and the button must not come and go with it.
+    pub shown: bool = false
+}
+
+/// Which of `KINDS` a row is of, or 0 for an answer and the like, which stand only among everything.
+fn kind_bit(item: ResultItem) -> u64 {
+    match item.kind {
+        .App => IS_APP
+        .File | .Note => IS_FILE
+        .Setting => IS_SETTING
+        .System | .Snippet => IS_COMMAND
+        // What its row calls a link opens in the browser.
+        .Command => if item.action is .OpenSettings | .OpenPage(_) | .ImportFile { IS_SETTING } else if kind_name(item) == "Link" { IS_WEB } else { IS_COMMAND }
+        .Bookmark => IS_WEB
+        // The dictionary is no website.
+        .Fallback => if item.action is .Open(to) { if to.starts_with("dict://") { 0u64 } else { IS_WEB } } else { IS_WEB }
+        _ => 0u64
+    }
+}
+
+/// Search among everything again.
+pub fn widen(mut s: State) {
+    s.only = ""
+    s.narrow = Narrow {}
+}
+
+/// Whether a row only happens to fit, so that a file of that name is meant instead. An address may be one too: logo.ai.
+fn in_doubt(r: ResultItem) -> bool { r.score < MEANT || is_also_called(r) || is_guess(r) || is_typed_link(r) }
+
+priv fn is_guess(r: ResultItem) -> bool { r.section == "Did you mean" || (r.score < MEANT && r.action is .Look { mode: .Emoji, .. }) }
+
+/// The end of a search over everything: what is offered for any words, the files, and then only the kind that was chosen.
+/// A filter goes with the words it was chosen for, and with a folder that is `walked` through.
+fn finish_search(mut s: State, mut out: Vec<ResultItem>, typed: str, q: str, walked: bool) {
+    if typed.len() == 0u64 || is_too_long(typed) || walked || is_busy(s) || is_typing_line(s) {
+        widen(mut s)
+        return
+    }
+    let above = out.len()
+    add_files(mut out, s, q)
+    let files = [r.clone() for r in out[above..]]
+    out.truncate(above)
+    let leads = out.all(|r| in_doubt(r)) && !is_defining(s.asked) && files.any(|r| r.score >= MEANT || (has_words(q, r.title) && out.all(|o| is_guess(o))))
+    if leads {
+        for r in out { files.push(r.clone()) }
+        out = files.clone()
+    }
+    add_fallbacks(mut out, s, typed)
+    // Last, because they come a moment later: nothing above them moves.
+    if !leads { for r in files { out.push(r.clone()) } }
+    // Files are searched only from the second letter on, and whoever wants one can say so before.
+    let there: u64 = if s.prefs.files { IS_FILE } else { 0u64 }
+    let found: u64 = 0
+    for r in out {
+        let bit = kind_bit(r)
+        there = there | bit
+        // What is offered for any words was not found.
+        if !(r.kind is .Fallback) { found = found | bit }
+    }
+    let n: u64 = 0
+    for k in KINDS { if found & k.0 != 0u64 { n += 1u64 } }
+    s.narrow.there = there
+    if n > 1u64 { s.narrow.shown = true }
+    // Below all that is found, and only once nothing more comes.
+    add_offers(mut out, s, typed)
+    let .Some(at) = KINDS.find_index(|k| k.1 == s.only) else { return }
+    let bit = KINDS[at].0
+    out.retain(|r| kind_bit(r) == bit)
+    // The heading says what is shown. A link that was found asks what to look for, and the same one below looks for these
+    // words at once.
+    for r in mut out { if r.section != "Did you mean" && !(r.kind is .Fallback) { r.section = KINDS[at].2.clone() } }
+}
+
+/// Whether there is something to choose from. It is asked for every frame, and `filters_now` makes a list.
+pub fn has_filter(s: State) -> bool {
+    if is_extending(s) { return !is_asking(s) && s.extending.view.from_row is .None && s.extending.view.filters.len() > 0u64 }
+    if is_reading(s) { return s.log.all.len() > 1u64 }
+    match s.mode {
+        .All => s.narrow.shown
+        .Market => s.market.review is .None && s.market.catalog.groups.len() > 1u64
+        .Clipboard | .Files | .Emoji | .Processes => true
+        _ => false
+    }
+}
+
+/// What a view can be narrowed to, as the filter's value and its name. The first one is everything.
+pub fn filters(m: Mode) -> Vec<(str, str)> {
+    match m {
+        .Clipboard => [("", "Everything"), ("text", "Text"), ("link", "Links"), ("image", "Images"), ("file", "Files"), ("color", "Colors")]
+        .Files => [("", "Everything"), ("t", "Documents"), ("i", "Images"), ("d", "Folders"), ("v", "Videos"), ("a", "Audio"), ("z", "Archives"), (BY_TEXT, "Inside Files")]
+        .Emoji => emoji_filters()
+        .Processes => process_filters()
+        _ => []
+    }
+}
+
+/// What there is to choose from now. While the notes are read, that is a version.
+pub fn filters_now(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if is_extending(s) { return if has_filter(s) { s.extending.view.filters.clone() } else { [] } }
+    if is_reading(s) {
+        // The menu has room for so many.
+        for r in s.log.all { if out.len() < 11u64 { out.push((r.version.clone(), r.version.clone())) } }
+        return if out.len() > 1u64 { out } else { [] }
+    }
+    if s.mode is .Market { return market_filters(s) }
+    if !(s.mode is .All) { return filters(s.mode) }
+    if !s.narrow.shown { return out }
+    out.push(("", "Everything"))
+    // The chosen one stays, also when nothing of it is left.
+    for k in KINDS { if s.narrow.there & k.0 != 0u64 || k.1 == s.only { out.push((k.1.clone(), k.2.clone())) } }
+    out
+}
+
+pub fn filter_name(s: State) -> str {
+    if is_reading(s) && !is_extending(s) { return log_version(s) }
+    if s.mode is .All {
+        if s.only.len() == 0u64 { return "Everything" }
+        return if KINDS.find_index(|k| k.1 == s.only) is .Some(i) { KINDS[i].2.clone() } else { "" }
+    }
+    if is_extending(s) {
+        for f in s.extending.view.filters { if f.0 == s.only { return f.1.clone() } }
+        return ""
+    }
+    for f in filters_now(s) { if f.0 == s.only { return f.1.clone() } }
+    ""
+}
+
+/// Let the user choose what kind of thing the view shows. The menu hangs from the button in the header.
+pub fn open_filter(mut s: State) {
+    let choices = filters_now(s)
+    let chosen = if is_reading(s) && !is_extending(s) { log_version(s) } else { s.only.clone() }
+    filter_menu(mut s, choices, choices.find_index(|f| f.0 == chosen) ?? 0u64)
+}
+
+fn choose_filter(mut s: State, kind: str) {
+    if is_reading(s) && !is_extending(s) { read_log(mut s, kind); return }
+    s.only = kind.clone()
+    restart(mut s)
+}
+
+fn show_filters(mut s: State, at: u64) { filter_menu(mut s, filters_now(s), at) }
+
+/// Typing can take the selection to a filter on another page, too.
+fn find_filter(mut s: State, word: str) -> bool {
+    if s.menu.keys != "⌘P" || !is_extending(s) || s.extending.view.filters.len() <= 11u64 { return false }
+    let query = plain(word)
+    let .Some(at) = s.extending.view.filters.find_index(|f| has_word(query, plain(f.1))) else { return false }
+    show_filters(mut s, at)
+    s.menu.typed = word.clone()
+    true
+}
+
+/// Eleven rows fit below the field. On longer lists leave room to turn the page in either direction.
+priv fn filter_menu(mut s: State, choices: Vec<(str, str)>, selected: u64) {
+    if selected >= choices.len() { return }
+    let items: Vec<MenuItem> = []
+    let first = if choices.len() <= 11u64 { 0u64 } else { selected / 9u64 * 9u64 }
+    let end = if choices.len() > 11u64 && first + 9u64 < choices.len() { first + 9u64 } else { choices.len() }
+    if first > 0u64 { items.push(MenuItem { label: "Back", act: .Filters(first - 1u64) }) }
+    let at = items.len() + selected - first
+    for i in first..end {
+        let f = choices[i]
+        items.push(MenuItem { label: f.1.clone(), act: .Only(f.0.clone()) })
+    }
+    if end < choices.len() { items.push(MenuItem { label: "Next", act: .Filters(end) }) }
+    s.pointer = Pointer {}
+    s.menus += 1
+    s.menu = Menu { open: true, title: if is_reading(s) && !is_extending(s) { "Version" } else if s.mode is .Processes { "Sort" } else { "Show" }, items, sel: at, keys: "⌘P", x: WIN_W - EDGE - menu_w(s), y: HEADER_H - 6.0 }
+    s.root = Root { filter: true, y: (HEADER_H - MORE_D) / 2.0 }
+}
+
+/// Whether the button is only its small sign.
+priv fn is_quiet(s: State) -> bool { s.mode is .All && !is_reading(s) && s.only.len() == 0u64 }
+
+/// How wide the button is, as `draw_filter` makes it.
+fn filter_w(mut v: ui.View<Msg>, s: State) -> f32 {
+    if is_quiet(s) { MORE_D } else { 28.0 + filter_art().size + std.f32.ceil(v.measure_text(filter_words(mut v, s), ui.Font.sized(12.0, TYPE_TITLE))) }
+}
+
+priv fn filter_words(mut v: ui.View<Msg>, s: State) -> str {
+    if is_extending(s) { fit(mut v, filter_name(s), ui.Font.sized(12.0, TYPE_TITLE), 180.0) } else { s.tongue.say(filter_name(s)) }
+}
+
+/// The button at the end of the field. In the search it is only its small sign until a kind was chosen, so that nothing
+/// pulls the eye from the results. Then it is as wide as the button of a row, and its sign stands over the one of that.
+fn draw_filter(s: State, mut v: ui.View<Msg>) {
+    if !has_filter(s) { return }
+    let base = ground(s)
+    let quiet = is_quiet(s)
+    let font = ui.Font.sized(12.0, TYPE_TITLE)
+    let st = v.style(ui.Style { bg: .Some(if quiet { ui.Color.clear() } else { wash(base, 0.024, 0.05) }), hover_bg: .Some(press_ink(base)), pressed_bg: .Some(wash(base, 0.110, 0.16)), radius: MORE_D / 2.0, pad: ui.Insets.xy(if quiet { (MORE_D - filter_art().size) / 2.0 } else { 11.0 }, 0.0) })
+    v.row("filter", ui.Box { w: .Hug, h: .Fixed { pt: MORE_D }, align: .Center, gap: 6.0, style: st }) { mut v =>
+        v.on_click(.OpenFilter)
+        v.describe(0u8, s.tongue.say("Filter: ${filter_name(s)}"))
+        if !quiet { words(mut v, "words", filter_words(mut v, s), font, v.style(ui.Style { font, color: .Some(ink_of(base, 0.72, if s.more_contrast { 0.92 } else { 0.80 })) })) }
+        icon(mut v, s, "ic", filter_art(), ui.StyleId.none())
+    }
+}

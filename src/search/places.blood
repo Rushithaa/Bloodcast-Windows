@@ -1,0 +1,150 @@
+/// The single settings on the pages of the Mac's System Settings, so that "night shift" leads right to it. macOS brings
+/// their names for its own search, in the user's language, see native/mac/places.m. They are read once somebody types.
+namespace bloodcast
+
+/// Shorter words begin too many of them.
+priv const PLACES_FROM: u64 = 3
+/// The most that a search shows. The apps and commands around them should stay in sight.
+priv const MAX_PLACES: u64 = 4
+
+pub struct PanePlace {
+    pub name: str
+    /// The page it is on, by the name in `mac_panes`.
+    pub pane: str
+    pub icon: str
+    pub link: str
+    /// Its name, and what else it is found by, ready to match.
+    title: str
+    words: str
+    /// How the words of both begin, one bit for each: most places are passed over without looking at a letter.
+    starts: u64
+    also: u64
+    /// Among the many that few people ever need.
+    rare: bool
+}
+
+pub struct PanePlaces {
+    pub all: Vec<PanePlace> = []
+    pub read: bool = false
+}
+
+/// Stands for the first two letters of a word.
+priv fn start_bit(text: str, at: u64) -> u64 {
+    if at + 1u64 >= text.len() { return 0u64 }
+    1u64 << ((ascii_lower(text.byte(at)).to_u64() * 7u64 + ascii_lower(text.byte(at + 1u64)).to_u64()) % 64u64)
+}
+
+priv fn start_bits(text: str) -> u64 {
+    let bits: u64 = 0
+    for at in 0..text.len() { if is_boundary(text, at) { bits = bits | start_bit(text, at) } }
+    bits
+}
+
+/// Take over what `bloodcast_places` wrote about `panes`. A setting that is called like its page would be there twice.
+pub fn take_places(mut s: State, panes: Vec<SystemEntry>, text: str) {
+    let all: Vec<PanePlace> = []
+    let known: Map<str, bool> = Map.new()
+    for line in text.lines() {
+        let part = line.split("\t")
+        if part.len() != 4u64 { continue }
+        let .Some(pane) = panes.get_view(std.text.parse_u64(part[0]) ?? panes.len()) else { continue }
+        let title = plain(part[2])
+        let said = s.tongue.word(pane.name)
+        let key = "${pane.name}/$title"
+        if eq_ci(title, plain(pane.name)) || eq_ci(title, plain(said)) || known.lookup_str(key) is .Some(_) { continue }
+        known.insert(key, true)
+        let words = plain("${part[3]}, ${pane.name}, $said")
+        all.push(PanePlace { name: part[2].clone(), pane: pane.name.clone(), icon: pane.symbol.clone(), link: "${pane.command}?${url_encode(part[1])}", starts: start_bits(title), also: start_bits(words), title, words, rare: pane.command.contains("com.apple.Accessibility-Settings.extension") })
+    }
+    s.places = PanePlaces { all, read: true }
+}
+
+priv fn place_key(p: PanePlace) -> str { "set:${p.pane}/${p.name}" }
+
+/// Whether `key` stands for a single setting and not for a whole page.
+priv fn is_place(key: str) -> bool { key.starts_with("set:") && key.contains("/") }
+
+/// Whether the user made one of them a favorite, gave it a shortcut or opens it often: it is needed before anybody types.
+priv fn keeps_place(s: State) -> bool { s.favorites.any(|k| is_place(k)) || s.bindings.any(|b| is_place(b.target)) || s.habits.any(|h| is_place(h.key)) }
+
+/// Whether some word of `text` starts with `word`. Where words are not set apart, as in Chinese, it may be anywhere.
+priv fn has_start(word: str, text: str) -> bool { if word.byte(0u64) < 128u8 { has_word(word, text) } else { find_ci(word, text, 0u64) is .Some(_) } }
+
+/// How well the name of `p` fits all `words` of `q`, or `-1`. Three letters have to begin it: `cal` is in Calendar and not
+/// in Display colors and calibration.
+priv fn named_score(p: PanePlace, q: str, words: Vec<str>) -> i64 {
+    for w in words { if !has_start(w, p.title) { return -1 } }
+    let whole = text_score(q, p.title)
+    if whole < 800 && q.len() <= PLACES_FROM { return -1 }
+    // In the same order, or in any. An action of that name does at once what the page only offers.
+    (if whole >= 700 { whole } else { 690 }) - if p.rare { 335 } else if whole >= 800 && whole < 1000 { 100 } else { 35 }
+}
+
+/// The same with what else macOS finds it by.
+priv fn worded_score(p: PanePlace, words: Vec<str>) -> i64 {
+    let named: u64 = 0
+    for w in words { if has_start(w, p.title) { named += 1u64 } else if !has_start(w, p.words) { return -1 } }
+    (if named > 0u64 { 460 } else { 430 })
+}
+
+/// Add the settings that fit best. Those that are only found by other words, or that few people need, show where nothing
+/// else is clearly meant: "mail" is the app, although iCloud has to do with mail too. With `sure`, that is an answer or a
+/// timer. What is both shows where there is nothing else at all.
+fn add_places(mut out: Vec<ResultItem>, s: State, f: Search, sure: bool) {
+    if f.guess || f.q.len() < PLACES_FROM { return }
+    let words: Vec<str> = [w.clone() for w in f.q.split(" ") if w.len() > 0u64]
+    let wanted: u64 = 0
+    for w in words { if w.byte(0u64) < 128u8 { wanted = wanted | start_bit(w, 0u64) } }
+    let fits: Vec<(u64, i64)> = []
+    // How far each is from what is meant: 0 for a name, 1 for other words or a rare one, 2 for both.
+    for far in 0..3u64 {
+        if (far == 1u64 && (sure || out.any(|r| r.score >= MEANT))) || (far == 2u64 && out.len() > 0u64) || (far > 0u64 && fits.any(|m| m.1 >= MEANT)) { break }
+        let next: u64 = 0
+        for p in s.places.all {
+            let i = next
+            next += 1u64
+            let by_name = far == if p.rare { 1u64 } else { 0u64 }
+            if (!by_name && far != if p.rare { 2u64 } else { 1u64 }) || (if by_name { p.starts } else { p.starts | p.also }) & wanted != wanted { continue }
+            // Three letters begin too many words: only a whole one counts.
+            if !by_name && f.q.len() <= PLACES_FROM && find_ci("${f.q},", p.words, 0u64) is .None { continue }
+            let fit = if by_name { named_score(p, f.q, words) } else { worded_score(p, words) }
+            if fit < 0 || (!by_name && fits.any(|m| m.0 == i)) { continue }
+            let key = place_key(p)
+            if s.hidden.contains(key) { continue }
+            if rank(f, fit, 0, key) is .Some(score) { fits.push((i, score)) }
+        }
+    }
+    fits.sort_by { a, b => if a.1 != b.1 { b.1.cmp(a.1) } else { a.0.cmp(b.0) } }
+    // Whoever looks for nothing else has room for more.
+    fits.truncate(if s.only == "setting" { 5u64 * MAX_PLACES } else { MAX_PLACES })
+    for m in fits { add(mut out, place_row(s.places.all[m.0], m.1)) }
+}
+
+/// Add those that the user keeps, whatever is typed: `targets` and an empty search look for them.
+fn add_kept_places(mut out: Vec<ResultItem>, s: State, f: Search, every: bool) {
+    if !keeps_place(s) && !(every && s.hidden.any(|k| is_place(k))) { return }
+    for p in s.places.all {
+        let key = place_key(p)
+        if !(s.favorites.contains(key) || s.bindings.any(|b| b.target == key) || s.habits.any(|h| h.key == key) || (every && s.hidden.contains(key))) { continue }
+        if rank(f, text_score(f.q, p.title), 0, key) is .Some(score) { add(mut out, place_row(p, score)) }
+    }
+}
+
+priv fn place_row(p: PanePlace, score: i64) -> ResultItem { ResultItem { kind: .Setting, title: p.name.clone(), note: p.pane.clone(), payload: p.icon.clone(), action: .Open(p.link.clone()), score, key: place_key(p), section: PANES.clone() } }
+
+/// Read them once somebody types a word, or before that when the user keeps one. macOS wakes the loop when it is done.
+fn poll_places(mut s: State) needs { Native } {
+    if s.places.read || !(s.os is .Mac) { return }
+    if !(s.prefs.panes && s.mode is .All && s.query.len() >= PLACES_FROM) && !keeps_place(s) { return }
+    let panes = settings_panes(s.os)
+    let asked = std.text.join([p.symbol.clone() for p in panes], "\n")
+    let nothing: Vec<u8> = []
+    let size = Native.places(asked, mut nothing)
+    if size > MAX_PLACES_TEXT { return }
+    take_places(mut s, panes, if size == 0u64 { "" } else { text_from(size) { mut out => Native.places(asked, mut out) } })
+    rebuild_around(mut s)
+    s.dirty = true
+}
+
+/// Far more than there is. It also tells apart that macOS is not done yet.
+priv const MAX_PLACES_TEXT: u64 = 16777216

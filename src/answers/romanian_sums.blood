@@ -1,0 +1,200 @@
+/// Sums, units, money and shares in Romanian: 70 kg în livre, 100 de dolari în lei, 20% din 350, radical din 16.
+namespace bloodcast
+
+/// What else a sum may have in it as it is.
+priv const RO_KEPT: str = "+|-|*|x|/|^|(|)|=|to|celsius|fahrenheit|kelvin|sqrt|sin|cos|tan|asin|acos|atan|log|ln|abs|round|mod|modulo|dpi|ppi|a3|a4|a5|hex|binary|decimal|octal|pi|psi|mpa|kpa|kwh|gbps|mbps"
+
+/// Read 20%, 20 % or 20 la sută.
+pub fn Romanian.share(mut r: Romanian) -> Option<str> {
+    let start = r.at
+    let word = r.next(0u64)
+    if word.len() > 1u64 && word.ends_with("%") && all_digits(word.replace("%", "").replace(",", "").replace(".", "")) {
+        r.at += 1
+        return .Some(word)
+    }
+    if r.number() is .Some(n) { if r.takes("%|la suta|de procente|procente|procent") { return .Some("$n%") } }
+    r.at = start
+    .None
+}
+
+/// Read the name of money or of a unit.
+pub fn Romanian.measure(mut r: Romanian) -> Option<str> { if r.named(RO_MONEY, 2u64) is .Some(code) { .Some(code) } else { r.named(RO_UNITS, 3u64) } }
+
+/// Read an amount with its unit or money: 70 kg, 100 de euro, 2 mii de lei, un inch.
+pub fn Romanian.amount(mut r: Romanian) -> Option<str> {
+    let start = r.at
+    let spelled = !has_digit(r.next(0u64))
+    let n = r.number()?
+    if r.words[r.at - 1u64].ends_with(",") { return .Some("$n,") }
+    let of = r.at
+    let _ = r.takes("de")
+    if r.takes("mii|mie") {
+        n = if all_digits(n) { "${n}000" } else { "$n thousand" }
+        of = r.at
+    } else if r.takes("milioane|milion|mil") {
+        n = "$n million"
+        of = r.at
+    } else if r.takes("miliarde|miliard") {
+        n = "$n billion"
+        of = r.at
+    }
+    let _ = r.takes("de")
+    if r.takes("bani|ban") { return .Some("${format_value((std.num.parse_f64(n.replace(",", ".")) ?? 0.0) / 100.0)} ron") }
+    if r.measure() is .Some(unit) { return .Some(if unit == "l" && r.takes("la 100 km|la 100 de km") { "$n l/100km" } else { "$n $unit" }) }
+    // 100 de km
+    if among(r.next(0u64), "de|din|la") || r.done() || !(among(r.next(0u64), "grad|grade") || keeps(r.next(0u64), r.own[r.at])) { r.at = of }
+    if spelled && among(r.words[start], "un|o") {
+        r.at = start
+        return .None
+    }
+    .Some(n)
+}
+
+/// `rule` with amounts for its `#` and shares for its `%`, which are put into `to`.
+pub fn Romanian.ruled(mut r: Romanian, rule: str, to: str) -> Option<str> {
+    let start = r.at
+    let out = to.clone()
+    for part in rule.split(" ") {
+        let got: Option<str> = if part == "#" { r.amount() } else if part == "%" && r.next(0u64) != "%" { r.share() } else if r.next(0u64) == part {
+            r.at += 1
+            continue
+        } else { .None }
+        let .Some(value) = got else {
+            r.at = start
+            return .None
+        }
+        let at = find_ci("#", out, 0u64)?
+        out = "${out[0u64..at]}$value${out[at + 1u64..]}"
+    }
+    .Some(out)
+}
+
+pub fn Romanian.by_rule(mut r: Romanian) -> Option<str> {
+    for (rules, to) in RO_SUMS { for rule in rules.split("|") {
+        // Most fail by their words, and an amount takes long to read.
+        if !rule.split(" ").all(|part| part == "#" || part == "%" || r.words.contains(part)) { continue }
+        if r.ruled(rule, to) is .Some(got) { return .Some(got) }
+    } }
+    .None
+}
+
+/// Whether `word` can stand in a sum as it is: a number, a unit or a code of a few letters.
+priv fn keeps(word: str, own: str) -> bool {
+    has_digit(word) || among(word, RO_KEPT) || (word.len() <= 3u64 && !among(word, "cat|ce|cu|de|sa|ca|nu|pe|am|ai|are|ati|mai|sau|un|o|si|la|din|the|for|and|on|at")) || (from_roman(own) is .Some(_) && own.len() > 1u64 && own == upper(own))
+}
+
+/// Whether the short word at `at` stands where a unit does: 5 km, km în mile, în usd.
+priv fn stands_for_unit(r: Romanian, at: u64) -> bool {
+    let before = if at > 0u64 { r.words[at - 1u64].clone() } else { "" }
+    has_digit(before) || among(before, "in|la|de|/") || r.next(0u64) == "in"
+}
+
+/// The English of the sum from here on, when every word of it is known.
+pub fn Romanian.parts(mut r: Romanian) -> Option<str> {
+    let out: Vec<str> = []
+    let measured = false
+    while !r.done() {
+        let start = r.at
+        if r.by_rule() is .Some(got) {
+            out.push(got)
+            measured = false
+            continue
+        }
+        if r.share() is .Some(share) {
+            out.push(share)
+            measured = false
+            continue
+        }
+        if r.amount() is .Some(amount) {
+            measured = amount.contains(" ")
+            out.push(amount)
+            continue
+        }
+        if r.measure() is .Some(unit) {
+            measured = true
+            out.push(unit)
+            continue
+        }
+        let word = r.next(0u64)
+        r.at += 1
+        let scale = r.next(0u64).contains(":") || r.next(1u64) == "dpi"
+        let hot = r.words.any(|w| among(w, "fahrenheit|celsius|f|c"))
+        out.push(match word {
+            "in" => "in"
+            "din" => "of"
+            "si" => "and"
+            "la" => if scale { "at" } else { "to" }
+            "ori" | "pe" => if measured { "x" } else if word == "ori" { "*" } else { return .None }
+            "grad" | "grade" => if hot { "celsius" } else { "degrees" }
+            _ => {
+                let split = word.split(":")
+                // 12:4 is no time of day.
+                if split.len() == 2u64 && split[1].len() == 1u64 && all_digits(split[0]) && all_digits(split[1]) { "${split[0]} / ${split[1]}" } else if keeps(word, r.own[start]) && (word.len() > 3u64 || has_digit(word) || among(word, RO_KEPT) || stands_for_unit(r, start)) {
+                    measured = measured || !has_digit(word)
+                    r.own[start].clone()
+                } else { return .None }
+            }
+        })
+    }
+    if out.len() == 0u64 || among(out[out.len() - 1u64], "in|to|of|and|at") { .None } else { .Some(std.text.join(out, " ")) }
+}
+
+/// Sums of money know no tax and no discount by name: 120 ron + 19%, 80 ron - 15%.
+priv fn with_money(text: str) -> str {
+    let words = text.split(" ")
+    if !words.any(|w| w.len() == 3u64 && find_ci("|$w=", "|$RO_MONEY", 0u64) is .Some(_)) { return text.clone() }
+    if find_ci("% off ", text, 0u64) is .Some(at) { return "${text[at + 6u64..]} - ${text[0u64..at + 1u64]}" }
+    if text.contains("+ ") || text.contains("- ") { text.replace("% vat", "%") } else { text.replace("less ", "- ").replace("% discount", "%") }
+}
+
+/// The money that all of the rest names, with or without `un`.
+pub fn Romanian.priced(mut r: Romanian) -> Option<str> {
+    let _ = r.takes("un|o|1")
+    let code = r.named(RO_MONEY, 2u64) ?? r.named_money()?
+    let _ = r.takes("in lei|leu|lei")
+    let _ = r.takes("azi|astazi|acum|bnr|la bnr")
+    if r.done() { .Some("1 $code in ${if code == "ron" { "eur" } else { "ron" }}") } else { .None }
+}
+
+/// Money with its article: dolarul, leului.
+pub fn Romanian.named_money(mut r: Romanian) -> Option<str> {
+    let code = english_name(RO_MONEY, r.next(0u64))?
+    r.at += 1
+    .Some(code)
+}
+
+pub fn Romanian.sum(mut r: Romanian) -> Option<str> {
+    if r.takes("cursul de schimb|curs de schimb|curs valutar|cursul|curs") { return r.priced() }
+    let asks = r.takes("cat e|cat este|cat costa|cat face|cat fac|cat inseamna|cat reprezinta|cat vine|cat valoreaza|cat ar fi")
+    if asks {
+        let from = r.at
+        if r.priced() is .Some(to) { return .Some(to) }
+        r.at = from
+    }
+    // câți km sunt în 10 mile
+    if r.takes("cati|cate|cata") {
+        let unit = r.measure() ?? if !r.done() && r.next(0u64).len() <= 3u64 {
+            r.at += 1
+            r.words[r.at - 1u64].clone()
+        } else { return .None }
+        if !r.takes("sunt|fac|face|are|au|inseamna|intra|e|este") { return .None }
+        let _ = r.takes("in|intr-un|intr-o")
+        let much = r.amount() ?? return .None
+        return if r.done() { .Some("$much in $unit") } else if r.at + 1u64 == r.words.len() && r.rest().len() <= 3u64 { .Some("$much ${r.rest()} in $unit") } else { .None }
+    }
+    let told = r.takes("calculeaza|converteste|transforma|schimba|preschimba")
+    let from = r.at
+    let size = r.takes("dimensiunea|dimensiune|dimensiuni|marimea|marime|formatul|format") && r.at + 1u64 == r.words.len() && has_digit(r.rest())
+    if size { return .Some("${r.rest()} size") }
+    r.at = from
+    let to = r.parts()
+    let .Some(said) = to else {
+        r.at = from
+        return if (asks || told) && has_digit(r.rest()) { .Some(r.own_rest()) } else { .None }
+    }
+    let text = with_money(said)
+    if !asks && !told && eq_ci(text, joined_words(r.own, 0u64, r.own.len())) { return .None }
+    // euro în lei
+    let units = r.words.len() - from > 1u64 && [r.words[i].clone() for i in from..r.words.len()].all(|w| w == "in" || w == "la" || english_of(RO_MONEY, w) is .Some(_) || english_of(RO_UNITS, w) is .Some(_))
+    if has_digit(text) || units || from_roman(r.own[from]) is .Some(_) { .Some(text) } else { .None }
+}

@@ -1,0 +1,537 @@
+/// The steps of the self-check in the views: files, questions, emoji, lists, answers and commands.
+namespace bloodcast
+
+/// Files with their facts and pictures, and Quick Look.
+fn check_found(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        51 => {
+            // Making pictures and icons is up to macOS, which can fail or take minutes over it. The icon stands in
+            // for the picture, and while there is neither, one has to be on its way.
+            let large = large_art(s.results[0])
+            let icon = !(s.art.find(large) == ui.ImageId.none())
+            let room = Vec.filled<u8>(262144u64, 0u8)
+            let coming = !icon && Native.draw_icon(0u64, 0u64, large.size, large.pt, Native.scale(0u64), large.ink, large.name, mut room) == ICON_LATER
+            if !shows_picture(s) { std.sys.Stdio.eprintln("[verify] note: the system made no picture of the file (its icon is there: $icon, or on its way: $coming)") }
+            expect(mut c, "Files shows what was found, with facts and a picture or an icon", s.results.len() == 4u64 && s.look.facts.len() > 3u64 && (shows_picture(s) || icon || coming))
+            save_palette(mut c, s, p, "23-files")
+            update(mut s, .OpenFilter)
+            s.dirty = true
+        }
+        52 => {
+            save_palette(mut c, s, p, "24-filter")
+            update(mut s, .Hide)
+            update(mut s, .OpenActions)
+            s.dirty = true
+        }
+        53 => {
+            save_palette(mut c, s, p, "25-file-actions")
+            update(mut s, .Hide)
+            post_key(p.sh, 63233)
+            if s.headless { c.step = 54u64 }
+            else { let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 121, 0) }
+        }
+        54 => {
+            expect(mut c, "Cmd+Y opens Quick Look, and the palette stays", p.visible && s.look.peek && Native.looking() == 1u64)
+            post_key(p.sh, 27)
+        }
+        55 => {
+            if !s.headless { expect(mut c, "Esc closes Quick Look alone", p.visible && !s.look.peek && Native.looking() == 0u64 && s.mode is .Files) }
+            update(mut s, .SetMode(.Screenshots))
+            s.dirty = true
+        }
+        56 => {
+            post_key(p.sh, onward_key(s))
+            post_key(p.sh, 63233)
+        }
+        57 => {
+            expect(mut c, "the arrows go through the pictures in both directions", s.sel == 4u64)
+            save_palette(mut c, s, p, "26-screenshots")
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("hel"))
+            s.dirty = true
+        }
+        58 => {
+            expect(mut c, "files follow in the search", s.results[s.results.len() - 1u64].kind is .File)
+            save_palette(mut c, s, p, "27-search-files")
+            update(mut s, .SetQuery(""))
+            s.dirty = true
+        }
+        _ => {}
+    }
+}
+
+/// Links and snippets that ask, copies, dates and bills.
+fn check_questions(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        59 => post_text(p.sh, "nt"),
+        60 => {
+            let first = if s.results.get_view(0u64) is .Some(item) { item.title.clone() } else { "" }
+            expect(mut c, "an alias puts its result first", s.query == "nt" && first == "Notes")
+            update(mut s, .SetQuery(""))
+            s.dirty = true
+        }
+        61 => post_text(p.sh, "search google"),
+        62 => post_key(p.sh, 13),
+        63 => {
+            expect(mut c, "a link with a placeholder asks what to put there", s.asking.what.name == "Search Google" && s.query == "" && c.dropped == 2u64)
+            post_text(p.sh, "blood")
+        }
+        64 => {
+            expect(mut c, "and offers that alone", s.results.len() == 1u64 && s.query == "blood")
+            save_palette(mut c, s, p, "28-asking")
+            post_key(p.sh, 13)
+        }
+        65 => {
+            expect(mut c, "Return opens the link once", c.dropped == 3u64)
+            update(mut s, .SetMode(.Files))
+            s.dirty = true
+        }
+        66 => {
+            expect(mut c, "a view takes the place of a question", p.visible && s.mode is .Files && !is_asking(s))
+            let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 112, 0)
+        }
+        67 => {
+            expect(mut c, "Cmd+P asks what to show", s.menu.open && s.menu.title == "Show" && s.menu.sel == 0u64)
+            post_key(p.sh, 63233)
+            post_key(p.sh, 13)
+        }
+        68 => {
+            expect(mut c, "and Return narrows the view to that", !s.menu.open && s.mode is .Files && s.only == "t" && c.dropped == 3u64)
+            s.prefs.clipboard = true
+            s.clipboard.clear()
+            for t in ["third", "second", "first"] { clipboard_push(mut s.clipboard, Clip { text: t.clone(), at: s.now, from: "Notes" }) }
+            update(mut s, .SetMode(.Clipboard))
+            update(mut s, .Move(1))
+            s.dirty = true
+            let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 102, 0)
+        }
+        69 => {
+            expect(mut c, "Cmd+F pins a copy to the top", s.results.len() == 3u64 && s.results[0].title == "second" && s.results[0].section == "Pinned" && s.sel == 0u64)
+            save_palette(mut c, s, p, "29-pinned")
+            let body = "Hello {argument name=\"who\"}, see you {argument name=\"day\" options=\"today, tomorrow, on Friday\"} at the {argument name=\"place\" default=\"office\"}."
+            s.snippets.push(SnippetEntry { name: "Meeting", preview: preview_of(body), body })
+            settle_snippets(mut s.snippets)
+            update(mut s, .SetMode(.Snippets))
+            update(mut s, .SetQuery("meeting"))
+            s.dirty = true
+        }
+        70 => {
+            save_palette(mut c, s, p, "30-placeholders")
+            post_key(p.sh, 13)
+        }
+        71 => {
+            expect(mut c, "a snippet asks what to fill in", is_asking(s) && field_hint(s) == "Meeting: who (${s.tongue.say("1 of 3")})" && c.dropped == 3u64)
+            post_text(p.sh, "Ann")
+            post_key(p.sh, 13)
+        }
+        72 => {
+            expect(mut c, "and offers what there is to choose from", s.results.len() == 3u64 && s.query == "")
+            save_palette(mut c, s, p, "31-choices")
+            post_key(p.sh, 63233)
+            post_key(p.sh, 13)
+            post_key(p.sh, 13)
+        }
+        73 => {
+            expect(mut c, "and is used after the last answer", c.dropped == 4u64)
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(""))
+            post_text(p.sh, "3 weeks after march 3 2027")
+        }
+        74 => {
+            expect(mut c, "a question about a date is answered", s.results.len() > 0u64 && s.results[0].kind is .Calculator && s.results[0].title == "Wednesday, March 24, 2027" && s.results[0].note.len() > 0u64)
+            save_palette(mut c, s, p, "33-date")
+            update(mut s, .SetQuery("$$86.40 for 4 people with 20% tip"))
+            s.dirty = true
+        }
+        75 => {
+            expect(mut c, "and a bill is split", s.results.len() > 0u64 && s.results[0].title == "$$25.92 each" && s.results[0].note == "Total $$103.68 · Tip $$17.28")
+            save_palette(mut c, s, p, "34-bill")
+            update(mut s, .SetQuery(""))
+            let sh = Shell { name: "Free disk space", command: "echo 'Size   Used   Avail'; echo '460G   212G   231G'; echo oops >&2; exit 3", users: true, printed: .Shown }
+            // The one thing that runs here, because nothing else shows that what it prints arrives.
+            let run = Native.run(1u64, 2u64, sh.command)
+            started(mut s, run, sh.name, .Showing)
+            show_printed(mut s, sh, run)
+            s.dirty = true
+        }
+        _ => {}
+    }
+}
+
+/// What a command prints, and emoji.
+fn check_printed_emoji(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        76 => {
+            expect(mut c, "what a command prints is shown, and that it failed", s.showing.over && s.showing.code == 3u64 && s.results.len() == 3u64 && s.results[1].title == "460G   212G   231G" && s.status_bad)
+            save_palette(mut c, s, p, "32-printed")
+            let mine = words_of("")
+            // A Linux only knows the languages that were installed.
+            let french = if words_of("fr-FR") is .Some(w) { w.days[0] == "lundi" && w.months[11] == "décembre" } else { s.os is .Linux }
+            expect(mut c, "the system says how dates are written", mine is .Some(_) && french && words_of("xx-XX") is .None && words_of("tlh") is .None)
+            let now = moment_of(s)
+            let facts = [fact_answer(f, fact_from_system(f), now).text.clone() for f in [Fact.Storage, .Memory, .Uptime, .System, .Name, .Address, .Battery]]
+            expect(mut c, "the computer tells about itself (${facts[0]}, ${facts[1]}, on for ${facts[2]}, ${facts[3]}, battery ${facts[6]})", facts[0].ends_with(" free") && facts[1].ends_with(" in use") && facts[2] != "0 minutes" && facts[3].starts_with(s.os.pick("macOS ", "")) && facts[3] != "Unknown" && facts[4] != "Unknown" && facts[5].len() > 0u64 && facts[6].len() > 0u64)
+            update(mut s, .SetMode(.Emoji))
+            // A view keeps what was typed in the one before.
+            update(mut s, .SetQuery(""))
+            s.dirty = true
+        }
+        77 => {
+            let (all, missing) = undrawn_emoji(s)
+            expect(mut c, "every emoji in the list can be drawn ($missing of $all can not)", all > 1500u64 && missing == 0u64)
+            save_palette(mut c, s, p, "35-emoji")
+            post_key(p.sh, onward_key(s))
+            post_key(p.sh, 63233)
+        }
+        78 => {
+            expect(mut c, "the arrows go through the emoji", s.sel == s.mode.grid().across + 1u64)
+            post_text(p.sh, "thumbs")
+        }
+        79 => {
+            expect(mut c, "a name finds its emoji", s.results.len() > 1u64 && s.results[0].payload == "👍")
+            save_palette(mut c, s, p, "36-emoji-search")
+            update(mut s, .OpenActions)
+            s.dirty = true
+        }
+        80 => {
+            save_palette(mut c, s, p, "37-emoji-actions")
+            if s.menu.items.find_index(|m| m.act is .AskTone) is .Some(at) { update(mut s, .Pick(at)) }
+            update(mut s, .Pick(4u64))
+            s.dirty = true
+        }
+        81 => {
+            expect(mut c, "a skin tone shows at once", !s.menu.open && s.results[0].payload == "👍🏾")
+            save_palette(mut c, s, p, "38-emoji-tone")
+            post_key(p.sh, 13)
+        }
+        82 => {
+            expect(mut c, "Return on an emoji acts once", c.dropped == 5u64)
+            update(mut s, .SetMode(.Windows))
+            update(mut s, .SetQuery(""))
+        }
+        _ => {}
+    }
+}
+
+/// Windows, currencies, symbols, menu items, bookmarks, projects and notes.
+fn check_lists(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        83 => {
+            expect(mut c, "open windows are listed, minimized ones last", s.mode is .Windows && s.results.len() == 4u64 && s.results[0].title == "Shopping list" && s.results[3].section == "Minimized")
+            save_palette(mut c, s, p, "40-windows")
+            update(mut s, .SetMode(.All))
+            post_text(p.sh, "bottom r")
+        }
+        84 => {
+            expect(mut c, "a window command is found by its name", s.results.len() > 0u64 && s.results[0].action is .Arrange(.BottomRight))
+            save_palette(mut c, s, p, "41-window-command")
+            post_key(p.sh, 13)
+        }
+        85 => {
+            expect(mut c, "and Return carries it out", c.dropped == 6u64)
+            update(mut s, .SetQuery("quit all apps"))
+            post_key(p.sh, 13)
+        }
+        86 => {
+            expect(mut c, "Quit All Apps asks first, with Cancel selected", s.menu.open && s.menu.sel == 0u64 && c.dropped == 6u64)
+            update(mut s, .CloseMenu)
+            update(mut s, .SetQuery("100 usd to eur"))
+            // Nothing answers there, and it is this computer.
+            Native.ask_rates("https://127.0.0.1:9/")
+            s.dirty = true
+        }
+        87 => {
+            expect(mut c, "currencies are off until they are turned on", !s.prefs.currency && s.results.len() > 0u64 && s.results[0].action is .OpenPage(_))
+            save_palette(mut c, s, p, "42-currency-off")
+            update(mut s, .Pane(.Flip(.Currency)))
+            heard_rates(mut s, "[{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":1.0695}]", s.now)
+            s.dirty = true
+        }
+        88 => {
+            expect(mut c, "and are converted with rates that are here", s.results.len() > 0u64 && s.results[0].title == "€93.50" && !s.rates.asking)
+            save_palette(mut c, s, p, "43-currency")
+            let bytes = Vec.filled<u8>(64u64, 0u8)
+            expect(mut c, "no rates come from where there are none", Native.rates(mut bytes) == 0)
+            update(mut s, .Pane(.Flip(.Currency)))
+            update(mut s, .SetMode(.Emoji))
+            update(mut s, .SetQuery(""))
+            s.only = ALL_SYMBOLS.clone()
+            rebuild(mut s)
+            s.dirty = true
+        }
+        89 => {
+            expect(mut c, "the symbols stand alone", s.results.len() > 500u64 && s.results[0].payload == "→")
+            save_palette(mut c, s, p, "39-symbols")
+            update(mut s, .SetMode(.Menus))
+            s.dirty = true
+        }
+        90 => {
+            expect(mut c, "Menu Items lists what the app in front has", s.app_menus.state is .Read && s.results.len() == 7u64)
+            save_palette(mut c, s, p, "44-menus")
+            post_text(p.sh, "folders")
+        }
+        91 => {
+            expect(mut c, "typing finds a menu item", s.results.len() == 1u64 && s.results[0].title == "Show Folders")
+            post_key(p.sh, 13)
+        }
+        92 => {
+            expect(mut c, "Return chooses it once", c.dropped == 7u64)
+            update(mut s, .SetQuery(""))
+            s.app_menus = AppMenus { state: .Denied }
+            rebuild(mut s)
+            s.dirty = true
+        }
+        93 => {
+            expect(mut c, "without the permission one row asks for it", s.results.len() == 1u64 && s.results[0].action is .AllowPaste)
+            save_palette(mut c, s, p, "45-menus-not-allowed")
+            update(mut s, .SetMode(.Bookmarks))
+            s.dirty = true
+        }
+        94 => {
+            expect(mut c, "Bookmarks lists them by folder", s.bookmarks.read && s.results.len() == 6u64 && s.results[2].section.ends_with("Work"))
+            save_palette(mut c, s, p, "46-bookmarks")
+            post_text(p.sh, "train")
+        }
+        95 => {
+            expect(mut c, "typing finds a bookmark", s.results.len() == 1u64 && s.results[0].title == "Train times")
+            update(mut s, .SetQuery(""))
+            update(mut s, .SetMode(.Projects))
+            s.dirty = true
+        }
+        96 => {
+            expect(mut c, "Recent Projects lists what an editor had open", s.projects.read && s.results.len() == 4u64 && primary_label(s, s.results[0]) == "Open in VS Code")
+            save_palette(mut c, s, p, "59-projects")
+            update(mut s, .SetMode(.Notes))
+            s.dirty = true
+        }
+        97 => {
+            expect(mut c, "Quick Notes shows a note beside the list", s.notes.read && s.results.len() == 4u64 && s.results[0].title == "Shopping" && facts(s).len() == 3u64)
+            save_palette(mut c, s, p, "61-notes")
+            update(mut s, .SetMode(.Examples))
+            s.dirty = true
+        }
+        _ => {}
+    }
+}
+
+/// Examples, words, passwords, colors, timers, folders, and what runs.
+fn check_answers(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        98 => {
+            expect(mut c, "examples show what can be typed", s.results.len() > 25u64 && primary_label(s, s.results[0]) == "Try")
+            save_palette(mut c, s, p, "62-examples")
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("define ephemeral"))
+            s.dirty = true
+        }
+        99 => {
+            expect(mut c, "a word is explained", s.results.len() > 3u64 && s.results[0].kind is .Meaning && s.results[0].title == "lasting a very short time" && meaning_lines(s.results[1].title).len() > 1u64)
+            save_palette(mut c, s, p, "60-meaning")
+            update(mut s, .SetQuery(""))
+            clipboard_push(mut s.clipboard, Clip { text: "max window size", at: s.now })
+            update(mut s, .SetMode(.Clipboard))
+            update(mut s, .SetQuery("max window"))
+            update(mut s, .OpenActions)
+            if s.menu.items.find_index(|m| m.act is .AskRecast) is .Some(at) { update(mut s, .Pick(at)) }
+            s.dirty = true
+        }
+        100 => {
+            expect(mut c, "a copy can be turned into something else", s.menu.open && s.menu.items.any(|m| m.label == "snake_case"))
+            save_palette(mut c, s, p, "47-recast")
+            update(mut s, .CloseMenu)
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("new password"))
+            s.dirty = true
+        }
+        101 => {
+            expect(mut c, "a password is made up", s.results.len() > 0u64 && s.results[0].kind is .Calculator && s.results[0].title.len() == 20u64 && s.chance.secret == s.results[0].title)
+            save_palette(mut c, s, p, "48-password")
+            update(mut s, .SetQuery("#ff8800"))
+            s.dirty = true
+        }
+        102 => {
+            expect(mut c, "a color is written another way", s.results.len() > 0u64 && s.results[0].title == "rgb(255, 136, 0)")
+            save_palette(mut c, s, p, "49-color")
+            s.awake = -1
+            update(mut s, .SetQuery("awake"))
+            s.dirty = true
+        }
+        103 => {
+            expect(mut c, "what keeps the computer awake can be stopped", s.results.len() > 3u64 && s.results[0].title == "Stop Keeping Awake")
+            save_palette(mut c, s, p, "50-awake")
+            s.awake = 0
+            update(mut s, .SetMode(.Processes))
+            update(mut s, .SetQuery(""))
+            s.dirty = true
+        }
+        104 => {
+            expect(mut c, "what runs is listed, an app and its helpers in one row", s.results.len() == 4u64 && s.results[0].title == "Browser" && s.results[2].title == "node")
+            save_palette(mut c, s, p, "51-processes")
+            update(mut s, .SetMode(.All))
+            for h in mut s.habits { h.at = s.now } // Or their order would hang on when this check was begun.
+            for t in [Timer { secs: 240, name: "Tea" }, Timer { secs: 5400 }] { set_timer(mut s, t, s.now) }
+            update(mut s, .SetQuery(""))
+            tick(mut s, s.now + 15)
+            s.dirty = true
+        }
+        105 => {
+            expect(mut c, "running timers stand on top with the time left", s.results.len() > 2u64 && s.results[0].title == "Tea" && s.results[0].note == "3:45 left" && s.results[1].note == "1:29:45 left")
+            save_palette(mut c, s, p, "52-timers")
+            s.timers.clear()
+            update(mut s, .SetQuery("~/"))
+            s.dirty = true
+        }
+        106 => {
+            expect(mut c, "a typed folder shows what is in it, folders first", s.results.len() == 7u64 && s.results[0].title == "Documents" && s.results[4].title == "budget 9.ods")
+            save_palette(mut c, s, p, "58-folder")
+            update(mut s, .Move(1))
+            update(mut s, .CycleMode(false))
+            expect(mut c, "Tab goes into a folder", s.query == "~/Downloads/" && s.mode is .All)
+            update(mut s, .SetQuery("timer 25 min tea"))
+            s.dirty = true
+        }
+        107 => {
+            expect(mut c, "a timer starts from the search", s.results.len() > 0u64 && s.results[0].title == "Start 25 Minute Timer")
+            save_palette(mut c, s, p, "53-timer")
+            for line in ["git status", "df -h"] { remember_line(mut s, line) }
+            update(mut s, .SetQuery("> echo one; echo two; ${s.os.pick("nc -l $TEST_PORT", "sleep 60")}"))
+            s.dirty = true
+        }
+        108 => {
+            expect(mut c, "a command can be typed", s.results.len() == 1u64 && s.results[0].section == "Run a Command" && key_hints(s).any(|h| h.1 == "Run in Terminal"))
+            save_palette(mut c, s, p, "54-command")
+            if s.results[0].action.clone() is .RunShell(sh) {
+                let run = Native.run(1u64, 2u64, sh.command)
+                started(mut s, run, sh.name, .Showing)
+                show_printed(mut s, sh, run)
+            }
+            s.dirty = true
+        }
+        _ => {}
+    }
+}
+
+/// Commands while they run, scripts for files, shortcuts, text in a picture, and what is new.
+fn check_commands(mut c: SelfCheck, p: PaletteWindow, mut s: State, now: u64) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio } {
+    match c.step {
+        109 => {
+            expect(mut c, "what it prints is shown while it runs", !s.showing.over && s.results.len() == 2u64 && s.results[1].title == "two" && s.sel == 1u64)
+            save_palette(mut c, s, p, "55-running")
+            expect(mut c, "it is told where a program listens", listens_there(s))
+            let run = s.showing.run
+            expect(mut c, "it is asked to stop", Native.run_stop(run, 0u64) == 1u64)
+            note_stop(mut s, run)
+        }
+        110 => {
+            expect(mut c, "and stops", s.showing.over && s.showing.code != 0u64 && s.status == "Stopped" && !s.status_bad)
+            let files = Shell { name: "Files", command: filing_trial(s.os, "/tmp/Bloodcast's check $now"), users: true, printed: .Shown }
+            let run = Native.run(0u64, 1u64, files.command)
+            started(mut s, run, files.name, .Showing)
+            show_printed(mut s, files, run)
+            s.dirty = true
+        }
+        111 => {
+            let said = std.text.join([r.title.clone() for r in s.results], "|")
+            expect(mut c, "files are renamed, copied and moved, and none is written over: $said", said == "0|0|0|17|21|.|./A.txt|./sub|./sub/it's b.txt")
+            if !(s.os is .Mac) {
+                end_check(mut c, p)
+                return
+            }
+            update(mut s, .SetMode(.All))
+            s.shortcuts = read_shortcuts(SOME_SHORTCUTS)
+            update(mut s, .SetQuery("morning"))
+            s.dirty = true
+        }
+        112 => {
+            expect(mut c, "a shortcut of the Shortcuts app is found", s.results.len() > 0u64 && s.results[0].title == "Good Morning" && s.results[0].note == "Shortcut")
+            save_palette(mut c, s, p, "56-shortcut")
+            list_shortcuts(mut s, wall_seconds())
+            expect(mut c, "macOS is asked for them", s.listing > 0u64)
+            let _ = printed_entry("run")
+        }
+        113 => {
+            // Told only: which dictionaries there are depends on the Mac.
+            std.sys.Stdio.eprintln("[verify] NOTE the dictionary says: ${one_line(printed_entry("run") ?? "nothing yet", 2500u64)}")
+            // Told only: the tool wants a service that a Mac without a user may not have.
+            std.sys.Stdio.eprintln("[verify] NOTE ${if s.listing > 0u64 { "macOS does not answer" } else if s.shortcuts == read_shortcuts(SOME_SHORTCUTS) { "macOS lists no shortcuts here" } else { "macOS lists ${s.shortcuts.len()} shortcuts" }}")
+            let picture = std.path.join(c.dir, if s.headless { "56-shortcut.png" } else { "56-shortcut-window.png" })
+            let run = Native.read_picture(0u64, picture)
+            expect(mut c, "the text in an image is read", run > 0u64)
+            started(mut s, run, "Text in an image", .Showing)
+            show_printed(mut s, Shell { name: "Text in an image", command: "", users: true, printed: .Shown }, run)
+            s.dirty = true
+        }
+        114 => {
+            // Told only: the first time on a Mac this can take a minute.
+            std.sys.Stdio.eprintln("[verify] NOTE ${if !s.showing.over { "macOS is still reading" } else { "macOS read, with exit code ${s.showing.code}: ${std.text.join([r.title.clone() for r in s.results], " | ")}" }}")
+            save_palette(mut c, s, p, "57-read")
+        }
+        115 => {
+            // The row and the menu bar lead here too. No answer is asked for in the self-check.
+            s.news.own = app_version()
+            s.log.show = true
+        }
+        116 => {
+            expect(mut c, "what is new is read in the palette, from what the app brings", is_reading(s) && p.visible && s.log.page.parts.len() > 3u64 && p.w.rect_of(list_id()) is .Some(_))
+            expect(mut c, "every line of it has room", s.log.page.lines.all(|l| l.runs.all(|w| w.x + w.w <= LOG_TEXT_W + 0.01)))
+            save_palette(mut c, s, p, "70-whats-new")
+            post_key(p.sh, 9)
+            post_key(p.sh, 9)
+        }
+        117 => {
+            expect(mut c, "tab goes to the next part", log_part(s) == 1u64 && s.scroll > 100.0)
+            save_palette(mut c, s, p, "71-next-part")
+            update(mut s, .Jump(1))
+        }
+        118 => {
+            expect(mut c, "the last part is reached at the end", log_part(s) + 1u64 == s.log.page.parts.len())
+            save_palette(mut c, s, p, "72-last-part")
+            // Every version says something about the search.
+            post_text(p.sh, "search")
+        }
+        119 => {
+            expect(mut c, "the notes can be searched", s.query == "search" && has_list(s) && s.scroll == 0.0)
+            save_palette(mut c, s, p, "73-notes-found")
+            update(mut s, .Hide)
+            update(mut s, .Hide)
+            expect(mut c, "and are left for the search", !is_reading(s) && !s.want_hide)
+            s.prefs.bar = "list"
+            c.step = 126
+        }
+        _ => {}
+    }
+}
+
+/// Another app that is hidden and started again, and the look of the setup. After them the check ends.
+fn check_last(mut c: SelfCheck, mut p: PaletteWindow, mut s: State, there: bool) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        120 => expect(mut c, "an app that runs is hidden", there),
+        121 => {
+            expect(mut c, "and has nothing to hide then", there)
+            expect(mut c, "it is asked to quit for a restart", Native.restart_app(OTHER_APP) > 0u64)
+        }
+        122 => {
+            expect(mut c, "it is there again after the restart", there)
+            let _ = Native.quit_app(OTHER_APP)
+            end_check(mut c, p)
+            return
+        }
+        123 | 124 => {
+            expect(mut c, "the second step of the setup has its switches", p.w.rect_of(switch_id("switch:clipboard")) is .Some(_) && p.w.rect_of(switch_id("switch:paste")) is .Some(_))
+            if c.step == 123u64 { check_fits(mut c, mut p, s) }
+            save_palette(mut c, s, p, if c.step == 123u64 { "74-setup" } else { "75-setup-other-look" })
+            // Once in each look, and then back.
+            s.prefs.appearance = if s.prefs.appearance == "light" { "dark" } else { "light" }
+            if c.step == 124u64 {
+                end_setup(mut s)
+                if s.headless {
+                    end_check(mut c, p)
+                    return
+                }
+                expect(mut c, "another app opens", Native.open(0u64, OTHER_APP) > 0u64)
+                c.step = 119
+            }
+        }
+        _ => {}
+    }
+}

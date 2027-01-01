@@ -1,0 +1,68 @@
+/// Nothing a person made may be lost: what the app's scripts delete, replace or move is on a list here, with why that is safe.
+namespace bloodcast
+
+/// A file, the word, how often it stands there, and why nothing is lost.
+priv const DELETING: str = """
+views/filing.blood rm 4 the hidden copy and the mark that this run has made, and the original once its copy is in place
+views/filing.blood mv 1 with -n it never replaces; with -f only where both names are the same file
+views/filing.blood cp 2 only to a hidden name that was free
+views/trash.blood to-delete 1 Finder puts the app into the Trash, after a question
+search/sources_mac.blood empty-trash 1 asks first
+commands/system_linux.blood --empty 4 asks first
+answers/recast.blood dd 1 the day in a date, no script
+answers/romanian_words.blood cp 1 horsepower in Romanian, no script
+app/selfcheck.blood rm 1 files that the self-check made in a new folder
+app/selfcheck.blood rmdir 2 folders that the self-check made, and only empty ones
+"""
+
+/// The deleting words in a line of source.
+priv fn deleting_in(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !line.contains("\"") || line.trim().starts_with("//") { return out }
+    for (says, word) in [(" to delete ", "to-delete"), ("empty trash'", "empty-trash"), ("truncate -", "truncate"), ("O_TRUNC", "truncate")] { if line.contains(says) { out.push(word.clone()) } }
+    let words: Vec<str> = ["rm", "rmdir", "unlink", "mv", "cp", "ditto", "rsync", "shred", "dd", "--empty", "-delete", "--delete"]
+    let start: u64 = 0
+    for i in 0..line.len() + 1u64 {
+        let b = if i < line.len() { line.byte(i) } else { 32u8 }
+        if (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || b == 45u8 || b == 95u8 || b == 46u8 || b >= 128u8 { continue }
+        let word = line[start..i].clone()
+        if words.contains(word) { out.push(word.clone()) }
+        start = i + 1u64
+    }
+    out
+}
+
+priv fn scan(folder: str, mut found: Vec<str>) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(folder) ?? [] {
+        let path = "$folder/${e.name}"
+        if !e.name.ends_with(".blood") { scan(path, mut found) } else {
+            for line in (std.sys.Fs.read_text(path) ?? "").lines() { for w in deleting_in(line) { found.push("${path[4u64..]} $w") } }
+        }
+    }
+}
+
+test "every script that deletes, replaces or moves is on the list with a reason" {
+    provide { std.sys.SystemFs } {
+        let found: Vec<str> = []
+        scan("src", mut found)
+        assert found.len() > 0u64
+        let wrong: Vec<str> = []
+        let listed: Vec<str> = []
+        for line in DELETING.trim().lines() {
+            let p = line.split(" ")
+            let what = "${p[0u64]} ${p[1u64]}"
+            let n = [f.clone() for f in found if f == what].len()
+            if "$n" != p[2u64] { wrong.push("$what: $n times, not ${p[2u64]}") }
+            listed.push(what)
+        }
+        for f in found { if !listed.contains(f) { wrong.push("$f is not on the list") } }
+        assert std.text.join(wrong, "\n") == ""
+    }
+}
+
+test "renaming, moving and copying delete only what they made, and the original last" {
+    for os in [Os.Mac, .Linux] { for deal in [Deal.Rename, .Move, .Copy] {
+        let parts = filing_script(os, deal, "/a/x", "/b/x").split(" rm -")
+        for i in 1..parts.len() { assert parts[i].starts_with("f -- \"$$mark\"") || parts[i].starts_with("rf -- \"$$half\"") || parts[i].starts_with("f -- \"$$half\"") || (!(deal is .Copy) && i == parts.len() - 1u64 && parts[i].starts_with("rf -- \"$$from\"")) }
+    } }
+}

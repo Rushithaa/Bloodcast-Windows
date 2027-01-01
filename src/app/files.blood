@@ -1,0 +1,77 @@
+/// The user's own files in `~/.bloodcast`. One that is there but cannot be read, for example because it
+/// is not UTF-8, is reported and never written over.
+namespace bloodcast
+
+pub enum Loaded {
+    Missing
+    Ready(str)
+    Unreadable
+}
+
+/// Where `name` is, or `""` without a home folder.
+pub fn own_path(name: str) -> str needs { std.sys.Env } {
+    let dir = config_dir()
+    if dir.len() == 0u64 { "" } else { std.path.join(dir, name) }
+}
+
+/// `text` without the byte order mark that some editors start a file with.
+pub fn without_mark(text: str) -> str { if text.starts_with("\u{FEFF}") { text[3u64..].clone() } else { text.clone() } }
+
+priv fn load_path(path: str) -> Loaded needs { std.sys.Fs } {
+    let got: Option<str> = try std.sys.Fs.read_text(path)
+    if got is .Some(text) {
+        return .Ready(without_mark(text))
+    }
+    if std.sys.Fs.exists(path) ?? true { .Unreadable } else { .Missing }
+}
+
+pub fn load_own(name: str) -> Loaded needs { std.sys.Fs, std.sys.Env } {
+    let path = own_path(name)
+    if path.len() == 0u64 { .Missing } else { load_path(path) }
+}
+
+/// The file's text, or `""`. An unreadable file adds a line to `problems`.
+pub fn read_own(name: str, mut problems: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env } {
+    match load_own(name) {
+        .Ready(text) => text.clone()
+        .Missing => ""
+        .Unreadable => {
+            problems.push("$name can’t be read, so it is left alone")
+            ""
+        }
+    }
+}
+
+/// Replace the file in one step, so that it is never half written. Returns false when that failed, or
+/// when its present content could not be read and would be lost. A symlink stays one: the file it
+/// points to is replaced.
+pub fn write_own(name: str, text: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let path = own_path(name)
+    if path.len() == 0u64 || load_path(path) is .Unreadable { return false }
+    let made = try std.sys.Fs.make_dir_all(config_dir())
+    if made is .Err { return false }
+    let real: str = std.sys.Fs.resolve(path) ?? path
+    let wrote = try std.sys.write_text(real, text)
+    wrote is .Ok
+}
+
+/// Why nothing can be written into `folder`, which is found out by trying, or `None` when it can.
+pub fn refusal_in(folder: str) -> Option<std.sys.IoKind> needs { std.sys.Fs } {
+    if folder.len() == 0u64 { return .None }
+    let (pid, nonce) = std.sys.Fs.temp_seed(folder)
+    let some = std.path.join(folder, ".$pid-$nonce.room")
+    match try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(some), .CreateNew, 384u32) {
+        .Err(e) => .Some(e.kind),
+        .Ok(fd) => {
+            let wrote = try std.sys.Fs.write_all(fd, "\n".repeat(65536u64))
+            let closed = try std.sys.Fs.close(move fd)
+            let _ = try std.sys.Fs.remove_os(std.path.OsPath.from_str(some))
+            if wrote is .Err(e) { .Some(e.kind) } else if closed is .Err(e) { .Some(e.kind) } else { .None }
+        }
+    }
+}
+
+/// Create the file with `text` unless something is there already.
+pub fn seed_own(name: str, text: str) needs { std.sys.Fs, std.sys.Env } {
+    if load_own(name) is .Missing { let _ = write_own(name, text) }
+}

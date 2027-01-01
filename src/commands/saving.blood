@@ -1,0 +1,57 @@
+/// Files that an extension gets for the user: `save NAME` with `into FOLDER` puts one from the web into a folder that the user chose. It is
+/// always a new one, and the extension can neither see what is in there nor change it. And what its tools may read when they are locked in.
+namespace bloodcast
+
+/// Behind a folder that an extension needs: it only puts new files there.
+const SAVES: str = " save"
+
+/// Whether `name` can be the name of a file in a folder of the user's: no path, not hidden, and nothing that can't be seen.
+pub fn is_file_name(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 200u64 || name.starts_with(".") || name.trim() != name || name != one_line(name, 200u64) || name.contains("\u{200B}") { return false }
+    for i in 0..name.len() { if name.byte(i) < 32u8 || name.byte(i) == 47u8 || name.byte(i) == 127u8 || name.byte(i) == 58u8 { return false } }
+    true
+}
+
+/// Whether `e` may put new files into the folder `path`: one that it needs for that, or may write in, or one below it.
+pub fn may_save_in(e: Extension, path: str, home: str) -> bool {
+    let full = whole_path(path, home)
+    if full.split("/").any(|p| p == ".." || p == ".") || !is_place_for_files(full, home) { return false }
+    e.needs.any(|n| {
+        let f = std.text.strip_prefix(n, "folder ") ?? ""
+        let bare = std.text.strip_suffix(f, SAVES) ?? (std.text.strip_suffix(f, " write") ?? "")
+        let named = whole_path(if bare.starts_with("{") { set_folder(e, bare) } else { bare }, home)
+        named.starts_with("/") && (named == full || lies_in(full, named))
+    })
+}
+
+/// Whether files of the user's lie at `path`, and nothing that is started from there.
+priv fn is_place_for_files(path: str, home: str) -> bool { path.starts_with("/") && !is_all_files(path, home) && !starts_things(path, home) }
+
+priv fn whole_path(path: str, home: str) -> str {
+    let all = if path == "~" || path.starts_with("~/") { "$home${path[1u64..]}" } else { path.clone() }
+    while all.len() > 1u64 && all.ends_with("/") { all = all[0u64..all.len() - 1u64].clone() }
+    all
+}
+
+/// Where `path` leads once every link on the way is followed, if something is there.
+priv fn led_to(path: str) -> Option<str> needs { std.sys.Fs } { try { .Some(std.sys.Fs.resolve(path)?) } catch { std.sys.IoError { .. } => .None } }
+
+/// Where the file of `w` is put, or `None` when it may not be. Only what the user has done brings one: rows that are shown, or what runs by
+/// itself, leave nothing behind. A link is followed here, and where it leads has to be such a folder too.
+fn place_to_save(s: State, e: Extension, w: Want, t: Thinking) -> Option<str> needs { std.sys.Fs } {
+    if !(w.kind is .Fetch) || !is_file_name(w.save) || !t.parts.starts_with("do\0") || t.rests || w.parts.len() > 0u64 || !may_save_in(e, w.into, s.home) { return .None }
+    let .Some(real) = led_to(whole_path(w.into, s.home)) else { return .None }
+    let there = try std.sys.Fs.stat(real)
+    if !(there is .Ok(d) && d.kind is .Dir) { return .None }
+    let ours = std.sys.Fs.resolve(s.own_dir) ?? s.own_dir
+    let home = std.sys.Fs.resolve(s.home) ?? s.home
+    if is_place_for_files(real, home) && real != ours && !lies_in(real, ours) { .Some(real) } else { .None }
+}
+
+/// What a tool in the lock may use, `r` or `w` in front of each: what the program itself may, and the files that the user chose, with the
+/// two that a database has beside it.
+pub fn lock_for_tool(e: Extension, home: str, kept: str, chosen: Vec<str>) -> str {
+    let out = "w$kept\0${folders_for(e, home)}"
+    for f in chosen { if f.starts_with("/") && !f.contains("\0") { out.push("r$f\0r$f-wal\0r$f-shm\0") } }
+    out
+}

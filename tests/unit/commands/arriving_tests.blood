@@ -1,0 +1,83 @@
+namespace bloodcast
+
+priv const S: u64 = 1000000000
+
+priv fn one(id: str, name: str) -> str {
+    "extension $id\nname $name\nabout Draw\nversion 1.2.0\ncommand open $name\nfile macos-arm64 1000 ${"ab".repeat(32u64)} $id/run\nlicense MIT\nkind colors\n"
+}
+
+priv fn with_two() -> State {
+    let s = State { own_dir: "/private/example" }
+    s.market.catalog = read_market("${one("pens", "Pens")}${one("ink", "Ink")}", "macos-arm64") ?? Catalog {}
+    update(mut s, .SetMode(.Market))
+    s
+}
+
+priv fn put_in(mut s: State, id: str, version: str) {
+    s.extensions.retain(|x| x.id != id)
+    if read_extension(id, "name ${if id == "ink" { "Ink" } else { "Pens" }}\nversion $version\ncommand open Open\n") is .Some(e) {
+        e.from_market = true
+        s.extensions.push(e)
+    }
+}
+
+test "the ring of an extension closes with what has come, and only when it is in its place" {
+    let s = with_two()
+    begin_arriving(mut s, "ink")
+    assert still_comes(s, s.results[1]) && !is_arriving(s, s.results[0]) && spoken(s).contains("Pens")
+    mind_arriving(mut s, 500u64, S)
+    assert s.market.arriving.share > 0.4 && s.market.arriving.share < 0.5
+    // It never goes back, and what is here is not yet installed.
+    mind_arriving(mut s, 100u64, S)
+    assert s.market.arriving.share > 0.4
+    mind_arriving(mut s, 1000u64, S)
+    assert s.market.arriving.share < 1.0
+    end_arriving(mut s, true, false, 2u64 * S)
+    assert s.market.arriving.share == 1.0 && is_arriving(s, s.results[1]) && !still_comes(s, s.results[1])
+    mind_arriving(mut s, 1000u64, 3u64 * S)
+    assert is_arriving(s, s.results[1])
+    mind_arriving(mut s, 1000u64, 4u64 * S)
+    assert !is_arriving(s, s.results[1]) && s.market.arriving.id == ""
+}
+
+test "one that could not be installed shows no check mark" {
+    let s = with_two()
+    begin_arriving(mut s, "ink")
+    end_arriving(mut s, false, false, S)
+    assert !is_arriving(s, s.results[1]) && s.market.arriving.fresh.len() == 0u64
+}
+
+test "a row stays where it is when its extension was just installed or updated" {
+    let s = with_two()
+    s.sel = 1u64
+    begin_arriving(mut s, "ink")
+    put_in(mut s, "ink", "1.2.0")
+    end_arriving(mut s, true, false, S)
+    rebuild_around(mut s)
+    assert s.sel == 1u64 && s.results[1].title == "Ink" && s.results[1].section == s.results[0].section && s.results[1].note == "Installed"
+    // The next time it stands with the others.
+    s.market.arriving.fresh = []
+    rebuild_around(mut s)
+    assert s.results[0].title == "Ink" && s.results[0].section == "Installed"
+    put_in(mut s, "ink", "1.0.0")
+    put_in(mut s, "pens", "1.0.0")
+    rebuild(mut s)
+    let second = s.results[1].title.clone()
+    let id = if second == "Ink" { "ink" } else { "pens" }
+    begin_arriving(mut s, id)
+    put_in(mut s, id, "1.2.0")
+    end_arriving(mut s, true, true, S)
+    rebuild(mut s)
+    assert s.results[1].title == second && s.results[1].section == "Updates" && s.results[1].note == "Installed"
+}
+
+test "the row says it to who can't see the ring, and shows no word beside it" {
+    let s = with_two()
+    s.sel = 1u64
+    begin_arriving(mut s, "ink")
+    let row = list_id().child("glide").child("light")
+    let w = shown(s)
+    assert spoken(s) == "Ink, Loading…" && w.rect_of(row.child("ring")) is .Some(_) && w.rect_of(row.child("word")) is .None
+    end_arriving(mut s, true, false, S)
+    assert !spoken(s).contains("Loading")
+}

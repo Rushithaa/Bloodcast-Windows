@@ -1,0 +1,81 @@
+/// The next page of a long list. An extension says with `more` that there is one, and is asked for it when the user comes near the end
+/// of its rows. What is there already stays where it is.
+namespace bloodcast
+
+priv const MOST_FURTHER: u64 = 4000
+/// So many pages come while the user looks on without moving. Pages of one row each would go on for minutes.
+priv const MOST_UNSEEN: u64 = 10
+
+/// What is handed over for the next page.
+pub fn read_further(rest: str) -> str { if rest.len() > MOST_FURTHER { "" } else { unwritten(rest) } }
+
+/// The next page that is wanted now, as its program named it.
+pub fn wanted_further(s: State) -> str {
+    let v = s.extending.view
+    if v.anew.len() > 0u64 { return v.anew[0u64].more.clone() }
+    if s.extending.told.more.len() == 0u64 || s.extending.told.failed || (s.query.len() > 0u64 && !is_live(s)) { return "" }
+    let v = s.extending.view
+    if v.unseen >= MOST_UNSEEN && v.stood == s.sel && v.stood_at == s.scroll { return "" }
+    let near = list_end(s) - s.scroll - LIST_H < LIST_H || s.sel + 8u64 >= s.results.len()
+    if near { s.extending.told.more.clone() } else { "" }
+}
+
+/// Put the rows of `next` behind those of `told`, without what is there already. Returns whether there were any.
+priv fn append(mut told: Told, next: Told) -> bool {
+    let before = told.rows.len()
+    for r in next.rows {
+        if told.rows.len() >= MOST_EXTENDED { break }
+        if told.rows.any(|o| o.title == r.title && o.section == r.section && o.beside == r.beside && o.note == r.note && o.acts == r.acts) { continue }
+        told.rows.push(r.clone())
+    }
+    let some = told.rows.len() > before
+    told.more = if some && told.rows.len() < MOST_EXTENDED { next.more.clone() } else { "" }
+    some
+}
+
+/// Rows that are made anew after something was done are put back only once as many pages of them are there as before.
+fn begins_anew(mut s: State, told: Told, asked: str) -> bool {
+    if s.extending.view.pages == 0u64 || s.extending.answered != asked || told.more.len() == 0u64 || told.rows.len() == 0u64 { return false }
+    s.extending.view.left = s.extending.view.pages
+    s.extending.view.anew = [told.clone()]
+    true
+}
+
+/// Take the next page, which the program that was asked `asked` printed.
+fn take_further(mut s: State, asked: str, text: str, code: u64) {
+    if !is_extending(s) || is_asking(s) || s.extending.view.from_row is .Some(_) || asked != asked_of(s) || s.extending.answered != asked { return }
+    let next = read_told(text)
+    allow_pictures(s, mut next)
+    let words = if next.say.len() > 0u64 { next.say.clone() } else if code != 0u64 { not_finished(s) } else { "" }
+    if code != 0u64 { next.rows = [] }
+    s.dirty = true
+    if s.extending.view.anew.len() > 0u64 {
+        let anew = s.extending.view.anew.remove(0u64) ?? Told {}
+        let some = append(mut anew, next)
+        s.extending.view.left -= 1u64
+        if some && anew.more.len() > 0u64 && s.extending.view.left > 0u64 {
+            s.extending.view.anew = [anew]
+            return
+        }
+        s.extending.view.pages -= s.extending.view.left
+        s.extending.told = anew
+        show_extension_reply(mut s)
+    } else if append(mut s.extending.told, next) {
+        s.extending.view.pages += 1u64
+        s.extending.view.unseen = if s.extending.view.stood == s.sel && s.extending.view.stood_at == s.scroll { s.extending.view.unseen + 1u64 } else { 1u64 }
+        s.extending.view.stood = s.sel
+        s.extending.view.stood_at = s.scroll
+        // The rows before them are the same, so the selection is found by its number: two rows can look alike.
+        let at = s.sel
+        rebuild(mut s)
+        s.sel = at
+        normalize(mut s)
+    }
+    if words.len() > 0u64 {
+        if code != 0u64 { complain(mut s, words) } else { say(mut s, words) }
+        s.status_printed = next.say.len() > 0u64
+    }
+}
+
+/// What the program of `t` printed goes where it was wanted.
+fn heard_from(mut s: State, t: Thinking, text: str, code: u64) { if t.rests { heard_resting(mut s, t.extension, text, code) } else if t.further { take_further(mut s, t.asked, text, code) } else { take_told(mut s, t.asked, text, code, t.asked.len() == 0u64) } }

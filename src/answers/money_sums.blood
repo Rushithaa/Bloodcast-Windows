@@ -1,0 +1,104 @@
+/// Sums of amounts whose currency is written as a code or a word: `100 eur + 19%`, `100 lei + 50 lei`, `3 * 40 usd`.
+namespace bloodcast
+
+/// The currency whose name starts at `at` in `text`, where it ends, and whether it means something else as well. The longest name
+/// counts.
+priv fn money_at(text: str, at: u64) -> Option<(str, u64, bool)> {
+    let word = at
+    while word < text.len() && is_letter(text.byte(word)) { word += 1 }
+    if word > at && !MONEY_NAMES.contains("|${text[at..word]}") && !MONEY_NAMES.contains("|*${text[at..word]}") { return .None }
+    let best: Option<(str, u64, bool)> = .None
+    let end = at
+    for line in MONEY_NAMES.lines() {
+        let names = line.split("|")
+        for i in 2..names.len() {
+            // What means something else as well has to stand right after its number.
+            let shy = names[i].starts_with("*")
+            let name = if shy { names[i][1u64..].clone() } else { names[i].clone() }
+            let to = at + name.len()
+            if to <= end || to > text.len() || !text.is_char_boundary(to) { continue }
+            if text[at..to] != name || (is_letter(name.byte(name.len() - 1u64)) && to < text.len() && is_letter(text.byte(to))) { continue }
+            let before = text[0u64..at].trim_end()
+            if shy && !(before.len() > 0u64 && is_digit(before.byte(before.len() - 1u64))) { continue }
+            end = to
+            best = .Some((names[0].clone(), to, shy))
+        }
+    }
+    best
+}
+
+/// `query` with its currencies taken out, each time it names one, and which ones those are. With `rates`, amounts of the others are
+/// turned into the first one.
+priv fn without_money(query: str, rates: Rates) -> Option<(str, Vec<str>, u64)> {
+    let text = lower_word(plain(query))
+    let out = ""
+    let codes: Vec<str> = []
+    let times: u64 = 0
+    let known = false
+    // Where the last number began: a rate goes with it.
+    let number: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if is_digit(b) {
+            number = out.len()
+            while i < text.len() && (is_digit(text.byte(i)) || text.byte(i) == 46u8 || text.byte(i) == 44u8) {
+                out.push(text[i..i + 1u64])
+                i += 1
+            }
+            continue
+        }
+        let starts = b >= 128u8 || b == 36u8 || (is_letter(b) && (i == 0u64 || !is_letter(text.byte(i - 1u64))))
+        if starts && text.is_char_boundary(i) {
+            if money_at(text, i) is .Some((code, end, shy)) {
+                times += 1
+                known = known || !shy
+                if !codes.contains(code) { codes.push(code.clone()) }
+                if code != codes[0] {
+                    // $5 has its number behind it, and 5 usd before.
+                    let a = rates.of(codes[0])?
+                    let c = rates.of(code)?
+                    let rate = "(${format_value(a.per_euro / c.per_euro)})"
+                    let before = out.trim_end()
+                    if before.len() > 0u64 && is_digit(before.byte(before.len() - 1u64)) { out = "${out[0u64..number]}(${out[number..].trim()} * $rate)" } else { out.push("$rate * ") }
+                }
+                i = end
+                continue
+            }
+        }
+        let next = i + 1u64
+        while next < text.len() && !text.is_char_boundary(next) { next += 1 }
+        out.push(text[i..next])
+        i = next
+    }
+    // 1 + 1 top is no sum of Tongan money.
+    if codes.len() == 0u64 || (!known && times == 1u64 && !text.contains("%") && (text.contains("+") || text.contains("-"))) { .None } else { .Some((out.trim(), codes, times)) }
+}
+
+/// What such a sum comes to, and in which currency: `""` for money divided by money. A sum of several needs `rates`.
+pub fn coded_sum(query: str, rates: Rates) -> Option<(f64, str, bool)> {
+    let q = worded_signs(unasked(plain_marks(query)))
+    if q.len() > MAX_ASKED || !has_digit(q) || !["+", "-", "*", "/", "%", "x"].any(|c| q.contains(c)) { return .None }
+    let (rest, codes, times) = without_money(q, rates)?
+    // Money times money is nothing.
+    if times > 1u64 && !["+", "-", "/", "%"].any(|c| q.contains(c)) { return .None }
+    // An amount alone is one, and no sum.
+    if is_amount(rest.trim()) || (times == 1u64 && range_ends(rest.trim()) is .Some(_)) { return .None }
+    // 1.45 eur/l * 50 l
+    let v = sum_of(rest) ?? (if codes.len() == 1u64 && times == 1u64 { priced(rest)? } else { return .None })
+    let share = times > 1u64 && rest.contains("/") && !rest.contains("+") && !rest.contains("-")
+    .Some((v, if share { "" } else { codes[0].clone() }, codes.len() > 1u64))
+}
+
+/// `€119`, and `€33.33` where there are cents.
+pub fn sum_text(v: f64, code: str) -> str {
+    let text = "${exchanged_text(v, code)} "
+    text.replace(".000 ", " ").replace(".00 ", " ").trim()
+}
+
+/// The answer to it, for one currency.
+pub fn coded_answer(query: str) -> Option<Answer> {
+    let (v, code, _) = coded_sum(query, Rates {})?
+    let text = if code.len() == 0u64 { grouped(format_value(tidy(v))) } else { sum_text(v, code) }
+    .Some(paid(text, "", text))
+}

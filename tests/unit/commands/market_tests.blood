@@ -1,0 +1,403 @@
+namespace bloodcast
+
+priv const TEST_SITE: str = "macos-arm64"
+priv const TEST_FILE: str = "file macos-arm64 124000 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef pens/run\n"
+priv const PENS: str = "name Pens\nabout Draw in ink\nversion 1.2.3\nicon contrast\nsetting width Width\nkind text\ncommand draw Draw\nwords fountain\n"
+priv const INK: str = "name Ink\nversion 1.0.0\nneeds internet ink.example.org\nneeds clipboard\nneeds selection\nneeds folder ~/Paint write\nneeds app Editor\nneeds tool draw\ncommand fill Fill\n"
+
+priv fn market_test_list() -> str { "extension pens\n$PENS${TEST_FILE}license First\\nSecond\nkind design\nextension ink\n$INK${TEST_FILE}license MIT\nkind tools\n" }
+
+/// How many entries of a list can be offered.
+priv fn market_count(list: str) -> u64 { (read_market(list, TEST_SITE) ?? Catalog {}).entries.len() }
+
+priv fn in_market() -> State {
+    let s = State { own_dir: "/private/example" }
+    s.market.catalog = read_market(market_test_list(), TEST_SITE) ?? Catalog {}
+    update(mut s, .SetMode(.Market))
+    assert s.results.len() == 2u64
+    s
+}
+
+test "market accepts only one manifest and at most one file per system" {
+    let list = market_test_list()
+    let c = read_market(list, TEST_SITE) ?? Catalog {}
+    assert c.entries.len() == 2u64 && c.entries[0].manifest == PENS && c.entries[0].license == "First\nSecond"
+    assert c.entries[1].bytes == 124000u64 && c.entries[1].path == "pens/run"
+    assert read_market(list.replace("icon contrast", "icon M3 8h10M8 3v10"), TEST_SITE) is .Some(_)
+    assert market_count(list.replace("icon contrast", "icon M3 8<script>")) == 1u64
+    let other = list.replace(TEST_FILE, "$TEST_FILE${TEST_FILE.replace(TEST_SITE, "linux-arm64").replace("pens/run", "linux/pens")}")
+    assert (read_market(other, "linux-arm64") ?? Catalog {}).entries[0].path == "linux/pens"
+    assert (read_market(other, "linux-x64") ?? Catalog {}).entries.len() == 0u64
+    // One that is only a recipe is the same on every system, and nothing else may say so.
+    let recipe = list.replace(TEST_SITE, "any").replace("pens/run", "pens/recipe.txt")
+    for site in ["linux-arm64", "macos-x64"] { assert (read_market(recipe, site) ?? Catalog {}).entries.any(|e| e.path == "pens/recipe.txt") }
+    assert market_count(list.replace(TEST_SITE, "any")) == 0u64 && market_count(list.replace("pens/run", "pens/recipe.txt")) == 0u64
+    for path in ["/absolute", "bin//run", "x/.", "bin/", "bin/../other", "a\\b", "https://outside", "%2e%2e/file", "bin?x", "#fragment", "x\0y", ""] {
+        assert market_count(list.replace("pens/run", path)) == 0u64
+    }
+    for bad in ["", "extension pens\n\nextension pens\n", list.replace("extension ink", "extension ../ink"), list.replace("license MIT", "license ${"x".repeat(134000u64)}")] {
+        assert read_market(bad, TEST_SITE) is .None
+    }
+    // These say nothing about where the next one begins, or could be taken for another.
+    for bad in ["extension", "extension a\n", "extension ../bad\n", "extension é\n", list.repeat(2u64), list.replace("name Ink", "name Ink\0name New")] {
+        assert market_count(bad) == 0u64
+    }
+    // Wrong in both, or in one: that one alone is left out.
+    for bad in [list.replace(TEST_FILE, "$TEST_FILE$TEST_FILE"), list.replace("124000", "99999999999999999999"), list.replace("124000", "0"), list.replace("abcdef", "abcdez")] {
+        assert market_count(bad) == 0u64
+    }
+    for bad in [list.replace("needs clipboard", "needs something"), list.replace("kind design", "kind a/b"), list.replace("command fill Fill", "command fill Fill\nneeds clipboard"), list.replace("command fill Fill", "command .. Fill"), list.replace("name Ink", "\n".repeat(256u64)), list.replace("icon contrast", "icon /tmp/file")] {
+        assert market_count(bad) == 1u64
+    }
+}
+
+priv fn below(text: str, key: str) -> str { signed_part(std.bytes.of_str(text).view_of(), key) ?? "none" }
+
+test "a list counts only with its signature" {
+    // Made with the test key of make.py, beside the app.
+    let seal = "ffb43b9bac9018f673f1302eb832b314efc8324edf1d529f2e70005e2aeebd4fd6542950092e8640308b3d5310e00acb9ca58358d3cb6423504276ac9775ac0b"
+    let key = "76fed23a0d8fd6b3431c1e3e6029c4570ce1a7255496604278f203f12a37da20"
+    assert below("signed $seal\nterms x\n", key) == "terms x\n"
+    for bad in ["terms x\n", "signed $seal\nterms y\n", "signed $seal\nterms x\n\n", "signed $seal terms x\n", "signed 0${seal[1u64..]}\nterms x\n", "signed \nterms x\n", "signed ${"0".repeat(128u64)}\nterms x\n", "signed ${"zz".repeat(64u64)}\nterms x\n", ""] { assert below(bad, key) == "none" }
+    assert below("signed $seal\nterms x\n", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a") == "none" && below("signed $seal\nterms x\n", "") == "none"
+}
+
+test "the marketplace offers nothing that runs anything or gets all files" {
+    let list = market_test_list()
+    for bad in ["needs tool bash", "needs tool python3", "needs folder ~ write", "needs folder ~", "needs folder /Users/jo/", "needs folder /"] { assert market_count(list.replace("needs tool draw", bad)) == 1u64 }
+    for ok in ["needs tool git", "needs folder ~/Ink"] { assert market_count(list.replace("needs tool draw", ok)) == 2u64 }
+}
+
+test "terms that many share stand once in the list" {
+    let list = "terms You may\\nshare it\n${market_test_list().replace("license MIT", "license By Ink\\n{terms}")}"
+    let c = read_market(list, TEST_SITE) ?? Catalog {}
+    assert c.entries.len() == 2u64 && terms_of(c, c.entries[1]) == "By Ink\nYou may\nshare it" && terms_of(c, c.entries[0]) == "First\nSecond"
+    assert read_market("terms\n$list", TEST_SITE) is .None && read_market("terms You may", TEST_SITE) is .None
+}
+
+test "market opens from the search and narrows by command words or kind" {
+    for q in ["extensions", "store", "marketplace", "add-on", "plugin"] {
+        let s = State {}
+        update(mut s, .SetQuery(q.clone()))
+        let at = s.results.find_index(|r| r.action == Action.Go(Mode.Market)) ?? s.results.len()
+        assert at < s.results.len()
+        activate_at(mut s, at)
+        assert s.mode is .Market && s.query == "" && market_empty(s) == "No results"
+    }
+    let s = in_market()
+    update(mut s, .OpenFilter)
+    assert s.menu.items.len() == 3u64
+    update(mut s, .Pick(1u64))
+    assert s.only == "design" && s.results.len() == 1u64
+    update(mut s, .SetQuery("fountain"))
+    assert s.results.len() == 1u64 && s.results[0].title == "Pens"
+    update(mut s, .ActivateSelected)
+    assert s.market.review is .None && s.market.pending == [(0u64, false)]
+}
+
+test "market shows every permission before installation and goes back to the same search" {
+    let s = in_market()
+    update(mut s, .SetQuery("fill"))
+    update(mut s, .ActivateSelected)
+    assert s.market.pending.len() == 0u64 && s.market.review == .Some(1u64) && !has_filter(s)
+    assert s.results.len() == 9u64 && s.results[0].title == "Cancel" && s.results[2].title == "It can do everything you can" && s.results[3].title == "ink.example.org" && s.results[6].note == "Read and change files"
+    update(mut s, .ActivateSelected)
+    assert s.market.pending.len() == 0u64 && s.market.review is .None && s.query == "fill"
+    update(mut s, .ActivateSelected)
+    update(mut s, .Back)
+    assert s.market.review is .None && s.query == "fill"
+    update(mut s, .ActivateSelected)
+    activate_at(mut s, 1u64)
+    assert s.market.pending == [(1u64, false)] && s.market.review is .None
+}
+
+test "market keeps updates first, asks for new access and confirms removal with Cancel selected" {
+    let s = in_market()
+    let .Some(pens) = read_extension("pens", PENS) else {
+        assert false
+        return
+    }
+    let .Some(old) = read_extension("ink", INK.replace("1.0.0", "0.9.0").replace("needs clipboard", "")) else {
+        assert false
+        return
+    }
+    s.extensions = [pens, old]
+    rebuild(mut s)
+    // One that somebody made is theirs, even if the marketplace has a newer one of that name.
+    assert s.results.all(|r| r.section == "Installed" && r.note == "Installed")
+    s.extensions[1].from_market = true
+    rebuild(mut s)
+    assert s.results[0].section == "Updates" && s.results[1].section == "Installed"
+    update(mut s, .OpenActions)
+    assert s.menu.items.len() == 4u64 && s.menu.items[1].label == "Update"
+    update(mut s, .Pick(3u64))
+    assert s.menu.asks && s.menu.sel == 0u64 && s.menu.items[0].label == "Cancel" && s.menu.title == "Remove ${s.results[0].title} with its files, settings and secrets?"
+    update(mut s, .Pick(0u64))
+    assert s.action is .None
+    update(mut s, .OpenActions)
+    update(mut s, .Pick(3u64))
+    update(mut s, .Pick(1u64))
+    assert s.action == Action.Trash("/private/example/extensions/ink")
+    update(mut s, .OpenActions)
+    update(mut s, .Pick(1u64))
+    assert s.market.review == .Some(1u64) && s.market.pending.len() == 0u64
+    update(mut s, .Back)
+    s.extensions[1].needs.push("clipboard")
+    update(mut s, .OpenActions)
+    update(mut s, .Pick(1u64))
+    assert s.market.pending == [(1u64, false)] && s.market.review is .None
+    update(mut s, .ActivateSelected)
+    assert is_extending(s) && extension_place(s).command == "fill"
+}
+
+test "an update that signs in elsewhere asks first" {
+    let text = "name Ink\nversion 1.0.0\nneeds internet api.example.org\nsetting account Account\nkind account\nsign-in https://accounts.example.org/in\ntokens https://api.example.org/token\nclient abc\ncommand fill Fill\n"
+    let s = in_market()
+    s.market.catalog = read_market("extension ink\n${text.replace("accounts.example.org", "accounts.examp1e.org").replace("1.0.0", "1.1.0")}${TEST_FILE}license MIT\nkind tools\n", TEST_SITE) ?? Catalog {}
+    if read_extension("ink", text) is .Some(e) {
+        e.from_market = true
+        s.extensions = [e]
+    }
+    rebuild(mut s)
+    choose_offer(mut s, 0u64, .Choose)
+    assert s.market.review == .Some(0u64) && s.market.pending.len() == 0u64
+}
+
+test "market groups interleaved entries and never offers an older version" {
+    let s = in_market()
+    let third = "extension pencil\n$PENS${TEST_FILE}license MIT\nkind design\n"
+    s.market.catalog = read_market("${market_test_list()}$third", TEST_SITE) ?? Catalog {}
+    rebuild(mut s)
+    assert s.results.len() == 3u64 && s.results[0].section == "Design" && s.results[1].section == "Design"
+    let .Some(e) = read_extension("pens", PENS.replace("1.2.3", "1.2.4")) else {
+        assert false
+        return
+    }
+    s.extensions = [e]
+    rebuild(mut s)
+    assert s.results[0].section == "Installed"
+    update(mut s, .OpenActions)
+    assert !s.menu.items.any(|m| m.label == "Update")
+    update(mut s, .CloseMenu)
+    market_removed(mut s, "/private/example/extensions/pens")
+    rebuild(mut s)
+    assert s.extensions.len() == 0u64 && s.results[0].section == "Design"
+}
+
+test "market shows the site and folder from settings and asks again if the site changes" {
+    let manifest = "name Pens\nversion 1.2.3\nneeds internet {host}\nneeds folder {docs} write\nsetting host Server\nkind site\nstart https://new.example.org/docs\nsetting docs Notes\nkind folder\nstart ~/Writing\ncommand draw Draw\n"
+    let list = market_test_list().replace(PENS, manifest)
+    assert market_count(list.replace("kind site", "kind secret")) == 1u64
+    let s = in_market()
+    s.market.catalog = read_market(list, TEST_SITE) ?? Catalog {}
+    let .Some(old) = read_extension("pens", manifest.replace("1.2.3", "1.2.2").replace("new.example", "old.example")) else {
+        assert false
+        return
+    }
+    old.from_market = true
+    s.extensions = [old]
+    rebuild(mut s)
+    update(mut s, .OpenActions)
+    update(mut s, .Pick(1u64))
+    assert s.market.review == .Some(0u64) && s.market.pending.len() == 0u64
+    assert s.results[2].title == "new.example.org" && s.results[3].title == "~/Writing"
+}
+
+test "market rejects malformed bytes and caps the catalog, permissions and kinds" {
+    let invalid: Vec<u8> = [255u8, 254u8, 192u8, 128u8]
+    assert market_index(invalid.view_of(), 1u64) == 0u64
+    let list = market_test_list()
+    assert read_market("extension a\n${"x".repeat(16777216u64)}", TEST_SITE) is .None
+    assert market_count(list.replace("needs clipboard", "needs clipboard\n".repeat(33u64))) == 1u64
+    let kinds = ""
+    for i in 0..11 { kinds.push("extension pens-$i\n$PENS${TEST_FILE}license MIT\nkind group-$i\n") }
+    let many = read_market(kinds, TEST_SITE) ?? Catalog {}
+    assert many.entries.len() == 11u64 && many.groups.len() == 1u64 && many.groups[0].1 == "Tools"
+    // Truncation anywhere in the first file descriptor must fail without indexing a missing field.
+    let prefix = "extension pens\n$PENS"
+    for i in 0..TEST_FILE.len() {
+        assert market_count("$prefix${TEST_FILE[0u64..i]}") == 0u64
+    }
+}
+
+test "market asks a site again after four hours, and soon after it could not be reached" {
+    assert next_asking(100000, 0, false) == 114400 && next_asking(100000, 99000, false) == 113400
+    assert next_asking(100000, 200000, false) == 114400 && next_asking(100000, 99000, true) == 100030
+}
+
+test "market without a match says so while the site can't be reached" {
+    let s = in_market()
+    s.market.place = "https://example.org"
+    s.market.failed = true
+    assert market_empty(s) == "No results"
+    s.market.catalog = Catalog {}
+    assert market_empty(s) == "Unavailable"
+}
+
+test "market finds several words in any order, those of a name first" {
+    let s = in_market()
+    let other = "extension notes\nname Notes\nabout A draw of ink for pens\nversion 1.0.0\ncommand open Notes\n${TEST_FILE}license MIT\nkind text\n"
+    let named = "extension red\nname Red Ink Pens\nversion 1.0.0\ncommand open Open\n${TEST_FILE}license MIT\nkind text\n"
+    s.market.catalog = read_market("$other${market_test_list()}$named", TEST_SITE) ?? Catalog {}
+    update(mut s, .SetQuery("Pens  Ink"))
+    assert s.results.len() == 3u64 && s.results[0].title == "Red Ink Pens"
+    update(mut s, .SetQuery("pens nothing"))
+    assert s.results.len() == 0u64
+}
+
+test "market permissions hide nothing" {
+    for need in ["internet evil.example\u{202E}moc.elppa", "folder ~/Notes\u{2066} write", "tool git\u{200B}", "app Finder\u{7F}"] {
+        assert permission(Extension { id: "x", name: "X" }, need) is .None
+    }
+    assert permission(Extension { id: "x", name: "X" }, "app Café") is .Some(_)
+}
+
+test "an old list can't be shown again" {
+    let list = market_test_list()
+    let c = read_market("made 1767000000\nterms You may\n$list", TEST_SITE) ?? Catalog {}
+    assert c.made == 1767000000 && c.terms == "You may" && c.entries.len() == 2u64
+    assert (read_market(list, TEST_SITE) ?? Catalog {}).made == 0 && read_market("made\n$list", TEST_SITE) is .None && read_market("made x\n$list", TEST_SITE) is .None
+    assert is_new_enough(5, "") && is_new_enough(0, "") && is_new_enough(5, "5\n") && is_new_enough(6, "5\n") && !is_new_enough(4, "5\n") && !is_new_enough(0, "5\n")
+}
+
+test "an update ends signing in to where the older one led" {
+    for (id, step) in [("ink", SignStep.Cancelled), ("pens", SignStep.Waits)] {
+        let s = in_market()
+        s.delivery.signing = Signing { extension: "ink", account: "account", step: .Waits }
+        stop_signing_in(mut s, id)
+        assert s.delivery.signing.step == step
+    }
+    let s = in_market()
+    stop_signing_in(mut s, "")
+    assert s.delivery.signing.step is .Idle
+}
+
+test "a list from a clock that is ahead does not keep out those that come after it" {
+    provide { std.sys.MemFs } {
+        let s = State { own_dir: "/home/tester/.bloodcast" }
+        let _ = try std.sys.Fs.make_dir_all(s.own_dir)
+        assert may_show(s, Catalog { made: 9000000000 }, 1767000000) && !may_show(s, Catalog { made: 1766900000 }, 1767000000)
+        assert may_show(s, Catalog { made: 1767100000 }, 1767100000) && !may_show(s, Catalog { made: 1767000000 }, 1767100000)
+    }
+}
+
+test "an update that was cut off is ended before a secret goes to another site" {
+    provide { std.sys.MemFs } {
+        let old = "name Ink\nneeds internet *.example.org\nneeds internet else.example\nsetting token Token\nkind secret\nsite a.example.org\ncommand fill Fill\n"
+        let new = old.replace("site a.example.org", "site else.example")
+        for (about, left, kept) in [(new.clone(), "ink\n$old", ""), (old.clone(), "ink\n$old", "token T\n"), (new.clone(), "", "token T\n"), (new.clone(), "../ink\n$old", "token T\n")] {
+            let s = State { own_dir: "/home/tester/.bloodcast" }
+            let _ = try std.sys.Fs.make_dir_all("${s.own_dir}/extensions/ink")
+            let _ = try std.sys.Fs.make_dir_all("${s.own_dir}/secrets")
+            let _ = try std.sys.write_text("${s.own_dir}/extensions/ink/about.txt", about)
+            let _ = try std.sys.write_text("${s.own_dir}/secrets/ink.txt", "token T\n")
+            let _ = try std.sys.write_text("${s.own_dir}/extension-update.txt", left)
+            let e = read_extension("ink", about) ?? Extension { id: "", name: "" }
+            read_settings(mut e, "", "token T\n")
+            s.extensions = [e]
+            settle_left(mut s)
+            assert load_text("${s.own_dir}/secrets/ink.txt") == kept && s.extensions.len() == 1u64 && (s.extensions[0].settings[0].value.len() > 0u64) == (kept.len() > 0u64)
+            assert load_text("${s.own_dir}/extension-update.txt") == ""
+        }
+    }
+}
+
+test "an extension whose settings could not be saved is not called installed" {
+    provide { std.sys.MemFs } {
+        let s = in_market()
+        s.extensions = [read_extension("pens", PENS) ?? Extension { id: "", name: "" }]
+        tell_installed(mut s, "pens", false, true)
+        assert s.status_bad && !s.status.contains("Installed") && s.notice == ""
+        tell_installed(mut s, "pens", false, false)
+        assert s.notice == s.status
+        tell_installed(mut s, "pens", true, true)
+        assert !s.status_bad && s.status.starts_with("Installed “")
+        tell_installed(mut s, "ink", true, true)
+        assert s.status_bad && s.status.contains("“ink”")
+    }
+}
+
+test "an update begins only when what was before can be kept" {
+    provide { std.sys.MemFs, Native } {
+        let s = in_market()
+        // Nobody may write there.
+        s.own_dir = "/dev/null/bloodcast"
+        s.extensions = [read_extension("pens", PENS) ?? Extension { id: "", name: "" }]
+        start_install(mut s, s.market.catalog.entries.find_index(|o| o.id == "pens") ?? 9u64, true)
+        // That it could not be saved is told outside. "Could not install" would mean that it had begun.
+        assert s.market.work is .Idle && s.market.changing == "" && s.status == ""
+    }
+}
+
+test "a list that is old says so, once no newer one could be had" {
+    let s = in_market()
+    s.market.place = "https://lists.example"
+    s.market.catalog.made = 1767000000
+    s.now = 1767000000 + 30 * 86400
+    assert old_list(s) == "" && !key_hints(s).any(|h| h.1.starts_with("The list is"))
+    s.now += 86400
+    // The one who makes it has made no newer one.
+    assert old_list(s) == ""
+    s.market.failed = true
+    assert old_list(s) == "The list is 31 days old" && key_hints(s).any(|h| h.1.starts_with("The list is"))
+    // One is on its way, or it is from this Mac, or it does not say when it was made.
+    s.market.work = .Fetch
+    assert old_list(s) == ""
+    s.market.work = .Idle
+    s.market.place = "/private/example/lists"
+    assert old_list(s) == ""
+    s.market.place = "https://lists.example"
+    s.market.catalog.made = 0
+    assert old_list(s) == ""
+    s.market.catalog.made = 1767000000
+    update(mut s, .SetMode(.All))
+    assert old_list(s) == ""
+}
+
+priv fn needing(need: str) -> str {
+    "extension red\nname Red\nversion 1.0.0\nneeds $need\ncommand open Open\n${TEST_FILE.replace(TEST_SITE, "any").replace("pens/run", "red/recipe.txt")}license MIT\nkind text\n"
+}
+
+test "Linux is not offered what needs a Mac" {
+    for need in ["app Finder", "folder ~/Library/Application Support/Red", "tool pmset", "tool shortcuts"] {
+        assert (read_market(needing(need), "linux-x64") ?? Catalog {}).entries.len() == 0u64 && (read_market(needing(need), TEST_SITE) ?? Catalog {}).entries.len() == 1u64
+    }
+    for need in ["clipboard", "internet example.org", "folder ~/Documents", "tool git"] { assert (read_market(needing(need), "linux-x64") ?? Catalog {}).entries.len() == 1u64 }
+    let said = needing("clipboard").replace("needs clipboard", "only macos\nneeds clipboard")
+    assert (read_market(said, "linux-x64") ?? Catalog {}).entries.len() == 0u64 && (read_market(said, TEST_SITE) ?? Catalog {}).entries.len() == 1u64
+}
+
+test "a second extension waits until the first is installed" {
+    let s = in_market()
+    s.market.work = .Install
+    s.market.changing = "pens"
+    // The same one is not installed twice.
+    activate_at(mut s, 0u64)
+    assert s.market.pending.len() == 0u64
+    activate_at(mut s, 1u64)
+    activate_at(mut s, 1u64)
+    assert s.market.pending == [(1u64, false)] && s.market.review is .None
+    // Its row shows that it is on its way.
+    begin_arriving(mut s, "pens")
+    assert still_comes(s, s.results[0]) && still_comes(s, s.results[1])
+    end_arriving(mut s, true, false, 1u64)
+    assert !still_comes(s, s.results[0]) && is_arriving(s, s.results[0]) && still_comes(s, s.results[1])
+}
+
+test "Bloodcast does not start anew while an extension waits for another" {
+    let s = in_market()
+    assert may_rest(s)
+    s.market.pending = [(0u64, false)]
+    assert !may_rest(s)
+}
+
+
+test "an install that failed names the extension and why it is known" {
+    provide { std.sys.MemFs } {
+        let s = in_market()
+        assert install_failure(s, "pens", -2i64) == "“Pens” failed: Could not reach ${host_of(s.market.place)}"
+        assert install_failure(s, "pens", -3i64) == "“Pens” failed: The file is damaged"
+        assert install_failure(s, "pens", 0i64) == "“Pens” failed: Could not install the extension"
+        assert install_failure(s, "gone", -3i64) == "“gone” failed: The file is damaged"
+    }
+}

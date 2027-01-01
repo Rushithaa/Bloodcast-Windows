@@ -1,0 +1,69 @@
+/// Pictures that an extension looks at or has copied smaller or of another kind (native/altered.h). It names one that the user chose, one in
+/// a folder that it needs, or one of its own. The copy is always a new file: in `kept/`, or next to the original, which nothing ever replaces.
+namespace bloodcast
+
+priv const FORMATS: [str; 5] = ["jpeg", "png", "heic", "tiff", "gif"]
+
+/// What is to be made of a picture. Without `save` or `beside` it is only looked at.
+@derive(Eq)
+pub struct Altering {
+    /// It becomes no larger than this, or stays as it is for 0.
+    pub wide: u64 = 0
+    pub high: u64 = 0
+    /// One of `FORMATS`, or `""` for the one that it has.
+    pub format: str = ""
+    pub quality: u64 = 85
+    /// What stands behind the name of the copy next to it: `Small` for `Photo Small.jpg`.
+    pub beside: str = ""
+}
+
+/// Take a line about what is made of the picture. Returns false for one that is not.
+fn read_altering(mut a: Altering, word: str, said: str) -> bool {
+    let (first, second) = word_and_text(said)
+    match word {
+        "fit" => {
+            a.wide = std.num.min(std.num.parse_u64(first) ?? 0u64, 30000u64)
+            a.high = if second.len() > 0u64 { std.num.min(std.num.parse_u64(second) ?? 0u64, 30000u64) } else { a.wide }
+        }
+        "format" => a.format = if said == "jpg" { "jpeg" } else { said.clone() }
+        "quality" => a.quality = std.num.clamp(std.num.parse_u64(said) ?? 85u64, 1u64, 100u64)
+        "beside" => a.beside = said.clone()
+        _ => return false
+    }
+    true
+}
+
+/// Whether what is wanted of a picture can be done at all.
+fn alters_well(e: Extension, w: Want) -> bool {
+    let a = w.altering
+    e.needs.contains("images") && (a.format.len() == 0u64 || FORMATS.any(|f| f == a.format)) && !(w.save.len() > 0u64 && a.beside.len() > 0u64) && !a.beside.contains("/") && !a.beside.contains("\0") && !a.beside.contains("\n") && a.beside.len() <= 60u64
+}
+
+/// Whether `e` may put a new file next to `path`: it may write in that folder, or the user chose that one and did something with it. Only to
+/// look at what is there leaves nothing behind.
+priv fn may_write_beside(e: Extension, path: str, home: str, t: Thinking) -> bool {
+    if t.files.contains(path) && t.parts.starts_with("do\0") && !t.rests { return true }
+    let full = if path.starts_with("~/") { "$home${path[1u64..]}" } else { path.clone() }
+    folders_for(e, home).split("\0").any(|f| f.len() > 2u64 && f.starts_with("w") && lies_in(full, f[1u64..].clone()))
+}
+
+fn lies_in(path: str, folder: str) -> bool {
+    let long = if folder.ends_with("/") { folder.len() - 1u64 } else { folder.len() }
+    path.len() > long + 1u64 && path[0u64..path.floor_char_boundary(long)] == folder[0u64..long] && path.byte(long) == 47u8
+}
+
+/// The parts for `Native.talk_image`, or `None` when `e` may not have that.
+pub fn altering_parts(s: State, e: Extension, w: Want, t: Thinking) -> Option<str> {
+    let own = "${s.own_dir}/extensions/${e.id}"
+    let (folder, way) = place_to_send(e, w.what, s.home, own, t.files)?
+    let a = w.altering
+    let (to, name, new) = if a.beside.len() > 0u64 {
+        if !may_write_beside(e, w.what, s.home, t) { return .None }
+        let full = "$folder/$way"
+        let file = file_name(full)
+        let dot = std.text.rfind(file, ".") ?? file.len()
+        // A dot at the start hides a file, and is no end of its name.
+        (parent_of(full), "${file[0u64..if dot == 0u64 { file.len() } else { dot }]} ${a.beside}", "new")
+    } else if w.save.len() > 0u64 { ("$own/kept", w.save.clone(), "") } else { ("", "", "") }
+    .Some("$folder\0$way\0$own\0${a.wide}\0${a.high}\0${a.format}\0${a.quality}\0$to\0$name\0$new\0")
+}

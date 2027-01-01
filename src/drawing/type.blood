@@ -1,0 +1,23 @@
+/// The letters of Bloodcast, by what the words are for. `native/type.inc` says what each looks like.
+namespace bloodcast
+
+/// What is read, typed or pressed.
+pub const TYPE_TEXT: u8 = 16u8
+/// What stands beside something, small and quiet. Its digits are all as wide, so that a timer does not shake.
+pub const TYPE_NOTE: u8 = 17u8
+/// The name of a row.
+pub const TYPE_TITLE: u8 = 18u8
+/// What a part of a list or page is called.
+pub const TYPE_LABEL: u8 = 19u8
+/// Large titles and answers.
+pub const TYPE_LARGE: u8 = 20u8
+/// What is written on a key.
+pub const TYPE_KEY: u8 = 21u8
+/// The name of Bloodcast and the number of a version, on their own pages.
+pub const TYPE_NAME: u8 = 22u8
+
+/// Give the window these letters, again after another language was chosen. Linux has its own for them already.
+fn set_type(mut sh: ui.Window, os: Os) needs { ui.WindowHost } {
+    if os is .Linux { return }
+    for face in TYPE_TEXT..TYPE_NAME + 1u8 { let _ = sh.font(face, "Bloodcast ${face - TYPE_TEXT}", 0u8) }
+}

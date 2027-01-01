@@ -1,0 +1,104 @@
+namespace bloodcast
+
+priv const TO_LEFT: i32 = ui.engine.HOST_KEY_LEFT
+priv const TO_RIGHT: i32 = ui.engine.HOST_KEY_RIGHT
+
+priv fn open_on(s: State) -> PaletteWindow needs { ui.WindowHost } {
+    let sh = ui.Window.open(WIN_W, WIN_H, "probe", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    PaletteWindow { sh, w: shown(s), ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), pinned: false, visible: true }
+}
+
+priv fn press_key(mut p: PaletteWindow, mut s: State, mods: u32, key: i32) needs { ui.WindowHost, Native, std.sys.Clock } {
+    let _ = p.sh.post_event(ui.engine.EV_KEY, mods, key, 0)
+    let _ = p.listen(mut s, 0u64)
+}
+
+/// Where the cursor is after `keys`, with `text` typed.
+priv fn cursor_after(text: str, keys: [(u32, i32)]) -> Vec<u32> needs { ui.WindowHost, Native, std.sys.Clock } {
+    let s = State { os: .Mac, headless: true, sandbox: true }
+    let p = open_on(s)
+    let _ = p.listen(mut s, 0u64)
+    p.w.input_with(mut s, ui.Input.Commit { text: text.clone() }, draw, on_msg)
+    let out: Vec<u32> = []
+    for k in keys {
+        press_key(mut p, mut s, k.0, k.1)
+        out.push(if p.w.eph.caret is .Some(c) { c.at } else { 999u32 })
+    }
+    p.sh.close()
+    out
+}
+
+test "the arrows move the cursor to where they point, in Hebrew and Arabic too" {
+    provide { ui.WindowHost, Native, std.sys.Clock.Test } {
+        // The last letter is on the left.
+        assert cursor_after("שלום", [(0u32, TO_LEFT), (0u32, TO_RIGHT), (0u32, TO_RIGHT), (0u32, TO_LEFT), (1u32, TO_RIGHT), (1u32, TO_LEFT)]) == [8u32, 6, 4, 6, 0, 8]
+        assert cursor_after("مرحبا", [(4u32, TO_RIGHT), (4u32, TO_LEFT)]) == [0u32, 10]
+        assert cursor_after("word", [(0u32, TO_RIGHT), (0u32, TO_LEFT), (1u32, TO_LEFT)]) == [4u32, 3, 0]
+        // Latin letters among the others go their own way.
+        assert cursor_after("של abc", [(0u32, TO_LEFT), (0u32, TO_LEFT)]) == [7u32, 6]
+        // Held down they go on through those, and another key begins anew.
+        let on = [(0u32, TO_LEFT) for _ in 0..8u64]
+        assert cursor_after("של abc", on) == [7u32, 6, 5, 4, 2, 0, 0, 0]
+        // One too many is taken back by the other arrow, and so are all.
+        assert cursor_after("של abc", [(0u32, TO_LEFT), (0u32, TO_LEFT), (0u32, TO_LEFT), (0u32, TO_LEFT), (0u32, TO_RIGHT), (0u32, TO_RIGHT), (0u32, TO_LEFT)]) == [7u32, 6, 5, 4, 5, 6, 5]
+        let back = [(0u32, TO_RIGHT) for _ in 0..6u64]
+        assert cursor_after("abc של", back) == [6u32, 4, 3, 2, 1, 0]
+        // With Cmd it goes to the end on a Mac alone.
+        if std.os.macos() { assert cursor_after("של abc", [(1u32, TO_RIGHT), (0u32, TO_LEFT), (0u32, TO_LEFT), (0u32, TO_LEFT), (0u32, TO_LEFT), (0u32, TO_LEFT)]) == [0u32, 2, 4, 5, 6, 7] }
+    }
+}
+
+@tag("mac")
+test "keys with Control leave the list and the letters alone while an input method composes" {
+    provide { ui.WindowHost, Native, std.sys.Clock.Test } {
+        let s = State { os: .Mac, headless: true, sandbox: true, clipboard: [Clip { text: "ab one" }, Clip { text: "ab two" }] }
+        update(mut s, .SetMode(.Clipboard))
+        let p = open_on(s)
+        let _ = p.listen(mut s, 0u64)
+        p.w.input_with(mut s, ui.Input.Commit { text: "ab" }, draw, on_msg)
+        p.w.input_with(mut s, ui.Input.Preedit { text: "ni", cursor_start: 2u32, cursor_end: 2u32 }, draw, on_msg)
+        for key in [110i32, 104, 107, 97] {
+            press_key(mut p, mut s, 8u32, key)
+            assert s.query == "ab" && s.sel == 0u64 && p.w.eph.preedit is .Some(_)
+        }
+        p.w.input_with(mut s, ui.Input.Commit { text: "n", composed: true }, draw, on_msg)
+        press_key(mut p, mut s, 8u32, 104)
+        assert s.query == "ab"
+        press_key(mut p, mut s, 8u32, 110)
+        assert s.sel == 1u64
+        p.sh.close()
+    }
+}
+
+test "a letter for the menu counts when the words in the search are marked" {
+    provide { ui.WindowHost, Native, std.sys.Clock.Test } {
+        let s = State { os: .Mac, headless: true, sandbox: true, apps: [AppEntry { name: "Apple", path: "/Applications/Apple.app" }] }
+        let p = open_on(s)
+        let _ = p.listen(mut s, 0u64)
+        p.w.input_with(mut s, ui.Input.Commit { text: "app" }, draw, on_msg)
+        press_key(mut p, mut s, 1u32, 97)
+        press_key(mut p, mut s, 1u32, 107)
+        p.w.input_with(mut s, ui.Input.Commit { text: "c" }, draw, on_msg)
+        assert s.menu.open && s.menu.typed == "c" && s.query == "app"
+        press_key(mut p, mut s, 0u32, ui.engine.HOST_KEY_BACKSPACE)
+        assert s.menu.open && s.menu.typed == "" && s.query == "app"
+        p.sh.close()
+    }
+}
+
+@tag("mac")
+test "Cmd with up and down goes to the ends of a long text" {
+    provide { ui.WindowHost, Native, std.sys.Clock.Test } {
+        let s = writer("start One\\nTwo\\nThree\n")
+        s.os = .Mac
+        s.headless = true
+        s.sandbox = true
+        let p = open_on(s)
+        let _ = p.listen(mut s, 0u64)
+        press_key(mut p, mut s, 1u32, ui.engine.HOST_KEY_UP)
+        assert s.extending.view.long.caret == 0u64
+        press_key(mut p, mut s, 1u32, ui.engine.HOST_KEY_DOWN)
+        assert s.extending.view.long.caret == 13u64
+        p.sh.close()
+    }
+}

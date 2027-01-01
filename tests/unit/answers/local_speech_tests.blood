@@ -1,0 +1,190 @@
+/// Everyday orders in Italian, Portuguese, Dutch and Japanese.
+namespace bloodcast
+
+priv fn local_speech_wrong(code: str, pairs: Vec<(str, str)>) -> str {
+    let app = State { tongue: Tongue { code: code.clone() } }
+    learn_speeches(mut app)
+    let speech = speech_of(code, speech_text(code))
+    let wrong = ""
+    for (typed, want) in pairs {
+        for q in [typed.clone(), plain(typed)] {
+            let got = asked_in_speech(speech, q) ?? "none"
+            if got != want || as_asked(app, q) != want { wrong.push("$q: $got, not $want\n") }
+        }
+    }
+    wrong
+}
+
+test "orders in Italian" {
+    assert local_speech_wrong("it", [
+        ("svuota il cestino", "empty trash"),
+        ("svuota cestino", "empty trash"),
+        ("blocca lo schermo", "lock screen"),
+        ("modalita scura", "dark mode"),
+        ("attiva la modalita scura", "turn on dark mode"),
+        ("disattiva la modalita scura", "turn off dark mode"),
+        ("alza il volume", "volume up"),
+        ("abbassa il volume", "volume down"),
+        ("muto", "mute"),
+        ("riavvia il mac", "restart"),
+        ("spegni il mac", "shut down"),
+        ("sospendi", "sleep"),
+        ("cronologia appunti", "clipboard history"),
+        ("impostazioni", "settings"),
+    ]) == ""
+}
+
+test "orders in Portuguese" {
+    assert local_speech_wrong("pt", [
+        ("esvaziar a lixeira", "empty trash"),
+        ("esvaziar o lixo", "empty trash"),
+        ("bloquear a tela", "lock screen"),
+        ("bloquear o ecra", "lock screen"),
+        ("modo escuro", "dark mode"),
+        ("ativar modo escuro", "turn on dark mode"),
+        ("desligar modo escuro", "turn off dark mode"),
+        ("aumentar o volume", "volume up"),
+        ("diminuir volume", "volume down"),
+        ("silenciar", "mute"),
+        ("reiniciar o mac", "restart"),
+        ("desligar o mac", "shut down"),
+        ("suspender", "sleep"),
+        ("area de transferencia", "clipboard history"),
+    ]) == ""
+}
+
+test "orders in Dutch" {
+    assert local_speech_wrong("nl", [
+        ("prullenbak leegmaken", "empty trash"),
+        ("leeg prullenbak", "empty trash"),
+        ("scherm vergrendelen", "lock screen"),
+        ("donkere modus", "dark mode"),
+        ("zet donkere modus aan", "turn on dark mode"),
+        ("zet donkere modus uit", "turn off dark mode"),
+        ("volume omhoog", "volume up"),
+        ("volume omlaag", "volume down"),
+        ("dempen", "mute"),
+        ("herstart de mac", "restart"),
+        ("zet de mac uit", "shut down"),
+        ("slaapstand", "sleep"),
+        ("klembordgeschiedenis", "clipboard history"),
+    ]) == ""
+}
+
+test "orders in Japanese" {
+    assert local_speech_wrong("ja", [
+        ("ゴミ箱を空にする", "empty trash"),
+        ("画面をロック", "lock screen"),
+        ("ダークモード", "dark mode"),
+        ("音量を上げる", "volume up"),
+        ("音量を下げる", "volume down"),
+        ("ミュート", "mute"),
+        ("再起動", "restart"),
+        ("シャットダウン", "shut down"),
+        ("スリープ", "sleep"),
+        ("クリップボード履歴", "clipboard history"),
+    ]) == ""
+}
+
+test "questions about the Mac and sums in Italian" {
+    assert local_speech_wrong("it", [
+        ("quanto è carica la batteria", "battery level"),
+        ("quanto spazio è rimasto", "disk space"),
+        ("quanta memoria ram ho", "memory usage"),
+        ("che versione di macos ho", "macos version"),
+        ("qual è il mio ip", "my ip"),
+        ("quale mac ho", "which mac do i have"),
+        ("oggi", "today"),
+        ("domani", "tomorrow"),
+        ("natale", "christmas"),
+        ("che ore sono", "time now"),
+        ("che giorno è natale", "what day is christmas"),
+        ("quanti giorni mancano a natale", "days until christmas"),
+        ("15% di 80", "15% of 80"),
+        ("10 km in miglia", "10 km in miles"),
+        ("70 kg in libbre", "70 kg in pounds"),
+        ("100 fahrenheit in celsius", "100 fahrenheit in celsius"),
+        ("1,50 euro in dollari", "1,50 eur in usd"),
+        ("2 ore in minuti", "2 hours in minutes"),
+    ]) == ""
+}
+
+test "questions about the Mac and sums in Portuguese" {
+    assert local_speech_wrong("pt", [
+        ("quanto tem de bateria", "battery level"),
+        ("quanta bateria tenho", "battery level"),
+        ("quanto espaço livre", "disk space"),
+        ("quanta memória ram", "memory usage"),
+        ("qual versão do macos", "macos version"),
+        ("que versão do macos tenho", "macos version"),
+        ("qual é o meu ip", "my ip"),
+        ("qual mac eu tenho", "which mac do i have"),
+        ("que mac tenho", "which mac do i have"),
+        ("hoje", "today"),
+        ("amanhã", "tomorrow"),
+        ("natal", "christmas"),
+        ("que horas são", "time now"),
+        ("que dia é natal", "what day is christmas"),
+        ("quantos dias faltam para o natal", "days until christmas"),
+        ("15% de 80", "15% of 80"),
+        ("10 km em milhas", "10 km in miles"),
+        ("70 kg em libras", "70 kg in pounds"),
+        ("100 fahrenheit em celsius", "100 fahrenheit in celsius"),
+        ("1,50 euro em dólares", "1,50 eur in usd"),
+        ("2 horas em minutos", "2 hours in minutes"),
+        ("10 reais em dólares", "10 brl in usd"),
+    ]) == ""
+}
+
+test "questions about the Mac and sums in Dutch" {
+    assert local_speech_wrong("nl", [
+        ("hoeveel batterij heb ik", "battery level"),
+        ("hoeveel ruimte is er nog", "disk space"),
+        ("hoeveel geheugen heb ik", "memory usage"),
+        ("welke versie van macos heb ik", "macos version"),
+        ("wat is mijn ip", "my ip"),
+        ("welke mac heb ik", "which mac do i have"),
+        ("vandaag", "today"),
+        ("morgen", "tomorrow"),
+        ("kerst", "christmas"),
+        ("hoe laat is het", "time now"),
+        ("welke dag is het kerst", "what day is christmas"),
+        ("hoeveel dagen tot kerst", "days until christmas"),
+        ("15% van 80", "15% of 80"),
+        ("10 km in mijlen", "10 km in miles"),
+        ("10 pond in euro", "10 gbp in eur"),
+        ("10 min 4", "10 - 4"),
+        ("100 fahrenheit in celsius", "100 fahrenheit in celsius"),
+        ("1,50 euro in dollars", "1,50 eur in usd"),
+        ("2 uur in minuten", "2 hours in minutes"),
+    ]) == ""
+}
+
+test "questions about the Mac and orders in Japanese" {
+    assert local_speech_wrong("ja", [
+        ("ダークモードをオンにする", "turn on dark mode"),
+        ("ダークモードをオフにする", "turn off dark mode"),
+        ("バッテリー残量", "battery level"),
+        ("空き容量", "disk space"),
+        ("メモリ使用量", "memory usage"),
+        ("macosのバージョン", "macos version"),
+        ("ipアドレス", "my ip"),
+        ("このmacについて", "which mac do i have"),
+        ("今日", "today"),
+        ("明日", "tomorrow"),
+        ("クリスマス", "christmas"),
+        ("今何時", "time now"),
+        ("クリスマスは何日", "what day is christmas"),
+        ("クリスマスまであと何日", "days until christmas"),
+        ("タイマー", "timer"),
+        ("ストップウォッチ", "stopwatch"),
+    ]) == ""
+}
+
+test "English words that are also Italian, Portuguese, Dutch or Japanese stay English" {
+    for code in ["it", "pt", "nl", "ja"] {
+        let app = State { tongue: Tongue { code: code.clone() } }
+        learn_speeches(mut app)
+        for q in ["open mail", "mail", "notes", "files"] { assert as_asked(app, q) == q }
+    }
+}

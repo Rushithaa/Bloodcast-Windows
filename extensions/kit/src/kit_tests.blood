@@ -1,0 +1,45 @@
+namespace kit
+
+test "what Bloodcast hands over is told apart by its length" {
+    let a = Ask {}
+    take(mut a, std.bytes.of_str("48\nnow 5\nset token yes\nset leaf\nanswer n a\\nb\\\\n c\n5\na\nb\nc-404\n0\n2\nhi"))
+    assert fact(a, "now") == "5" && setting(a, "token") == "yes" && setting(a, "leaf") == "" && answered(a, "n") == "a\nb\\n c" && fact(a, "none") == ""
+    assert a.came.len() == 4u64 && came(a, 0u64) == .Some("a\nb\nc") && failed(a, 1u64) == 404 && came(a, 1u64) is .None && came(a, 2u64) == .Some("") && came(a, 3u64) == .Some("hi") && failed(a, 9u64) == 0
+    // What is cut off does not count, and nonsense does no harm.
+    for text in ["", "9\nabc", "x", "0\n9\nabc"] {
+        let b = Ask {}
+        take(mut b, std.bytes.of_str(text))
+        assert b.came.len() == 0u64 && b.facts.len() == 0u64
+    }
+}
+
+test "beside an answer stand its headers, and with a refusal what was said" {
+    let a = Ask {}
+    take(mut a, std.bytes.of_str("0\n-422 7 headers 6\nx-a 1\nnot so\n2 headers 12\nset a\nset b\nhi-409 headers 4\nx y\n-1\n"))
+    assert a.came.len() == 4u64 && failed(a, 0u64) == 422 && refusal(a, 0u64) == "not so\n" && header_of(a, 0u64, "X-A") == "1"
+    assert came(a, 1u64) == .Some("hi") && refusal(a, 1u64) == "" && header_of(a, 1u64, "set") == "a, b"
+    assert failed(a, 2u64) == 409 && header_of(a, 2u64, "x") == "y" && refusal(a, 2u64) == "" && failed(a, 3u64) == 1 && header_of(a, 9u64, "x") == ""
+    // Lengths that can't be do no harm.
+    for text in ["0\n-404 99\nabc", "0\n3 headers 99\nabc", "0\n-404 18446744073709551615 headers 2\nabc"] {
+        let b = Ask {}
+        take(mut b, std.bytes.of_str(text))
+        assert b.came.len() == 0u64
+    }
+}
+
+test "a text can't get out of a script" { assert in_script("a\"b\\c") == "\"a\\\"b\\\\c\"" }
+
+test "a text becomes a part of an address" {
+    assert encoded("date format/é&?") == "date%20format%2F%C3%A9%26%3F" && encoded("a-b_c.d~E9") == "a-b_c.d~E9"
+}
+
+test "what is said stays on its line" {
+    let r = Rows {}
+    row(mut r, "one\ntwo\\three")
+    copy(mut r, "x", "Copy It")
+    assert r.text == "row one\\ntwo\\\\three\ncopy x\nlabel Copy It\n"
+    let o = Rows {}
+    open_with(mut o, "https://a.b", "/Applications/B.app", "Open")
+    open_with(mut o, "https://a.b", "", "")
+    assert o.text == "open https://a.b\nlabel Open\nwith /Applications/B.app\nopen https://a.b\n"
+}

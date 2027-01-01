@@ -1,0 +1,214 @@
+/// System actions that Bloodcast carries out itself. The others are command lines, in `builtin_system`.
+namespace bloodcast
+
+@derive(Copy, Eq, Show)
+pub enum Deed {
+    VolumeUp
+    VolumeDown
+    /// By so many percent.
+    Louder(u64)
+    Quieter(u64)
+    /// In percent.
+    Volume(u64)
+    Mute
+    MuteMicrophone
+    /// Whether the sound, or the microphone, is to be there.
+    Sound(bool)
+    Microphone(bool)
+    Play
+    NextTrack
+    PreviousTrack
+    HideOthers
+    ShowHidden
+    /// A Mac has a command for it.
+    ShowDesktop
+    QuitOthers
+    QuitAll
+    /// Keep the display on and the computer awake for so many minutes, or with 0 until told otherwise.
+    KeepAwake(u64)
+    LetSleep
+    /// Forget all copies but the pinned ones.
+    ClearCopies
+    /// Bloodcast itself.
+    Quit
+    /// Choose a colour anywhere on the screen, and copy it.
+    PickColor
+    /// Start the stopwatch, pause it or let it go on.
+    Stopwatch
+}
+
+/// Those that are there on every system.
+pub fn deed_entries() -> Vec<SystemEntry> {
+    [
+        SystemEntry { name: "Toggle Mute", deed: .Some(.Mute), symbol: "volume-off" }
+        SystemEntry { name: "Volume Up", deed: .Some(.VolumeUp), symbol: "volume" }
+        SystemEntry { name: "Volume Down", deed: .Some(.VolumeDown), symbol: "volume" }
+        SystemEntry { name: "Set Volume to 25%", deed: .Some(.Volume(25)), symbol: "volume" }
+        SystemEntry { name: "Set Volume to 50%", deed: .Some(.Volume(50)), symbol: "volume" }
+        SystemEntry { name: "Set Volume to 75%", deed: .Some(.Volume(75)), symbol: "volume" }
+        SystemEntry { name: "Set Volume to 100%", deed: .Some(.Volume(100)), symbol: "volume" }
+        SystemEntry { name: "Toggle Microphone", deed: .Some(.MuteMicrophone), symbol: "mic-off" }
+        SystemEntry { name: "Play or Pause", deed: .Some(.Play), symbol: "play" }
+        SystemEntry { name: "Next Track", deed: .Some(.NextTrack), symbol: "next" }
+        SystemEntry { name: "Previous Track", deed: .Some(.PreviousTrack), symbol: "previous" }
+        SystemEntry { name: "Keep Awake", words: "Caffeinate Caffeine, Prevent Sleep, No Sleep, Don't Sleep, Dont Sleep, Keep Screen On, Coffee", deed: .Some(.KeepAwake(0)), symbol: "cup" }
+        SystemEntry { name: "Keep Awake for 1 Hour", words: "Caffeinate Caffeine, Prevent Sleep, No Sleep", deed: .Some(.KeepAwake(60)), symbol: "cup" }
+        SystemEntry { name: "Keep Awake for 4 Hours", words: "Caffeinate Caffeine, Prevent Sleep, No Sleep", deed: .Some(.KeepAwake(240)), symbol: "cup" }
+        SystemEntry { name: "Stop Keeping Awake", words: "Caffeinate Caffeine Decaffeinate, Stop Caffeinate, Let Sleep, Allow Sleep, Turn Off Keep Awake Caffeinate", deed: .Some(.LetSleep), symbol: "moon" }
+        SystemEntry { name: "Stopwatch", words: "Stop Watch, Start Stopwatch, New Stopwatch, Pause Stopwatch, Resume Stopwatch, Reset Stopwatch, Chronometer", deed: .Some(.Stopwatch), symbol: "timer" }
+        SystemEntry { name: "Pick Color", words: "Color Picker, Colour Picker, Eyedropper", deed: .Some(.PickColor), symbol: "pipette" }
+        SystemEntry { name: "Clear Clipboard History", deed: .Some(.ClearCopies), symbol: "clipboard-clear", confirm: true }
+        SystemEntry { name: "Hide All Other Apps", deed: .Some(.HideOthers), symbol: "eye-off" }
+        SystemEntry { name: "Show All Hidden Apps", deed: .Some(.ShowHidden), symbol: "eye" }
+        SystemEntry { name: "Quit All Other Apps", deed: .Some(.QuitOthers), symbol: "quit", confirm: true }
+        SystemEntry { name: "Quit All Apps", deed: .Some(.QuitAll), symbol: "quit", confirm: true }
+        SystemEntry { name: "Quit Bloodcast", deed: .Some(.Quit), symbol: "quit", confirm: true }
+    ]
+}
+
+/// Whether there is anything to do, and the desktop lets Bloodcast do it, see `Windows.powers`.
+pub fn Deed.is_possible(d: Deed, s: State) -> bool {
+    let powers = s.windows.powers
+    match d {
+        .LetSleep => s.awake != 0
+        .PickColor => powers & CAN_PICK != 0u64
+        .HideOthers | .ShowHidden => powers & CAN_MINIMIZE != 0u64
+        .ShowDesktop => powers & CAN_CLEAR != 0u64
+        .QuitOthers | .QuitAll => powers & CAN_QUIT != 0u64
+        _ => true
+    }
+}
+
+/// One press of a volume key, in percent.
+priv const VOLUME_STEP: u64 = 6
+
+/// Say what the permission is for, and send the user to where it is given. It is the one that pasting needs too.
+fn ask_rights(mut s: State, why: str) needs { Native } {
+    want_rights(mut s)
+    Native.tell(s.tongue.say(why))
+}
+
+/// Send the user to where the permission is given. On a Mac, what to do there is shown right beside the page. The desktops of
+/// Linux have no such page, so there the row in Settings says it.
+fn want_rights(mut s: State) {
+    if s.os is .Linux {
+        s.pane.page = .General
+        s.pane.show = true
+    } else if !s.setup.on { s.want_hide = true }
+    s.pane.want_paste = true
+}
+
+/// What to say of the sound after a change: `level` is a percentage, or -1 when it is muted.
+pub fn sound_line(what: str, level: i64) -> str { if level < 0 { "$what off" } else if what == "Volume" { "Volume $level%" } else { "$what on" } }
+
+/// What to say after the change `what`, see `Native.volume`, and whether it worked.
+pub fn sound_said(what: u64, level: i64) -> (str, bool) {
+    let microphone = what == 4u64
+    if level < -2 { return (no_answer("macOS"), false) }
+    if level < -1 { return (if microphone { "This microphone can’t be muted" } else { "This output has no volume control" }, false) }
+    (sound_line(if microphone { "Microphone" } else if what == 3u64 { "Sound" } else { "Volume" }, level), true)
+}
+
+priv fn change_sound(mut s: State, what: u64, amount: u64) needs { Native } {
+    let level = Native.volume(what, amount)
+    // It takes longer, as headphones that are just connecting do. `poll_sound` tells how it ends.
+    if level == -3 { return finish(mut s, true, "") }
+    let (said, ok) = sound_said(what, level)
+    finish(mut s, ok, said)
+    if ok { Native.tell(s.tongue.say(said)) }
+}
+
+/// Tell how a change ended that took longer.
+fn poll_sound(s: State) needs { Native } {
+    let p = text_from(40u64) { mut out => Native.volume_told(mut out) }.split("\t")
+    if p.len() == 2u64 { Native.tell(s.tongue.say(sound_said(std.num.parse_u64(p[0]) ?? 0u64, std.num.parse_i64(p[1]) ?? -4).0)) }
+}
+
+priv fn press_media(mut s: State, which: u64) needs { Native } {
+    // On Linux it talks to the player itself.
+    if s.os is .Mac && Native.paste_rights() == 0u64 { return ask_rights(mut s, "Media keys need the permission that pasting needs") }
+    finish(mut s, Native.media(which) == 1u64, "No app plays anything")
+}
+
+/// The time of day at `at`, the way the system writes it.
+pub fn time_of_day(s: State, at: i64) -> str {
+    let m = moment_of(s)
+    let secs = floor_mod(at + here(m).zone.ahead(at), 86400)
+    clock_text(secs - secs % 60, writes_twelve(m))
+}
+
+/// When it stops keeping the computer awake, the way the system writes times.
+pub fn awake_line(s: State) -> str {
+    if s.awake <= 0 { return "Staying awake" }
+    "Staying awake until ${time_of_day(s, s.awake)}"
+}
+
+/// Ask how the system writes times, before the first one is shown.
+fn learn_style(mut s: State) needs { Native } { if s.style is .None { if words_of("") is .Some(w) { s.style = .Some(style_in(w)) } } }
+
+/// Keep the computer awake until `until`, in seconds since 1970, with -1 until told otherwise, or with 0 no longer.
+fn stay_awake(mut s: State, until: i64) -> bool needs { Native } {
+    if Native.stay_awake(if until == 0 { 0u64 } else { 1u64 }) == 0u64 { return false }
+    s.awake = until
+    sync_menus(s)
+    true
+}
+
+fn poll_awake(mut s: State, now: i64) needs { Native } { if s.awake > 0 && now >= s.awake { let _ = stay_awake(mut s, 0) } }
+
+/// What is said when the system did not keep awake.
+pub fn awake_problem(os: Os) -> str { os.pick("macOS did not take that", "Your desktop did not take that") }
+
+priv fn keep_awake(mut s: State, minutes: u64) needs { Native } {
+    let ok = stay_awake(mut s, if minutes == 0u64 { -1 } else { s.now + minutes.to_i64() * 60 })
+    finish(mut s, ok, awake_problem(s.os))
+    if !ok { return }
+    if minutes > 0u64 { learn_style(mut s) }
+    Native.tell(s.tongue.say(awake_line(s)))
+}
+
+/// Take the colour that was chosen since the last turn. It goes into the clipboard history like any copy.
+fn poll_color(s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+    let color = Native.picked_color()
+    if color < 0 { return }
+    let text = hex_text(color.to_u32())
+    if sh.clipboard_write(text) { Native.tell(s.tongue.say("Copied $text")) }
+}
+
+fn carry_out(mut s: State, deed: Deed) needs { Native } {
+    match deed {
+        .VolumeUp => change_sound(mut s, 1u64, VOLUME_STEP)
+        .VolumeDown => change_sound(mut s, 2u64, VOLUME_STEP)
+        .Louder(step) => change_sound(mut s, 1u64, step)
+        .Quieter(step) => change_sound(mut s, 2u64, step)
+        .Volume(level) => change_sound(mut s, 0u64, level)
+        .Mute => change_sound(mut s, 3u64, 0u64)
+        .MuteMicrophone => change_sound(mut s, 4u64, 0u64)
+        .Sound(on) => change_sound(mut s, 3u64, if on { 2u64 } else { 1u64 })
+        .Microphone(on) => change_sound(mut s, 4u64, if on { 2u64 } else { 1u64 })
+        .Play => press_media(mut s, 0u64)
+        .NextTrack => press_media(mut s, 1u64)
+        .PreviousTrack => press_media(mut s, 2u64)
+        .HideOthers => finish(mut s, Native.all_apps(0u64) > 0u64, "There are no other apps to hide")
+        .ShowHidden => finish(mut s, Native.all_apps(1u64) > 0u64, "No app is hidden")
+        .ShowDesktop => finish(mut s, Native.all_apps(4u64) > 0u64, "Your desktop did not take that")
+        .QuitOthers => finish(mut s, Native.all_apps(2u64) > 0u64, "No other app is running")
+        .QuitAll => finish(mut s, Native.all_apps(3u64) > 0u64, "No other app is running")
+        .KeepAwake(minutes) => keep_awake(mut s, minutes)
+        .LetSleep => if s.awake == 0 {
+            Native.tell(s.tongue.say("Nothing keeps it awake"))
+            s.want_hide = true
+        } else {
+            finish(mut s, stay_awake(mut s, 0), awake_problem(s.os))
+            if s.want_hide { Native.tell(s.tongue.say("It can sleep again")) }
+        }
+        .ClearCopies => {
+            clear_copies(mut s)
+            finish(mut s, true, "")
+            Native.tell(s.tongue.say("Clipboard history cleared"))
+        }
+        .Quit => s.want_quit = true
+        .PickColor => finish(mut s, Native.pick_color() == 1u64, "Your desktop did not take that")
+        .Stopwatch => carry_watch(mut s)
+    }
+}

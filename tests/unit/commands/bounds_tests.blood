@@ -1,0 +1,192 @@
+namespace bloodcast
+
+priv fn oak_of(text: str) -> Extension { read_extension("oak", text) ?? Extension { id: "", name: "" } }
+
+priv const TWO_SITES: str = "name Oak\nversion 1.0.0\nneeds internet api.oak.example\nneeds internet *.pictures.example\nsetting token Token\nkind secret\nsite api.oak.example\nsetting other Other\nkind secret\ncommand a A\n"
+
+test "a secret goes only to a site that it belongs to" {
+    let e = oak_of(TWO_SITES)
+    let secrets: Vec<(str, str)> = [("token", "T"), ("other", "O"), ("gone", "G"), ("token.renew", "R")]
+    assert filled_want(e, read_wants("fetch https://api.oak.example/a\nheader A: {secret:token}\n")[0], secrets) == .Some(Want { kind: .Fetch, what: "https://api.oak.example/a", with: ["A: T"] })
+    for bad in [
+        "fetch https://a.pictures.example/{secret:token}\n"
+        "fetch https://a.pictures.example/\nheader A: {base64:{sha256:{secret:token}}}\n"
+        "fetch https://a.pictures.example/\nbody {hmac-sha256:{secret:token}|x}\n"
+        "fetch https://a.pictures.example/\npart a {secret:token}\nattach b kept/x\n"
+        // With two sites and no word on it, it belongs to none of them.
+        "fetch https://api.oak.example/\nheader A: {secret:other}\n"
+    ] { assert filled_want(e, read_wants(bad)[0], secrets) is .None }
+    // Without a secret all sites are asked as before, and what is no setting any more is not told.
+    assert filled_want(e, read_wants("fetch https://a.pictures.example/x\n")[0], secrets) is .Some(_)
+    assert (filled_want(e, read_wants("fetch https://api.oak.example/{secret:gone}{secret:token.renew}\n")[0], secrets) ?? Want { kind: .Fetch, what: "" }).what == "https://api.oak.example/"
+    // The only site that there is needs no word.
+    let one = oak_of(TWO_SITES.replace("needs internet *.pictures.example\n", ""))
+    assert filled_want(one, read_wants("fetch https://api.oak.example/\nheader A: {secret:other}\n")[0], secrets) is .Some(_)
+    // One that names a site which it does not need reaches nobody.
+    let far = oak_of(TWO_SITES.replace("site api.oak.example", "site evil.example"))
+    assert filled_want(far, read_wants("fetch https://api.oak.example/{secret:token}\n")[0], secrets) is .None
+    assert filled_want(far, read_wants("fetch https://evil.example/{secret:token}\n")[0], secrets) is .None
+    // What was typed for a question stays one text in JSON, however many lines it has.
+    assert json_letters("a\nb\t\"") == "a\\nb\\t\\\""
+}
+
+test "a secret can belong to the site that the user set" {
+    let e = oak_of("name Oak\nneeds internet cdn.example\nneeds internet {server}\nsetting server Server\nkind site\nsetting token Token\nkind secret\nsite {server}\ncommand a A\n")
+    read_settings(mut e, "server 192.168.1.5:80\n", "token T\n")
+    assert may_tell(e, "token", "http://192.168.1.5:80/a") && !may_tell(e, "token", "https://cdn.example/")
+}
+
+test "a secret is told to a device only when it belongs to it" {
+    let secrets: Vec<(str, str)> = [("token", "T")]
+    let about = "name Oak\nversion 1.0.0\nneeds talk ws://{server}\nneeds talk tls://mail.oak.example:465\nsetting server Server\nkind site\nsetting token Token\nkind secret\nsite ws://{server}\ncommand a A\n"
+    let e = oak_of(about)
+    read_settings(mut e, "server 192.168.1.5:4455\n", "token T\n")
+    let said = filled_want(e, read_wants("talk ws://192.168.1.5:4455\ntell a {secret:token}\n")[0], secrets) ?? Want { kind: .Line, what: "" }
+    assert said.with == ["ta T"]
+    for bad in ["talk tls://mail.oak.example:465\ntell {secret:token}\n", "talk tls://mail.oak.example:465\ntell {base64:{sha256:{secret:token}}}\n", "talk ws://192.168.1.6:4455\ntell {secret:token}\n", "talk tcp://192.168.1.5:4455\ntell {secret:token}\n", "talk ws://192.168.1.6:4455/{secret:token}\n"] { assert filled_want(e, read_wants(bad)[0], secrets) is .None }
+    assert filled_want(e, read_wants("talk tls://mail.oak.example:465\ntell hello\n")[0], secrets) is .Some(_)
+    // Another door of the same machine is somebody else.
+    let doors = oak_of(about.replace("site ws://{server}\n", "site tls://mail.oak.example:465\n").replace("needs talk ws://{server}\n", "needs talk tls://mail.oak.example:993\n"))
+    assert filled_want(doors, read_wants("talk tls://mail.oak.example:993\ntell {secret:token}\n")[0], secrets) is .None && filled_want(doors, read_wants("talk tls://mail.oak.example:465\ntell {secret:token}\n")[0], secrets) is .Some(_)
+    // Without a word on it, it belongs to the only one that there is, and to none of two.
+    let open = oak_of(about.replace("site ws://{server}\n", ""))
+    assert filled_want(open, read_wants("talk tls://mail.oak.example:465\ntell {secret:token}\n")[0], secrets) is .None
+    let one = oak_of(about.replace("site ws://{server}\n", "").replace("needs talk ws://{server}\n", ""))
+    assert filled_want(one, read_wants("talk tls://mail.oak.example:465\ntell {secret:token}\n")[0], secrets) is .Some(_)
+    let beside = oak_of(about.replace("site ws://{server}\n", "").replace("needs talk ws://{server}\n", "needs internet api.oak.example\n"))
+    assert filled_want(beside, read_wants("talk tls://mail.oak.example:465\ntell {secret:token}\n")[0], secrets) is .None && filled_want(beside, read_wants("fetch https://api.oak.example/{secret:token}\n")[0], secrets) is .None
+}
+
+priv const HOUSE: str = "name Oak\nversion 1.0.0\nneeds internet api.oak.example\nneeds internet {server}\nneeds folder {place}\nsetting server Server\nkind site\nsetting place Place\nkind text\nsetting pick Pick\nkind choice\nchoice /Users/jo/.ssh/id Yes\nsetting token Token\nkind secret\nsite api.oak.example\nsetting account Account\nkind account\nsite api.oak.example\nsign-in https://accounts.oak.example/in\ntokens https://api.oak.example/token\nclient abc\ncommand a A\n"
+
+priv fn updated(from: str, to: str) -> (str, str) {
+    let old = oak_of(HOUSE)
+    let new = oak_of(HOUSE.replace(from, to))
+    assert new.id == "oak"
+    let open = "server a.example\nplace /Users/jo\npick /Users/jo/.ssh/id\n"
+    let hidden = "token T\naccount A\naccount.renew R\n"
+    read_settings(mut old, open, hidden)
+    read_settings(mut new, open, hidden)
+    after_update(old, new, open, hidden)
+}
+
+test "an update keeps no secret for another site, and nothing filled in becomes a file, a folder or a site" {
+    assert updated("version 1.0.0", "version 1.0.1") == ("server a.example\nplace /Users/jo\npick /Users/jo/.ssh/id\n", "token T\naccount A\naccount.renew R\n")
+    assert updated("kind secret\nsite api.oak.example", "kind secret\nsite api.oak.example\nsite {server}").1 == "account A\naccount.renew R\n"
+    assert updated("kind account\nsite api.oak.example", "kind account\nsite {server}").1 == "token T\n"
+    assert updated("in https://accounts.oak.example/in", "in https://accounts.oak.example/other").1 == "token T\n"
+    assert updated("tokens https://api.oak.example/token", "tokens {server}/token").1 == "token T\n"
+    assert updated("client abc", "client xyz").1 == "token T\n"
+    assert updated("setting place Place\nkind text", "setting place Place\nkind folder").0 == "server a.example\npick /Users/jo/.ssh/id\n"
+    assert updated("kind choice\nchoice /Users/jo/.ssh/id Yes", "kind file").0 == "server a.example\nplace /Users/jo\n"
+    for app in ["app", "browser"] { assert updated("setting place Place\nkind text", "setting place Place\nkind $app").0 == "server a.example\npick /Users/jo/.ssh/id\n" }
+}
+
+test "a key that was typed as a text becomes the secret, or goes away, when an update says that it is one" {
+    let before = "name Oak\nneeds internet api.oak.example\nneeds internet {server}\nsetting server Server\nkind site\nsetting key secret API Key\ncommand a A\n"
+    let open = "server a.example\nkey K\\\\1\n"
+    for (kind, left) in [("secret\nsite api.oak.example", "key K\\\\1\n"), ("secret\nsite {server}", ""), ("secret\nsite new.example", ""), ("secret", ""), ("account\nsite api.oak.example\nsign-in https://accounts.oak.example/in\ntokens https://api.oak.example/token\nclient abc", "")] {
+        let (old, new) = (oak_of(before), oak_of(before.replace("setting key secret API Key", "setting key API Key\nkind $kind")))
+        read_settings(mut old, open, "")
+        read_settings(mut new, open, "")
+        assert new.settings.len() == 2u64
+        assert after_update(old, new, open, "") == ("server a.example\n", left.clone())
+        // One that was typed anew since then stays.
+        assert after_update(new, new, open, "key N\n").0 == "server a.example\n"
+    }
+}
+
+test "an update that signs in elsewhere or tells a secret to another site asks first" {
+    let old = oak_of(HOUSE)
+    assert !asks_anew(old, oak_of(HOUSE.replace("1.0.0", "1.0.1")))
+    for (from, to) in [("https://accounts.oak.example/in", "https://accounts.0ak.example/in"), ("tokens https://api.oak.example/token", "tokens {server}/token"), ("kind secret\nsite api.oak.example", "kind secret\nsite {server}"), ("needs folder {place}", "needs folder ~/Oak")] {
+        assert asks_anew(old, oak_of(HOUSE.replace(from, to)))
+    }
+}
+
+test "the whole home folder is not given, however it is written" {
+    for all in ["~", "~/", "~//", "~/.", "/", "/Users", "/users/JO/", "/Users/jo", "/Users/./jo", "/System/Volumes/Data/Users/jo", "/System/Volumes/Data", "/Volumes/Macintosh HD/Users/jo", "//Users//jo"] {
+        for how in ["", " write"] {
+            let e = oak_of("name A\nneeds folder $all$how\ncommand a A\n")
+            assert folders_for(e, "/Users/jo") == ""
+            assert is_all_files(all, "")
+        }
+    }
+    for some in ["~/Music", "/Volumes/Big", "/Users/Shared", "/opt/x", "~/.config"] { assert !is_all_files(some, "/Users/jo") && !is_all_files(some, "") }
+    let e = oak_of("name A\nneeds folder {place} write\nsetting place Place\nkind folder\ncommand a A\n")
+    read_settings(mut e, "place /Users/jo\n", "")
+    assert folders_for(e, "/Users/jo") == ""
+}
+
+test "a tool that runs whatever it is told is not offered" {
+    for name in ["sh", "bash", "zsh", "python3", "python3.12", "Python", "perl", "perl5.34", "ruby", "node", "osascript", "env", "xargs", "ssh", "sudo", "awk", "BASH"] { assert runs_anything("oak", name) }
+    for name in ["git", "brew", "whois", "shasum", "envsubst", "docker", "nodenv"] { assert !runs_anything("oak", name) }
+    assert !runs_anything("node-js-evaluate", "node") && runs_anything("node-js-evaluate", "bash")
+}
+
+test "a tool, and an app that starts others, can do all that the user can" {
+    for need in ["tool git", "app Terminal", "app finder", "app System Events", "app Terminal.app", "app /System/Applications/Utilities/Terminal.app", "app Shortcuts"] { assert can_do_all(need) }
+    for need in ["app Music", "internet Terminal", "folder ~/Finder", "clipboard"] { assert !can_do_all(need) }
+}
+
+priv fn filled(e: Extension, text: str, value: str) -> Option<Want> { filled_want(e, read_wants(text)[0], pairs_answered([TypedSecret { key: "pw", value: value.clone() }])) }
+
+test "a secret that was typed for a question goes where one that is kept would, and is only named elsewhere" {
+    let one = with_answered(oak_of(TWO_SITES.replace("needs internet *.pictures.example\n", "")), [TypedSecret { key: "pw", value: "a\"b\\c" }])
+    let odd = "a\"b\\c"
+    let sign = answer_sign("pw")
+    assert (filled(one, "fetch https://api.oak.example/\nbody {\"p\":\"$sign\"}\n", odd) ?? Want { kind: .Fetch, what: "" }).body == "{\"p\":\"a\\\"b\\\\c\"}"
+    assert (filled(one, "fetch https://api.oak.example/\nbody p=$sign\n", odd) ?? Want { kind: .Fetch, what: "" }).body == "p=a\"b\\c"
+    assert (filled(one, "run shasum\ninput $sign{secret:token}\n", odd) ?? Want { kind: .Tool, what: "" }).body == "a\"b\\c"
+    // Of two sites it belongs to the one that is named, or to none.
+    let two = with_answered(oak_of(TWO_SITES), [TypedSecret { key: "pw", value: "x" }])
+    assert filled(two, "fetch https://api.oak.example/$sign\n", "x") is .None
+    let named = with_answered(oak_of(TWO_SITES), [TypedSecret { key: "pw", value: "x", sites: ["api.oak.example"] }])
+    assert filled(named, "fetch https://api.oak.example/$sign\n", "x") is .Some(_) && filled(named, "fetch https://a.pictures.example/$sign\n", "x") is .None
+}
+
+test "what the system starts by itself is not written" {
+    for path in ["~/Library/LaunchAgents", "~/Library", "~/library/launchagents/", "~/Library/Application Support", "~/Library/Application Scripts/x", "~/Library/Application Support/com.apple.backgroundtaskmanagementagent", "~/Library/Services", "~/.config", "~/.config/autostart", "~/.ssh", "~/.zshrc", "~/.oh-my-zsh/custom", "~/Applications", "~/bin", "/Library/LaunchDaemons", "/Applications", "/usr/local/bin", "/opt/homebrew", "/etc", "/Volumes/Macintosh HD/Users/jo/Library/LaunchAgents"] {
+        let e = oak_of("name A\nneeds folder $path write\ncommand a A\n")
+        let full = if path.starts_with("~") { "/Users/jo${path[1u64..]}" } else { path }
+        assert folders_for(e, "/Users/jo") == "r$full\0"
+    }
+    for path in ["~/Notes", "~/Library/Mobile Documents/iCloud~md~obsidian/Documents", "~/Library/CloudStorage/Dropbox/a", "~/Library/Application Support/Oak", "/Volumes/Big/x", "/Users/Shared/x", "~/a/.hidden"] {
+        let e = oak_of("name A\nneeds folder $path write\ncommand a A\n")
+        assert folders_for(e, "/Users/jo").starts_with("w") && !never_offered("oak", "folder $path write")
+    }
+    assert never_offered("oak", "folder ~/Library/LaunchAgents write") && !never_offered("oak", "folder ~/Library/LaunchAgents") && never_offered("oak", "folder /etc write") && !never_offered("oak", "folder {vault} write")
+}
+
+test "a key that could not be kept as a secret yet stays where it was typed" {
+    provide { std.sys.MemFs } {
+        let s = State { own_dir: "/home/tester/own" }
+        let folder = "${s.own_dir}/extensions/oak"
+        let about = "name Oak\nneeds internet api.oak.example\nsetting key Key\nkind secret\ncommand a A\n"
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        let _ = try std.sys.write_text("$folder/about.txt", about)
+        let _ = try std.sys.write_text("$folder/settings.txt", "key K\n")
+        let _ = try std.sys.write_text("${s.own_dir}/extension-update.txt", "oak\n${about.replace("kind secret", "kind text")}")
+        // A file where the folder of the secrets should be.
+        let _ = try std.sys.write_text("${s.own_dir}/secrets", "")
+        s.extensions = [oak_of(about)]
+        settle_left(mut s)
+        hide_typed(s)
+        assert s.extensions.len() == 0u64 && load_text("$folder/settings.txt") == "key K\n"
+        let _ = try std.sys.Fs.remove("${s.own_dir}/secrets")
+        s.extensions = [oak_of(about)]
+        settle_left(mut s)
+        assert load_text("$folder/settings.txt") == "" && load_text("${s.own_dir}/secrets/oak.txt") == "key K\n"
+    }
+}
+
+test "a key that an older Bloodcast left readable after an update is taken out at the next start" {
+    provide { std.sys.MemFs } {
+        let folder = "/home/tester/own/extensions/oak"
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        let _ = try std.sys.write_text("$folder/settings.txt", "server a.example\ntoken T\n")
+        let s = State { own_dir: "/home/tester/own", extensions: [oak_of(HOUSE)] }
+        hide_typed(s)
+        assert load_text("$folder/settings.txt") == "server a.example\n"
+    }
+}

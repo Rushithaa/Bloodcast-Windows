@@ -1,0 +1,111 @@
+/// Files that an extension sends. It names each in a request, and Bloodcast reads it while it goes (native/sent.h): one in a folder
+/// that the extension said it needs, one in its own `kept`, or one that the user chose for it.
+namespace bloodcast
+
+priv const MOST_PIECES: u64 = 20
+/// What the row of a folder answers with, to look into it. Nobody can type that.
+priv const DO_LOOK_IN: str = "\0into "
+
+/// A piece of what is sent: a text or a file, under a name in a form, or without one as the whole body.
+@derive(Eq)
+pub struct Part {
+    pub name: str = ""
+    pub text: str = ""
+    pub file: str = ""
+}
+
+/// Take a line of a request that is about what is sent. Returns false for one that is not.
+pub fn read_part(mut w: Want, word: str, rest: str) -> bool {
+    let (name, more) = word_and_text(rest)
+    match word {
+        "send" => w.parts.push(Part { file: unwritten(rest) })
+        "part" => w.parts.push(Part { name, text: unwritten(more) })
+        "attach" => w.parts.push(Part { name, file: unwritten(more) })
+        _ => return false
+    }
+    if w.method == "GET" { w.method = "POST" }
+    true
+}
+
+/// Whether the pieces of `w` make a body.
+pub fn sends_well(w: Want) -> bool {
+    if w.parts.len() == 0u64 { return true }
+    if w.body.len() > 0u64 || w.parts.len() > MOST_PIECES || w.method == "GET" || w.parts.any(|p| p.name.contains("\0") || p.text.contains("\0") || p.file.contains("\0")) { return false }
+    // Only a form has more than one, and there each has a name.
+    if w.parts[0].name.len() == 0u64 { w.parts.len() == 1u64 && w.parts[0].file.len() > 0u64 } else { w.parts.all(|p| p.name.len() > 0u64) }
+}
+
+/// The files that the user chose for `e`: in its settings, in the answers that it is given, and those selected in the app in front.
+pub fn chosen_files(e: Extension, given: str, answered: Vec<str>) -> Vec<str> {
+    let out = [x.value.clone() for x in e.settings if x.kind == "file" && x.value.starts_with("/")]
+    for l in given.lines() { if l.starts_with("file /") { out.push(unwritten(l[5u64..].clone())) } }
+    for a in answered { if a.starts_with("/") { out.push(a.clone()) } }
+    out
+}
+
+/// The folder that `path` may be read in and the way to it from there, or `None` when `e` may not send it. `own` is its folder.
+pub fn place_to_send(e: Extension, path: str, home: str, own: str, chosen: Vec<str>) -> Option<(str, str)> {
+    if chosen.contains(path) && file_name(path).len() > 0u64 { return .Some((parent_of(path), file_name(path))) }
+    let full = if path.starts_with("~/") { "$home${path[1u64..]}" } else { path.clone() }
+    if full.split("/").any(|p| p == ".." || p == ".") { return .None }
+    if full.starts_with("kept/") { return .Some((own.clone(), full)) }
+    for f in folders_for(e, home).split("\0") {
+        if f.len() < 3u64 { continue }
+        let folder = f[1u64..].clone()
+        while folder.len() > 1u64 && folder.ends_with("/") { folder = folder[0u64..folder.len() - 1u64].clone() }
+        if full.starts_with("$folder/") && full.len() > folder.len() + 1u64 { return .Some((folder.clone(), full[folder.len() + 1u64..].clone())) }
+    }
+    .None
+}
+
+/// The pieces of `w` as `Native.talk_send` takes them, or `None` when one is a file that `e` may not send.
+pub fn sent_pieces(e: Extension, w: Want, home: str, own: str, chosen: Vec<str>) -> Option<str> {
+    let out = ""
+    for p in w.parts {
+        let (folder, way) = if p.file.len() > 0u64 { place_to_send(e, p.file, home, own, chosen)? } else { ("", "") }
+        out.push("${p.name}\0${p.text}\0$folder\0$way\0")
+    }
+    .Some(out)
+}
+
+// --- Choosing a file
+
+pub fn asks_file(s: State) -> bool { is_extending(s) && is_asking(s) && question(s).kind == "file" }
+
+/// Whether what is asked for is found by its name or by walking to it.
+pub fn asks_path(s: State) -> bool { asks_folder(s) || asks_file(s) }
+
+priv fn file_answer(s: State, path: str, folder: bool, section: str, note: str) -> ResultItem {
+    ResultItem { kind: .Fallback, title: file_name(path), note: if note.len() > 0u64 { note.clone() } else if section != "Files" || parent_of(path) == s.home { "" } else { in_home(parent_of(path), s.home) }, payload: if folder { "folder" } else { "file-text" }, action: .Answer(if folder { "$DO_LOOK_IN$path" } else { path.clone() }), section: section.clone() }
+}
+
+/// The files to choose from: what is selected and what came last into Downloads, those with what is typed in their name, or what is
+/// at the path that is typed. A folder leads to what is in it.
+fn file_answers(s: State, typed: str) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    if walked_entries(s, true) is .Some(found) {
+        for (path, folder, section) in found { out.push(file_answer(s, path, folder, section, "")) }
+    } else if typed.len() == 0u64 {
+        for path in s.extending.selected_files { out.push(file_answer(s, path, false, "Selected", "")) }
+        if question(s).otherwise is .Some(d) { out.push(ResultItem { kind: .Fallback, title: if d.len() == 0u64 { "Leave it empty" } else { file_name(d) }, note: if d.len() == 0u64 { "" } else { "Default" }, payload: "file-text", action: .Answer(d.clone()), section: "Files" }) }
+        for (path, note) in latest_files(s) { out.push(file_answer(s, path, false, "Latest downloads", note)) }
+    } else {
+        for f in s.look.found { if f.kind != "d" && has_words(plain(typed), file_name(f.path)) { out.push(file_answer(s, f.path, false, "Files", "")) } }
+    }
+    for i in 0..out.len() { out[i].order = i }
+    out
+}
+
+/// Look into the folder that a row stands for. Returns false for every other answer.
+fn opens_folder(mut s: State, answer: str) -> bool {
+    if !answer.starts_with(DO_LOOK_IN) { return false }
+    update(mut s, .SetQuery(search_inside(s, answer[DO_LOOK_IN.len()..].clone())))
+    true
+}
+
+/// Where Tab leads from the selected row while a file is asked for: into a folder.
+fn file_walk(s: State) -> Option<str> {
+    let item = s.results.get_cloned(s.sel)?
+    let .Answer(a) = item.action else { return .None }
+    if a.starts_with(DO_LOOK_IN) { .Some(search_inside(s, a[DO_LOOK_IN.len()..].clone())) } else { .None }
+}

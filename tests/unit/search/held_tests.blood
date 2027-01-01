@@ -1,0 +1,103 @@
+namespace bloodcast
+
+const HELD_MS: u64 = 1000000
+
+test "the numbers of the results show while the key is held, and not for a shortcut" {
+    let s = State {}
+    s.apps = [AppEntry { name: "App $i", path: "/Applications/App $i.app" } for i in 0..12u64]
+    update(mut s, .SetQuery("App"))
+    mind_held(mut s, true, false, 1000u64 * HELD_MS)
+    assert number_keys(s, 0u64).len() == 0u64 && minds_held(s)
+    mind_held(mut s, true, false, 1300u64 * HELD_MS)
+    assert number_keys(s, 0u64).len() == 0u64
+    s.dirty = false
+    mind_held(mut s, true, false, 1360u64 * HELD_MS)
+    assert s.dirty && !minds_held(s) && number_keys(s, 0u64) == ["⌘", "1"] && number_keys(s, 8u64) == ["⌘", "9"] && number_keys(s, 9u64).len() == 0u64
+    // Waiting for something else leaves them alone.
+    mind_waiting(mut s, true, 1370u64 * HELD_MS)
+    assert number_keys(s, 0u64).len() == 2u64
+    // Another key makes it a shortcut, until it is let go.
+    mind_held(mut s, true, true, 1400u64 * HELD_MS)
+    mind_held(mut s, true, false, 2400u64 * HELD_MS)
+    assert number_keys(s, 0u64).len() == 0u64 && !minds_held(s)
+    mind_held(mut s, false, false, 2500u64 * HELD_MS)
+    mind_held(mut s, true, false, 2600u64 * HELD_MS)
+    mind_held(mut s, true, false, 3000u64 * HELD_MS)
+    s.os = .Linux
+    assert number_keys(s, 1u64) == ["Ctrl", "2"]
+    s.menu.open = true
+    assert number_keys(s, 1u64).len() == 0u64
+}
+
+test "the longest title makes room for its number" {
+    let s = State {}
+    s.apps = [AppEntry { name: "App ${"wide ".repeat(60u64)}$i", path: "/Applications/App $i.app" } for i in 0..3u64]
+    update(mut s, .SetQuery("App"))
+    let title = list_id().index(1u64).child("title")
+    let before = shown(s).rect_of(title) ?? ui.Rect.zero()
+    s.waits.numbers.tells = true
+    let w = shown(s)
+    let after = w.rect_of(title) ?? ui.Rect.zero()
+    let keys = w.rect_of(list_id().index(1u64).child("number")) ?? ui.Rect.zero()
+    assert before.w > 0.0 && after.h == before.h && after.x == before.x && keys.w > 0.0 && after.x + after.w <= keys.x
+}
+
+/// What is open after `keys` were pressed one after the other, each held down or not.
+priv fn held_through(mut s: State, keys: [(i32, bool)]) -> str needs { ui.WindowHost, Native, std.sys.Clock } {
+    let sh = ui.Window.open(WIN_W, WIN_H, "probe", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+    let p = PaletteWindow { sh, w: shown(s), ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), pinned: false, visible: true }
+    let said: Vec<str> = []
+    for k in keys {
+        let _ = p.sh.post_event(ui.engine.EV_KEY, if k.1 { ui.engine.MOD_REPEAT } else { 0u32 }, k.0, 0)
+        let _ = p.listen(mut s, 0u64)
+        said.push("${s.query}/${s.mode.title()}/${s.menu.open}/${s.want_hide}")
+    }
+    p.sh.close()
+    std.text.join(said, " ")
+}
+
+test "Escape and Delete lead out once, however long they are held" {
+    provide { ui.WindowHost, Native, std.sys.Clock.Test } {
+        let inside = State { headless: true, sandbox: true, clipboard: [Clip { text: "first" }, Clip { text: "second" }] }
+        update(mut inside, .SetMode(.Clipboard))
+        update(mut inside, .SetQuery("fi"))
+        let esc = ui.engine.HOST_KEY_ESCAPE
+        let s = inside.clone()
+        assert held_through(mut s, [(esc, false), (esc, true), (esc, true), (esc, false), (esc, true), (esc, false)]) == "/Clipboard History/false/false /Clipboard History/false/false /Clipboard History/false/false /Search/false/false /Search/false/false /Search/false/true"
+        // It deletes as long as there is something, and then stops.
+        let back = ui.engine.HOST_KEY_BACKSPACE
+        s = inside.clone()
+        assert held_through(mut s, [(back, false), (back, true), (back, true), (back, true), (back, false)]) == "f/Clipboard History/false/false /Clipboard History/false/false /Clipboard History/false/false /Clipboard History/false/false /Search/false/false"
+        s = inside.clone()
+        update(mut s, .OpenActions)
+        assert held_through(mut s, [(esc, false), (esc, true)]) == "fi/Clipboard History/false/false fi/Clipboard History/false/false"
+    }
+}
+
+test "a key that is held down chooses once, and not what comes up next too" {
+    provide { ui.WindowHost, Native, std.sys.Clock.Test } {
+        let s = State { headless: true, sandbox: true, clipboard: [Clip { text: "first" }, Clip { text: "second" }] }
+        update(mut s, .SetQuery("clipboard history"))
+        let sh = ui.Window.open(WIN_W, WIN_H, "probe", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        let p = PaletteWindow { sh, w: shown(s), ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), pinned: false, visible: true }
+        let _ = p.sh.post_event(ui.engine.EV_KEY, 0u32, 13, 0)
+        assert p.listen(mut s, 0u64) && s.mode is .Clipboard && s.action is .None
+        p.w = shown(s)
+        let _ = p.sh.post_event(ui.engine.EV_KEY, ui.engine.MOD_REPEAT, 13, 0)
+        assert p.listen(mut s, 0u64) && s.action is .None
+        let _ = p.sh.post_event(ui.engine.EV_KEY, 0u32, 13, 0)
+        assert p.listen(mut s, 0u64) && s.action == Action.Copy("first")
+        // Cmd+. would force it the second time.
+        s = State { headless: true, sandbox: true, showing: Showing { run: 7, lines: ["one"] } }
+        rebuild(mut s)
+        p.w = shown(s)
+        let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 46, 0)
+        assert p.listen(mut s, 0u64) && s.action == Action.StopRun { run: 7, force: false }
+        s.action = .None
+        note_stop(mut s, 7u64)
+        p.w = shown(s)
+        let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32 | ui.engine.MOD_REPEAT, 46, 0)
+        assert p.listen(mut s, 0u64) && s.action is .None
+        p.sh.close()
+    }
+}

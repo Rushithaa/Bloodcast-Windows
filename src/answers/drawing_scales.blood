@@ -1,0 +1,110 @@
+/// Lengths on a drawing and in reality, such as `3.5 m at 1:50`, and angles out of `atan` in degrees or turns.
+namespace bloodcast
+
+/// The scale that `text` is: `1:50`, or `2:1` for what is drawn larger than it is.
+priv fn scale_of(text: str) -> Option<f64> {
+    let parts = text.trim().split(":")
+    if parts.len() != 2u64 || !all_digits(parts[0]) || !all_digits(parts[1]) || parts[0].len() > 6u64 || parts[1].len() > 9u64 { return .None }
+    // 1:05 is a time.
+    if parts[0].starts_with("0") || parts[1].starts_with("0") { return .None }
+    // 16:9 is a shape, and 17:30 a time.
+    if parts[0] != "1" && parts[1] != "1" { return .None }
+    let drawn = std.num.parse_f64(parts[0]) ?? return .None
+    let real = std.num.parse_f64(parts[1]) ?? return .None
+    if drawn <= 0.0 || real <= 0.0 || drawn == real { .None } else { .Some(drawn / real) }
+}
+
+/// `3.5 m at 1:50`, `1:50 3.5 m`, and back with `7 cm at 1:50 to real`. A unit can be asked for: `3.5 m at 1:50 in mm`.
+pub fn on_drawing(query: str) -> Option<Answer> {
+    if !query.contains(":") || query.len() > 80u64 { return .None }
+    let q = plain_marks(query).trim()
+    let back = false
+    for end in ["to real size", "in real size", "real size", "to real life", "in real life", "to reality", "in reality", "to real", "in real", "real"] {
+        let from = q.len() - std.num.min(q.len(), end.len() + 1u64)
+        if from == 0u64 || !q.is_char_boundary(from) || !eq_ci(q[from..], " $end") { continue }
+        q = q[0u64..from].trim()
+        back = true
+        break
+    }
+    let words: Vec<str> = [w.clone() for w in q.split(" ") if w.len() > 0u64]
+    let at = words.find_index(|w| scale_of(w) is .Some(_))?
+    let scale = scale_of(words[at])?
+    let lead = joined_words(words, 0u64, if at > 0u64 && among(words[at - 1u64], "at|on|to|scale|@") { at - 1u64 } else { at })
+    if at > 1u64 && among(words[at - 1u64], "scale") && among(words[at - 2u64], "at|in|on|to") { lead = joined_words(words, 0u64, at - 2u64) }
+    let rest = joined_words(words, at + 1u64, words.len())
+    let all = units()
+    let into: Option<u64> = .None
+    if lead.len() > 0u64 && rest.len() > 0u64 {
+        let unit = after_word(rest, "in") ?? after_word(rest, "to")?
+        into = .Some(all.find_index(|u| u.family == "length" && u.names.any(|n| eq_ci(n, unit)))?)
+    } else if lead.len() == 0u64 { lead = rest }
+    let q = quantity(all, "length", lead)?
+    let size = q.value * if back { 1.0 / scale } else { scale }
+    let meters = std.f64.abs(size)
+    let inches = all[q.unit].factor == 0.0254 || all[q.unit].factor == 0.3048 || all[q.unit].factor == 0.9144 || all[q.unit].factor == 1609.344
+    let name = if inches { if back && meters >= 0.3047999 { "ft" } else { "in" } } else if meters < 0.0099999 { "mm" } else if meters < 0.9999999 { "cm" } else if meters < 999.9999 { "m" } else { "km" }
+    let to = into ?? all.find_index(|u| u.family == "length" && u.names[0] == name)?
+    let a = converted(all, Quantity { value: size, size: meters, unit: to, parts: 1u64, signed: false }, to)?
+    .Some(Answer { note: if back { "In reality" } else { "On the drawing" }, ..a })
+}
+
+priv fn after_word(text: str, word: str) -> Option<str> { if text.len() > word.len() + 1u64 && eq_ci(text[0u64..text.floor_char_boundary(word.len() + 1u64)], "$word ") { .Some(text[word.len() + 1u64..].trim()) } else { .None } }
+
+priv const ANGLE_CALLS: str = "asin acos atan atan2 arcsin arccos arctan"
+
+/// The value of `text` when it is one of the functions that give an angle and nothing else: `atan(0.05)`, `atan 0.05`.
+priv fn angle_of(text: str) -> Option<f64> {
+    let q = plain_marks(text).trim()
+    if q.starts_with("=") { q = q[1u64..].trim() }
+    let end: u64 = 0
+    while end < q.len() && is_alnum(q.byte(end)) { end += 1 }
+    if !ANGLE_CALLS.split(" ").any(|f| eq_ci(f, q[0u64..end])) { return .None }
+    let args = q[end..].trim()
+    if !args.starts_with("(") { return if is_amount(args) { sum_of("=${q[0u64..end]}($args)") } else { .None } }
+    // Both parentheses belong together: atan(1) + atan(2) is a sum.
+    let open: u64 = 0
+    for i in 0..args.len() {
+        if args.byte(i) == 40u8 { open += 1 } else if args.byte(i) == 41u8 {
+            open -= 1
+            if open == 0u64 { return if i + 1u64 == args.len() { sum_of("=$q") } else { .None } }
+        }
+    }
+    .None
+}
+
+priv fn degrees_text(angle: f64) -> str { "${format_value(brief(settled(angle * 180.0 / std.f64.PI, 180.0)))}°" }
+
+priv const ANGLE_NAMES: str = "°|deg|degree|degrees|rad|radian|radians|grad|gradian|gradians|gon|turns|turn|revolution|revolutions|arcmin|arcminute|arcminutes|arcsec|arcsecond|arcseconds"
+
+priv fn angle_answer(angle: f64, unit: str) -> Option<Answer> {
+    let all = units()
+    let to = all.find_index(|u| u.family == "angle" && u.names.any(|n| eq_ci(n, unit)))?
+    if all[to].names[0] != "°" {
+        let degrees = settled(angle * 180.0 / std.f64.PI, 180.0)
+        return converted(all, Quantity { value: degrees, size: std.f64.abs(degrees), unit: to, parts: 1u64, signed: false }, to)
+    }
+    let text = degrees_text(angle)
+    .Some(Answer { text: text.clone(), copy: text.replace("°", "") })
+}
+
+/// `atan(0.05) in degrees`, `asin(1) in turns`, `atan(1) degrees`
+pub fn angle_in(query: str) -> Option<Answer> {
+    for sep in [" in ", " to ", " as "] {
+        let at = find_ci(sep, query, 0u64) ?? continue
+        let unit = query[at + sep.len()..].trim()
+        if !among(unit, ANGLE_NAMES) { continue }
+        return angle_answer(angle_of(query[0u64..at])?, unit)
+    }
+    let q = query.trim()
+    let cut = if q.ends_with("°") { q.len() - "°".len() } else { q.rfind(" ") ?? 0u64 }
+    let unit = q[cut..].trim()
+    if !among(unit, ANGLE_NAMES) { return .None }
+    angle_answer(angle_of(q[0u64..cut].trim())?, unit)
+}
+
+/// What to know about an angle in `query`, a sum that comes to `text`.
+pub fn angle_said(query: str, text: str) -> str {
+    if text != "Undefined" { if angle_of(query) is .Some(v) { return "In radians · ${degrees_text(v)}" } }
+    // Whoever multiplies with 180 has turned it into degrees already.
+    if query.contains("180") && ["asin", "acos", "atan", "arc"].any(|f| find_ci(f, query, 0u64) is .Some(_)) { "" } else { angle_note(query) }
+}

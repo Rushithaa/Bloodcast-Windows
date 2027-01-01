@@ -1,0 +1,79 @@
+/// Alarms, timers and reminders said in many ways: each rings when it was said, or there is none.
+namespace bloodcast
+
+/// What Return would start: `07:30 +1 tea` rings tomorrow and `07:30 *31` on weekdays.
+priv fn rings(query: str) -> str {
+    let m = in_bucharest()
+    let got = asked_again(query, m) ?? asked_timers(query)
+    if got.len() == 0u64 && asked_again(query, m) is .None { got = asked_alarms(query, m) }
+    if got.len() == 0u64 && asked_again(query, m) is .None { got = open_reminder(query) }
+    if got.len() == 0u64 { return "none" }
+    let t = got[0u64].clone()
+    let ahead = day_at(t.ends, m) - local_day(m)
+    let when = if t.secs > 0 { length_text(t.secs) } else { "${clock_text(floor_mod(t.ends + here(m).zone.ahead(t.ends), DAY_S), false)}${if t.days > 0 { " *${t.days}" } else if ahead > 0 { " +$ahead" } else { "" }}" }
+    if t.name.len() > 0u64 { "$when ${t.name}" } else { when }
+}
+
+priv fn wrong_rings(pairs: Vec<(str, str)>) -> str {
+    let wrong = ""
+    for (query, want) in pairs { if rings(query) != want { wrong.push("$query: ${rings(query)}, not $want\n") } }
+    wrong
+}
+
+test "a clock beside an alarm or a reminder is a time of the day, wherever it stands" {
+    assert wrong_rings([("7:30 alarm", "07:30 +1"), ("my alarm 7:30", "07:30 +1"), ("morning alarm 6:45", "06:45 +1"), ("evening alarm 9", "21:00"), ("wake up alarm 7:30", "07:30 +1 wake up"), ("7:30 alarm tomorrow", "07:30 +1"), ("friday alarm 7:30", "07:30 +2"), ("can you set an alarm for 7:30 please", "07:30 +1")
+        ("remind me to call mom 17:30", "17:30 call mom"), ("remind me about lunch 12:30", "12:30 +1 lunch"), ("remind me to call mom tomorrow 17:30", "17:30 +1 call mom"), ("meeting reminder 15:00", "15:00 +1 meeting"), ("timer to 17:00", "17:00")
+        ("alarm 7.30", "07:30 +1"), ("alarm 730", "07:30 +1"), ("alarm 1830", "18:30"), ("remind me at 7.30 to run", "07:30 +1 run"), ("alarm 6.30pm", "18:30"), ("alram 7:30", "07:30 +1")
+        ("timer 1:30", "1 minute 30 seconds"), ("tea timer 1:30", "1 minute 30 seconds tea"), ("1:30 countdown", "1 minute 30 seconds"), ("timer to 5:00", "5 minutes")]) == ""
+}
+
+test "the time of the day in words" {
+    assert wrong_rings([("remind me to call mom at half past 5", "17:30 call mom"), ("remind me to call mom at quarter to 6", "17:45 call mom"), ("alarm half past six", "18:30"), ("alarm quarter to 1", "00:45 +1"), ("alarm at seven", "19:00"), ("alarm at seven thirty", "19:30"), ("remind me at ten past 5 to leave", "17:10 leave")
+        ("alarm half past 7 am", "07:30 +1"), ("remind me to call mom in the morning", "09:00 +1 call mom"), ("remind me in the evening to call", "18:00 call"), ("wake me up at 7", "19:00"), ("wake me up tomorrow at 6:30", "06:30 +1"), ("wake me in 20 min", "20 minutes")
+        ("alarm tomorrow", "07:00 +1"), ("alarm friday", "07:00 +2"), ("remind me at five to seven to leave", "none")]) == ""
+}
+
+test "words that only ask are no name" {
+    assert wrong_rings([("set the timer for 10 minutes", "10 minutes"), ("please set a timer for 10 minutes", "10 minutes"), ("create a timer for 10 minutes", "10 minutes"), ("add timer 10 min", "10 minutes"), ("countdown from 10 min", "10 minutes"), ("set the pasta timer to 10 min", "10 minutes pasta"), ("timr 5 min", "5 minutes")
+        ("pomodoro 50 min", "50 minutes Pomodoro"), ("start pomodoro", "25 minutes Pomodoro"), ("pomodoro timer", "25 minutes Pomodoro")]) == ""
+    for q in ["tier 3", "times 5", "timed 5 min", "pomodoro app", "timer 5 min and 10 min"] { assert "$q ${rings(q)}" == "$q none" }
+}
+
+test "alarms that come again, and the days they leave out" {
+    for q in ["alarm 7:30 not on weekends", "alarm 7:30 except weekends", "alarm 7:30 no weekends", "alarm 7:30 monday to friday", "alarm 7:30 mon to fri", "alarm 7:30 monday through friday", "alarm 7:30 from monday to friday", "alarm 7:30 between monday and friday", "alarm 7:30 every mon-fri", "alarm 7:30 mondays to fridays", "alarm 7:30 mon-fri", "alarm mon-fri 7:30", "weekday alarm 7:30", "alarm 7:30 all weekdays"] { assert "$q ${rings(q)}" == "$q 07:30 *31" }
+    for q in ["everyday alarm 7:30", "alarm 7:30 everyday", "alarm 7:30 all days", "alarm 7:30 repeat every day", "repeating alarm 7:30 daily"] { assert "$q ${rings(q)}" == "$q 07:30 *127" }
+    for q in ["alarm 7:30 every day except sunday", "alarm 7:30 every day but not on sunday", "alarm 7:30 weekdays and saturday"] { assert "$q ${rings(q)}" == "$q 07:30 *63" }
+    assert wrong_rings([("alarm 7:30 weekdays except friday", "07:30 *15"), ("alarm 7:30 monday and wednesday", "07:30 *5"), ("alarm 7:30 mon wed fri", "07:30 *21"), ("alarm 7:30 mon/wed/fri", "07:30 *21"), ("alarm 7:30 weekly on monday", "07:30 *1"), ("weekend alarm 9:00", "09:00 *96"), ("alarm 7:30 only on weekends", "07:30 *96"), ("alarm 7:30 fri-mon", "07:30 *113")
+        ("remind me to run on monday and wednesday at 9", "09:00 *5 run"), ("remind me every week on friday at 9 to call", "09:00 *16 call"), ("remind me on sundays that there is no friday meeting", "09:00 *64 there is no friday meeting")]) == ""
+    // Of two halves of the day it is the one people are awake in, whenever it is typed.
+    assert wrong_rings([("alarm 7 every day", "07:00 *127"), ("alarm 5 every day", "17:00 *127"), ("alarm 12 every day", "12:00 *127"), ("remind me every monday at 9 to stretch", "09:00 *1 stretch")]) == ""
+}
+
+test "a time that was not understood sets no alarm" {
+    for q in ["alarm every 2 weeks 7:30", "alarm 7:30 repeat", "alarm 7:30 every day except holidays", "alarm 7:30 every day until friday", "alarm 7:30 every day for 2 weeks", "alarm 7:30 every day starting monday", "alarm 7:30 tomorrow not friday", "alarm 7am and 8am", "remind me monthly to pay rent", "timer 10 min tomorrow", "remind me hourly to drink"] { assert "$q ${rings(q)}" == "$q none" }
+}
+
+test "the day of a month alone is the next one, and a name can follow an hour" {
+    assert wrong_rings([("remind me to pay rent on the 1st at 9", "09:00 +2 pay rent"), ("remind me on the 1st to pay rent", "09:00 +2 pay rent"), ("alarm 9:00 on the 1st", "09:00 +2"), ("alarm 9:00 on 15th", "09:00 +16"), ("alarm 18:00 on the 30th", "18:00"), ("alarm at 7 on the 5th floor", "none")
+        ("remind me tomorrow at 5 gym", "17:00 +1 gym"), ("remind me at 5 call mom", "17:00 call mom"), ("remind me on friday at 9 dentist", "09:00 +2 dentist")
+        ("remind me at 5 oc", "none"), ("remind me at 5 minutes", "none"), ("remind me at 5 tomo", "none"), ("remind me at 5 sat", "17:00 +3")]) == ""
+}
+
+test "a day at the end belongs to the alarm, and one inside a name to the name" {
+    assert wrong_rings([("remind me at 5 to call mom tomorrow", "17:00 +1 call mom"), ("remind me at 5 to call mom on friday", "17:00 +2 call mom"), ("alarm 5pm for friday", "17:00 +2"), ("remind me at 5 to buy tickets for friday", "17:00 buy tickets for friday"), ("remind me at 5 to finish it by friday", "17:00 finish it by friday"), ("remind me at 5 to join the monday meeting", "17:00 join the monday meeting")
+        ("remind me at 17:00 to call at 18:00", "17:00 call at 18:00"), ("remind me friday at 5 to call on monday", "17:00 +2 call on monday"), ("remind me in 10 min to join the 5:30 call", "10 minutes join the 5:30 call"), ("remind me at 5 to hide easter eggs", "17:00 hide easter eggs"), ("remind me to buy a midnight snack", "10 minutes buy a midnight snack")
+        ("remind me at 8 to take the weekly pill", "20:00 take the weekly pill")]) == ""
+}
+
+test "a week goes by between two of them" {
+    assert rings("alarm 7:30 weekly") == rings("alarm 7:30 every week") && rings("alarm 7:30 weekly") != "none"
+    assert rings("weekly alarm friday 18:00") == rings("alarm every friday 18:00")
+}
+
+test "a range from a pair of days to one does not stand still" {
+    let m = in_bucharest()
+    let .Some(weekend) = asked_again("alarm 7:30 between weekends and friday", m) else { return assert false }
+    assert weekend.len() == 1u64 && weekend[0u64].days == 112i64
+    let .Some(plural) = asked_again("alarm 7:30 between mondays and friday", m) else { return assert false }
+    assert plural.len() == 1u64 && plural[0u64].days == 31i64
+}

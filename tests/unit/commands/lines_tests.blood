@@ -1,0 +1,42 @@
+namespace bloodcast
+
+priv fn speaker(needs: Vec<str>, server: str) -> Extension {
+    let e = read_extension("speaker", "name Speaker\nabout Speaks\nversion 1.0.0\nby A\nicon globe\nsetting server Mail server\nkind site\nsetting pin PIN\nkind secret\n${std.text.join(["needs $n\n" for n in needs], "")}command go Go\n") ?? return Extension { id: "", name: "" }
+    for x in mut e.settings { if x.id == "server" { x.value = server.clone() } }
+    e
+}
+
+test "an extension speaks only with whom it named, in the way it said" {
+    let e = speaker(["talk ws://localhost:4455", "talk wss://live.example.org", "talk tcp://192.168.1.9:9100", "talk udp://255.255.255.255:48899", "internet other.example.org"], "")
+    for to in ["ws://localhost:4455", "ws://localhost:4455/a/b?c=1", "wss://live.example.org/socket", "tcp://192.168.1.9:9100", "udp://255.255.255.255:48899"] { assert may_talk(e, to) }
+    for to in ["ws://localhost:4456", "wss://localhost:4455", "tcp://localhost:4455", "wss://live.example.org.evil.example/", "wss://live.example.org@evil.example/", "ws://live.example.org", "tcp://192.168.1.9:9100/x", "tcp://192.168.1.9", "udp://255.255.255.255:1", "tcp://255.255.255.255:48899", "https://other.example.org", "wss://other.example.org", "http://localhost:4455", "file:///etc/passwd", "", "ws://", "ws://localhost:4455\n.evil.example"] { assert !may_talk(e, to) }
+}
+
+test "nobody far away is spoken to without encryption" {
+    let e = speaker(["talk ws://live.example.org", "talk tcp://mail.example.org:25", "talk tcp://8.8.8.8:53", "talk udp://8.8.8.8:53", "talk tcp://localhost:0", "talk tcp://localhost:99999"], "")
+    for n in e.needs {
+        assert !may_talk(e, n[5u64..].clone())
+        assert talk_permission(e, n[5u64..].clone()) is .None
+    }
+}
+
+test "a setting says who it is, and the extension the port" {
+    let needs: Vec<str> = ["talk tls://{server}:465"]
+    let e = speaker(needs, "mail.example.org")
+    assert may_talk(e, "tls://mail.example.org:465") && !may_talk(e, "tls://mail.example.org:25") && !may_talk(e, "tcp://mail.example.org:465") && !may_talk(e, "tls://mail.example.com:465")
+    assert may_talk(speaker(needs, "https://mail.example.org:993/"), "tls://mail.example.org:465")
+    let near = speaker(["talk ws://{server}"], "192.168.1.5:4455")
+    assert may_talk(near, "ws://192.168.1.5:4455") && !may_talk(near, "ws://192.168.1.5:80")
+    assert !may_talk(speaker(needs, ""), "tls://:465") && !may_talk(speaker(["talk tls://{pin}:465"], ""), "tls://a.example:465")
+    // Before it is installed it is called by its name.
+    assert talk_permission(speaker(needs, ""), "tls://{server}:465") == .Some(("Talk to a device or service", "globe", "Mail server"))
+    for need in ["tls://{pin}:465", "tls://{nobody}:465", "tls://{server}:465x", "gopher://{server}:70", "tls://{server", "{server}"] { assert talk_permission(speaker(needs, ""), need) is .None }
+}
+
+test "what is told and heard is read in its order, and one line has one speaker" {
+    let all = read_wants("talk ws://localhost:4455\nhear\ntell {\"a\":1}\\nb\nhear \"id\"\nhear \"??? \"\ntalk udp://192.168.1.2:5\nbytes\ntell ff\nhear")
+    assert all.len() == 2u64 && all[0].with == ["h", "t{\"a\":1}\nb", "h\"id\"", "h??? "] && all[0].method != "bytes" && all[1].method == "bytes" && all[1].with == ["tff", "h"]
+    assert !speaks_twice(all)
+    all[1].what = all[0].what.clone()
+    assert speaks_twice(all)
+}

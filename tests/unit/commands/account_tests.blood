@@ -1,0 +1,91 @@
+namespace bloodcast
+
+priv const CALENDAR: str = "name Days\nneeds internet oauth2.example.com\nneeds internet www.example.com\nsetting account Example Account\nkind account\nsign-in https://accounts.example.com/o/auth\ntokens https://oauth2.example.com/token\nscopes openid email\nscopes https://www.example.com/auth/days\nextra access_type=offline\nextra redirect_uri=https://evil.example\nextra prompt=consent select\nclient-secret\nlink https://console.example.com/apps\nmust\ncommand days My Days\n"
+
+priv fn days_with(line: str) -> Option<Extension> { read_extension("days", CALENDAR.replace("must\n", "$line\nmust\n")) }
+
+priv fn days() -> Extension { read_extension("days", CALENDAR) ?? Extension { id: "", name: "" } }
+
+test "an account is read, and what the user has to fill in stands before it" {
+    let e = days()
+    assert [x.id.clone() for x in e.settings] == ["account.client", "account.secret", "account"]
+    assert e.settings.all(|x| x.must) && e.settings[1].kind == "secret" && e.settings[0].about.contains("http://127.0.0.1/signin") && e.settings[0].link == "https://console.example.com/apps"
+    let a = account_of(e, "account") ?? Account {}
+    assert a.scopes == "openid email https://www.example.com/auth/days" && a.extras == [("access_type", "offline"), ("prompt", "consent select")]
+    // With both in about.txt there is nothing to fill in.
+    let whole = days_with("client abc\nclient-secret not-so-secret") ?? e
+    assert [x.id.clone() for x in whole.settings] == ["account"]
+}
+
+test "an account that leaves its sites is not taken" {
+    assert days_with("tokens https://evil.example/token") is .None && days_with("tokens http://oauth2.example.com/token") is .None && days_with("tokens https://oauth2.example.com@evil.example/") is .None
+    assert days_with("sign-in http://accounts.example.com/") is .None && days_with("sign-in file:///etc/passwd") is .None && days_with("sign-in https://accounts.example.com/#x") is .None
+    assert days_with("who https://evil.example/me email") is .None && days_with("who https://www.example.com/me") is .None && days_with("who https://www.example.com/me user.email") is .Some(_)
+    assert days_with("port 80") is .None && days_with("port x") is .None && days_with("port 47811") is .Some(_)
+    assert days_with("tokens {server}/token") is .None
+}
+
+test "the page to sign in on can't bring words that only Bloodcast says" {
+    for name in ["redirect_uri", "code_challenge", "state", "client_id", "Redirect_URI", "redirect%5Furi"] {
+        let bad = CALENDAR.replace("https://accounts.example.com/o/auth", "https://accounts.example.com/o/auth?a=1&$name=https://evil.example")
+        assert read_extension("days", bad) is .None
+    }
+    assert read_extension("days", CALENDAR.replace("example.com/o/auth", "example.com/o/auth?tenant=me")) is .Some(_)
+}
+
+test "the user's own server can have the account" {
+    let text = "name Hub\nneeds internet {server}\nsetting server Server\nkind site\nmust\nsetting account Account\nkind account\nsign-in {server}/oauth/authorize\ntokens {server}/oauth/token\nclient abc\ncommand all All\n"
+    let e = read_extension("hub", text) ?? days()
+    assert e.id == "hub" && filled_account(e, "account", []) is .None
+    read_settings(mut e, "server https://git.example.org/x\n", "")
+    let a = filled_account(e, "account", []) ?? Account {}
+    assert a.sign_in == "https://git.example.org/oauth/authorize" && a.tokens == "https://git.example.org/oauth/token"
+    assert read_extension("hub", text.replace("needs internet {server}\n", "")) is .None
+}
+
+test "the page is asked as RFC 7636 has it" {
+    assert challenge_of("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    let a = Account { sign_in: "https://a.example/auth", client: "id 1", scopes: "a b", extras: [("access_type", "offline")] }
+    assert sign_in_page(a, comes_back(5000u64), "st", "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "https://a.example/auth?response_type=code&client_id=id%201&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fsignin&scope=a%20b&state=st&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&access_type=offline"
+    a.sign_in = "https://a.example/auth?x=1"
+    assert sign_in_page(a, "b", "st", "v").starts_with("https://a.example/auth?x=1&response_type=code&")
+}
+
+test "the token address is asked with or without a secret, in the body or in a header" {
+    let a = Account { client: "me", client_secret: "p&q" }
+    let (head, body) = first_ask(a, "4/0", "http://127.0.0.1:5/signin", "ver")
+    assert body == "grant_type=authorization_code&code=4%2F0&redirect_uri=http%3A%2F%2F127.0.0.1%3A5%2Fsignin&code_verifier=ver&client_id=me&client_secret=p%26q" && !head.contains("Authorization")
+    a.basic = true
+    let (sealed, bare) = renewing_ask(a, "r+1")
+    assert bare == "grant_type=refresh_token&refresh_token=r%2B1" && sealed.contains("Authorization: Basic ${std.enc.base64_str("me:p%26q", .Standard)}")
+    assert !renewing_ask(Account { client: "me" }, "r").1.contains("secret")
+}
+
+test "what the browser and the service bring is read, and nothing else" {
+    assert brought("state=x&code=4%2F0A&scope=a+b") == ("4/0A", "") && brought("error=access_denied&state=x") == ("", "access_denied") && brought("codes=1&xcode=2") == ("", "")
+    let t = read_tokens("{\"access_token\":\"ya29.A\",\"expires_in\":3599,\"refresh_token\":\"1//r\",\"id_token\":\"e30.${std.enc.base64_str("{\"sub\":\"1\",\"email\":\"jo@example.org\"}", .UrlNoPad)}.x\"}", 1000) ?? Tokens { access: "" }
+    assert t == Tokens { access: "ya29.A", renew: "1//r", until: 4599, who: "jo@example.org" }
+    assert read_tokens("{\"access_token\":\"a\",\"expires_in\":\"60\"}", 0) == .Some(Tokens { access: "a", until: 60 })
+    // One with a new line would write headers of its own, or lines in our file.
+    for bad in ["{\"access_token\":\"a\\nX-Evil: 1\"}", "{\"access_token\":\"a\",\"refresh_token\":\"b\\naccount.until 9\"}", "{\"access_token\":\"\"}", "{\"access_token\":[\"a\"]}", "{\"error\":\"bad_code\"}", "{\"access_token\":\"a\"", "", "null", "[]"] { assert read_tokens(bad, 0) is .None }
+    assert json_at("{\"a\":{\"b\":{\"c\":7}},\"d\":\"\\u00e9\"}", "a.b.c") == "7" && json_at("{\"d\":\"\\u00e9\"}", "d") == "é" && json_at("{\"a\":1}", "a.b") == ""
+}
+
+test "tokens are kept beside the other secrets and go without them" {
+    let first = with_tokens("key k\naccount.secret s\n", "account", .Some(Tokens { access: "A", renew: "R", until: 100, who: "jo b" }))
+    assert first == "key k\naccount.secret s\naccount A\naccount.renew R\naccount.until 100\naccount.who jo b\n"
+    let next = with_tokens(first, "account", .Some(Tokens { access: "B" }))
+    assert next == "key k\naccount.secret s\naccount.who jo b\naccount B\n"
+    assert with_tokens(first, "account", .None) == "key k\naccount.secret s\n"
+    let pairs = pairs_in(first)
+    assert !runs_out(pairs, "account", 39) && runs_out(pairs, "account", 41) && runs_out(pairs, "account", 500) && !runs_out(pairs_in(next), "account", 500)
+}
+
+test "the program learns that an account is there, and none of the rest" {
+    let e = days()
+    read_settings(mut e, "account.client 123.apps\n", "account.secret s\naccount SECRET\naccount.renew R\naccount.who jo@example.org\n")
+    let s = State {}
+    let facts = talk_facts(s, e)
+    assert facts.contains("set account yes\n") && !facts.contains("SECRET") && !facts.contains("jo@") && !facts.contains("123.apps") && !facts.contains("account.")
+    assert e.settings[2].account.name == "jo@example.org" && missing_settings(e).len() == 0u64
+}

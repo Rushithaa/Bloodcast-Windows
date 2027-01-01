@@ -1,0 +1,56 @@
+namespace bloodcast
+
+priv const SENDER: str = "name Drops\nneeds internet up.example.org\nneeds folder ~/Shots\nneeds folder ~/Loose/ write\nneeds folder {place}\nneeds selection\nsetting place Folder\nkind folder\nsetting logo Logo\nkind file\nstart /etc/passwd\nsetting token Token\nkind secret\ncommand drop Drop a File\n"
+
+priv fn sender() -> Extension { read_extension("drops", SENDER) ?? Extension { id: "", name: "" } }
+
+priv fn sending(lines: str) -> Want { read_wants("fetch https://up.example.org/a\n$lines").get_cloned(0u64) ?? Want { kind: .Tool, what: "" } }
+
+priv fn sent_from(path: str) -> Option<(str, str)> { place_to_send(sender(), path, "/Users/jo", "/Users/jo/.bloodcast/extensions/drops", ["/Users/jo/Desktop/one.txt"]) }
+
+test "a request sends one file or a form with some" {
+    let whole = sending("send ~/Shots/a b.png\nheader X: y\n")
+    assert whole.method == "POST" && whole.parts == [Part { file: "~/Shots/a b.png" }] && sends_well(whole)
+    assert sending("method PUT\nsend kept/a\n").method == "PUT" && sending("send kept/a\nmethod PUT\n").method == "PUT"
+    let form = sending("part title Two\\nlines  \nattach file kept/x y.pdf\npart empty\n")
+    assert form.parts == [Part { name: "title", text: "Two\nlines" }, Part { name: "file", file: "kept/x y.pdf" }, Part { name: "empty" }] && sends_well(form)
+    for bad in ["send kept/a\nbody {}\n", "send kept/a\nsend kept/b\n", "send kept/a\npart x y\n", "send\n", "send kept/a\nmethod GET\n"] { assert !sends_well(sending(bad)) }
+    // A tool gets no files this way.
+    assert read_wants("run curl\nsend ~/Shots/a.png\n")[0].parts.len() == 0u64
+}
+
+test "only a file in a folder that was named, in its own or that the user chose is sent" {
+    let e = sender()
+    let own = "/Users/jo/.bloodcast/extensions/drops"
+    assert sent_from("~/Shots/a.png") == .Some(("/Users/jo/Shots", "a.png")) && sent_from("/Users/jo/Shots/b/c.png") == .Some(("/Users/jo/Shots", "b/c.png")) && sent_from("~/Loose/x") == .Some(("/Users/jo/Loose", "x"))
+    assert sent_from("kept/shot.png") == .Some((own.clone(), "kept/shot.png")) && sent_from("/Users/jo/Desktop/one.txt") == .Some(("/Users/jo/Desktop", "one.txt"))
+    for path in ["/Users/jo/Desktop/two.txt", "~/Desktop/one.txt.bak", "/etc/passwd", "~/Shots", "~/Shots/", "~/Shotsmore/a", "~/Shots/../.ssh/id", "kept/../run", "kept", "run", "about.txt", "settings.txt", "../secrets/x.txt", "/Users/jo/.bloodcast/secrets/drops.txt", "", "/", "~/.bloodcast/secrets/drops.txt"] { assert sent_from(path) is .None }
+    // A folder that the user has to choose is none before that.
+    read_settings(mut e, "place /Volumes/Big\nlogo /Users/jo/logo.svg\n", "")
+    assert place_to_send(e, "/Volumes/Big/a", "/Users/jo", own, []) == .Some(("/Volumes/Big", "a"))
+    assert chosen_files(e, "file /a/b\\\\c d\nselection file /etc/x\nfile relative\n", ["/x/y", "", "z"]) == ["/Users/jo/logo.svg", "/a/b\\c d", "/x/y"]
+}
+
+test "an extension can't choose a file for the user" {
+    let e = sender()
+    assert e.settings.all(|x| x.value == "") && chosen_files(e, "", []).len() == 0u64
+    let s = State {}
+    s.extensions = [e]
+    s.home = "/Users/jo"
+    update(mut s, .SetQuery("Drop a File"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), "row Send\ndo send\nquestion file Which File\nkind file\nstart /etc/passwd\nchoice /etc/passwd /Users/jo/plan.txt\n", 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert asks_file(s) && asks_path(s) && question(s).otherwise is .None && s.results.len() == 0u64
+    // Nor does another take the place of the one that was chosen.
+    let _ = finish_extension_questions(mut s, "/Users/jo/plan.txt")
+    assert s.extending.view.files == ["/Users/jo/plan.txt"] && s.extending.view.answers.any(|a| a.1 == "/Users/jo/plan.txt")
+}
+
+test "the pieces go with where each may be read" {
+    let e = sender()
+    let form = sending("part title Hi\nattach file kept/x.pdf\n")
+    assert sent_pieces(e, form, "/Users/jo", "/own", []) == .Some("title\0Hi\0\0\0file\0\0/own\0kept/x.pdf\0")
+    assert sent_pieces(e, sending("part title Hi\nattach file ~/x.pdf\n"), "/Users/jo", "/own", []) is .None
+    assert sent_pieces(e, sending("body x\n"), "/Users/jo", "/own", []) == .Some("")
+}

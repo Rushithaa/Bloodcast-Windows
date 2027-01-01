@@ -1,0 +1,471 @@
+/// "Use In": what a result holds goes straight into another command, and what comes out of that into the next one. Shift+Tab goes
+/// back through all of it, to each list as it was.
+namespace bloodcast
+
+/// What is handed on: a text, or with `files` the path of each file on a line.
+@derive(Eq)
+pub struct Passed {
+    pub text: str
+    pub files: bool = false
+}
+
+/// What it is, which says who can do something with it.
+@derive(Copy, Eq, Show)
+pub enum PassedKind {
+    Word
+    Text
+    Link
+    Email
+    Color
+    Amount
+    Picture
+    File
+}
+
+/// What a command of an extension is given in place of what is typed, copied and selected.
+@derive(Eq)
+pub struct Handed {
+    /// All of what counts as typed, and how that stands in the field: on one line, and not longer than the field takes.
+    pub typed: str = ""
+    pub shown: str = ""
+    /// What it is told as selected and copied.
+    pub facts: str = ""
+}
+
+/// A list that something was handed on from, as it was.
+pub struct PastList {
+    mode: Mode
+    query: str
+    only: str
+    narrow: Narrow
+    asking: Asking
+    extending: Extending
+    showing: Showing
+    look: Look
+    chance: Chance
+    held: Passed
+    takers: Vec<ResultItem>
+    item: Option<ResultItem>
+    clip: Option<Clip>
+    scroll: f32
+}
+
+pub struct Handing {
+    pub held: Passed = Passed { text: "" }
+    /// All that can take it, best first. One without a section is found only by typing.
+    pub takers: Vec<ResultItem> = []
+    pub steps: Vec<PastList> = []
+    /// The next view is entered by handing something on. By any other way the steps are over.
+    pub going: bool = false
+}
+
+priv const MOST_STEPS_BACK: u64 = 20
+/// So well a command has to fit to stand among the suggestions, and so many of them there are.
+priv const FITTING: u64 = 4
+priv const MOST_FIT: u64 = 8
+/// In front of the keys of habits: what was used with which kind.
+priv const USED_WITH: str = "use:"
+/// Nobody searches for a longer text, or has it written another way in the field.
+priv const MOST_ASKED: u64 = 300
+
+pub fn PassedKind.name(k: PassedKind) -> str {
+    match k {
+        .Word => "word"
+        .Text => "text"
+        .Link => "link"
+        .Email => "email"
+        .Color => "color"
+        .Amount => "amount"
+        .Picture => "picture"
+        .File => "file"
+    }
+}
+
+/// The words by which a command says that it is for that.
+priv fn PassedKind.words(k: PassedKind) -> str {
+    match k {
+        .Word => "word translate translation define definition dictionary synonym meaning spelling qr"
+        .Text => "text translate translation sentence paragraph summarize character qr"
+        .Link => "link url address website site webpage domain qr"
+        .Email => "email mail"
+        .Color => "color colour hex palette shade contrast rgb"
+        .Amount => "amount currency currencies money price convert"
+        .Picture => "image picture photo screenshot"
+        .File => "file document pdf"
+    }
+}
+
+/// What kind of thing is held.
+pub fn kind_held(h: Passed) -> PassedKind {
+    if h.files { return if h.text.split("\n").all(|p| is_picture(p)) { .Picture } else { .File } }
+    let t = h.text.trim()
+    if color_in(t) is .Some(_) { return .Color }
+    if is_link(t) { return .Link }
+    if typed_link(t) is .Some(to) { return if to.starts_with("mailto:") { .Email } else { .Link } }
+    if is_money(t) { return .Amount }
+    if t.contains("\n") || std.text.char_count(t) > 40u64 || t.split(" ").len() > 3u64 { .Text } else { .Word }
+}
+
+/// `100 USD`, `€ 12.50`: a number, and beside it a sign or a short word.
+priv fn is_money(t: str) -> bool {
+    if t.len() > 30u64 { return false }
+    let digits: u64 = 0
+    let letters: u64 = 0
+    let signs: u64 = 0
+    for c in t.chars() {
+        if c >= 48u32 && c <= 57u32 { digits += 1 } else if (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) { letters += 1 } else if c == 36u32 || c == 163u32 || c == 165u32 || (c >= 0x20A0u32 && c <= 0x20CFu32) { signs += 1 } else if !(c == 32u32 || c == 160u32 || c == 0x202Fu32 || c == 44u32 || c == 46u32 || c == 39u32) { return false }
+    }
+    digits > 0u64 && ((signs == 1u64 && letters <= 3u64) || (signs == 0u64 && letters == 3u64))
+}
+
+/// Whether `text` may leave the row it is in. What is secret may not, and neither may a text that stands for a secret.
+priv fn may_hand(s: State, text: str) -> bool { text.trim().len() > 0u64 && text.len() <= MAX_CLIP && !text.contains("\0") && !text.contains("{secret:") && !is_hidden(s, text) }
+
+priv fn hides(a: ExtensionAct) -> bool { a.hidden || a.then.any(|t| t.hidden) }
+
+/// What a row of an extension holds: what it copies or pastes, the page that it opens, or else what it says. Nothing when one of
+/// its actions copies a secret: what else stands there could be that, too.
+priv fn held_by_acts(acts: Vec<ExtensionAct>, title: str) -> str {
+    if acts.any(|a| hides(a)) { return "" }
+    if acts.find_index(|a| a.kind is .Copy | .Paste) is .Some(at) { return acts[at].value.clone() }
+    if acts.find_index(|a| a.kind is .Open && is_link(a.value)) is .Some(at) { return acts[at].value.clone() }
+    title.clone()
+}
+
+priv fn file_held(path: str) -> Option<Passed> { if path.starts_with("/") { .Some(Passed { text: path.clone(), files: true }) } else { .None } }
+
+/// What can be handed on from `item`, or `None`.
+pub fn held_in(s: State, item: ResultItem) -> Option<Passed> {
+    if is_asking(s) || s.mode is .Use | .Market | .Examples { return .None }
+    let text: str = match item.kind {
+        .File => return file_held(item.payload)
+        .Extended => if s.extending.told.rows.get_view(item.source) is .Some(r) { held_by_acts(r.acts, r.title) } else { "" }
+        .Clipboard => {
+            let .Some(c) = s.clipboard.get_view(item.source) else { return .None }
+            if c.files { return file_held(c.text) }
+            if c.image.id != 0u64 { "" } else { c.text.clone() }
+        }
+        .Snippet => if s.snippets.get_view(item.source) is .Some(n) { if n.fills.len() > 0u64 || n.body.contains("\\{") { "" } else { n.body.clone() } } else { "" }
+        .Note => if note_of(s, item) is .Some(n) { n.text.clone() } else { "" }
+        .Emoji => item.payload.clone()
+        .Printed => item.title.trim()
+        // Of a sum only the number is copied. What currency it is goes along here.
+        .Calculator | .Currency => if item.action is .Copy(what) { if may_hand(s, what) { if item.key.starts_with(MONEY_KEY) { item.title.clone() } else { what.clone() } } else { "" } } else { "" }
+        .Meaning => item.title.clone()
+        .Bookmark | .Command => if item.action is .Open(to) { if typed_link(to) is .Some(_) { (std.text.strip_prefix(to, "mailto:") ?? to).clone() } else { "" } } else { "" }
+        _ => ""
+    }
+    if may_hand(s, text) { .Some(Passed { text }) } else { .None }
+}
+
+/// What is handed on now: from the page on screen, or from the selected row.
+priv fn held_here(s: State) -> Option<Passed> {
+    if extension_page(s) {
+        let page = s.extending.view.page
+        let text = if page.acts.any(|a| hides(a)) { "" } else if page.acts.any(|a| a.kind is .Copy | .Paste) { held_by_acts(page.acts, "") } else { s.extending.view.body.clone() }
+        return if may_hand(s, text) { .Some(Passed { text }) } else { .None }
+    }
+    if is_reading(s) { return .None }
+    held_in(s, s.results.get_cloned(s.sel)?)
+}
+
+/// The row for it in the menu of what is selected.
+pub fn hand_rows(s: State) -> Vec<MenuItem> {
+    let .Some(h) = held_here(s) else { return [] }
+    // Few commands take several files.
+    if h.files && h.text.contains("\n") && takers_of(s, h).len() == 0u64 { return [] }
+    [MenuItem { label: "Use In", act: .UseIn, hint: "⌘U" }]
+}
+
+priv fn is_word_sign(b: u8) -> bool { (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b >= 128u8 }
+
+/// Whether `word` stands in `text` as a word, or more than one of it.
+priv fn says(text: str, word: str) -> bool {
+    let from: u64 = 0
+    while find_ci(word, text, from) is .Some(at) {
+        let end = at + word.len()
+        if end < text.len() && ascii_lower(text.byte(end)) == 115u8 { end += 1u64 }
+        if (at == 0u64 || !is_word_sign(text.byte(at - 1u64))) && (end == text.len() || !is_word_sign(text.byte(end))) { return true }
+        from = at + 1u64
+    }
+    false
+}
+
+/// How well a command fits, by what it says about itself. What its field asks for says the most.
+priv fn fit_of(k: PassedKind, name: str, hint: str, about: str) -> u64 {
+    let out: u64 = 0
+    for w in k.words().split(" ") {
+        if says(name, w) { out += 3u64 }
+        if says(hint, w) { out += 4u64 }
+        if says(about, w) { out += 1u64 }
+    }
+    out
+}
+
+/// The words by which the field of a command says that it wants just that, and those by which it takes any text or looks for a name.
+priv const WANTED: [(PassedKind, str); 7] = [
+    (PassedKind.Word, "word define definition dictionary synonym spelling"), (PassedKind.Link, "link url address website site webpage domain"), (PassedKind.Email, "email mail"), (PassedKind.Color, "color colour hex palette shade contrast rgb")
+    (PassedKind.Amount, "amount currency currencies money price"), (PassedKind.Picture, "image picture photo screenshot"), (PassedKind.File, "file document pdf")
+]
+priv const ANY_TEXT: str = "text anything sentence paragraph character string message note title question prompt"
+priv const LOOKS_FOR: str = "search find filter name look browse what"
+
+priv fn says_one(text: str, words: str) -> bool { words.split(" ").any(|w| says(text, w)) }
+
+/// Whether a command clearly wants something else than `k`, such as only a color. Its field says so, or its name when that says nothing.
+pub fn wants_other(k: PassedKind, name: str, hint: str) -> bool {
+    let kind = if k is .Text { PassedKind.Word } else { k }
+    let said = if hint.len() > 0u64 { hint.clone() } else { name.clone() }
+    if says_one(said, ANY_TEXT) || (kind is .Word && says_one(said, LOOKS_FOR)) { return false }
+    if WANTED.any(|w| w.0 == kind && (says_one(name, w.1) || says_one(hint, w.1))) { return false }
+    WANTED.any(|w| says_one(said, w.1))
+}
+
+/// Whether nothing says that a command can do something with a link, a color, an amount or an address. It is found by typing.
+priv fn is_unclear(k: PassedKind, name: str, hint: str) -> bool { k is .Link | .Email | .Color | .Amount && fit_of(k, name, hint, "") == 0u64 && !says_one(name, ANY_TEXT) && !says_one(hint, ANY_TEXT) }
+
+/// Whether a command says that it is about what is selected or copied.
+priv fn about_chosen(text: str) -> bool { ["selected", "selection", "select", "copied", "clipboard"].any(|w| says(text, w)) }
+
+/// What `c` of `e` is given of `h`, or `None` when it can't take that.
+pub fn handed_to(e: Extension, c: ExtensionCommand, h: Passed) -> Option<Handed> {
+    let selects = e.needs.contains("selection")
+    let kind = kind_held(h)
+    if h.files {
+        // What it says about files in general has to be about this command, too.
+        if !selects || fit_of(kind, c.name, c.hint, c.about) == 0u64 && (kind is .File || fit_of(.File, c.name, c.hint, c.about) == 0u64) { return .None }
+        return .Some(Handed { facts: std.text.join(["file ${written(p)}\n" for p in h.text.split("\n")], "") })
+    }
+    if c.live && !(selects && about_chosen(c.name)) { return .Some(Handed { typed: h.text.clone(), shown: query_of(begun_of(h.text, MOST_SEARCHED)).trim() }) }
+    if !(selects || e.needs.contains("clipboard")) || !about_chosen("${c.name} ${c.hint} ${c.about}") { return .None }
+    .Some(Handed { facts: "${if selects { "selection ${written(h.text)}\n" } else { "" }}${if e.needs.contains("clipboard") { "clipboard ${written(h.text)}\n" } else { "" }}" })
+}
+
+/// `act`, which asks something, with `text` as the first answer that is not one of a few. When nothing else is asked, that is all.
+pub fn answered_with(s: State, act: Action, h: Passed) -> Option<Action> {
+    let .Ask(a) = act else { return .None }
+    if !(a.what.then is .Open | .Paste | .Copy | .Run) || (h.files && (a.what.into is .Link || h.text.contains("\n"))) { return .None }
+    let at = a.questions.find_index(|q| q.choices.len() == 0u64)?
+    let out = a.clone()
+    let q = a.questions[at].clone()
+    out.questions.retain(|x| x.key != q.key)
+    out.what.answers.push((q.key.clone(), if a.what.then is .Open && !h.files { h.text.trim() } else { h.text.clone() }))
+    if out.questions.len() == 0u64 { return .Some(conclude(out.what, s.snippets, s.home)) }
+    // Shift+Tab goes back to it.
+    let rest = std.mem.take(mut out.questions)
+    out.questions = [q]
+    for r in rest { out.questions.push(r.clone()) }
+    .Some(.Ask(out))
+}
+
+/// One that can take it, how well it fits, and what is remembered about using it.
+priv struct Taker {
+    row: ResultItem
+    fit: u64
+    unclear: bool = false
+}
+
+priv fn take(mut out: Vec<Taker>, move row: ResultItem, fit: u64) { out.push(Taker { row, fit }) }
+
+/// What Bloodcast does with it itself.
+priv fn own_takers(mut out: Vec<Taker>, s: State, h: Passed, k: PassedKind) {
+    let text = h.text.trim()
+    if h.files {
+        if s.prefs.commands && !text.contains("\n") { take(mut out, ResultItem { kind: .Command, title: "Save as Link", payload: "link", action: ask_link(text) }, 0u64) }
+        return
+    }
+    if text.len() <= MOST_ASKED && !text.contains("\n") {
+        take(mut out, ResultItem { kind: .Command, title: "Search", payload: "search", action: .Look { mode: .All, text: text.clone() } }, if k is .Color | .Amount { FITTING } else { 0u64 })
+        if k is .Word | .Text {
+            let found: Vec<ResultItem> = []
+            add_site(mut found, s, "translate $text")
+            for r in found { take(mut out, ResultItem { kind: .Command, title: "Translate", note: r.note.clone(), payload: r.payload.clone(), action: r.action.clone() }, FITTING) }
+        }
+        if !(k is .Color) { for (label, line) in asked_ways(text) { take(mut out, ResultItem { kind: .Command, title: label.clone(), payload: "align-left", action: .Look { mode: .All, text: line.clone() } }, 0u64) } }
+    }
+    if s.prefs.commands && k is .Link && is_link(text) { take(mut out, ResultItem { kind: .Command, title: "Save as Link", payload: "link", action: ask_link(text) }, 0u64) }
+    if s.prefs.snippets { take(mut out, ResultItem { kind: .Command, title: "Save as Snippet", payload: "file-text", action: ask_name(h.text) }, 0u64) }
+    if s.prefs.notes { take(mut out, ResultItem { kind: .Command, title: "Save as Note", payload: "note", action: .SaveNote { text: h.text.clone(), to: "", stay: true } }, 0u64) }
+}
+
+/// The user's links, commands, scripts and snippets that ask for something.
+priv fn asking_takers(mut out: Vec<Taker>, s: State, h: Passed, k: PassedKind) {
+    let all: Vec<ResultItem> = []
+    let f = search_for(s, "")
+    if s.prefs.commands {
+        add_commands(mut all, s, f)
+        add_scripts(mut all, s, f)
+    }
+    if s.prefs.snippets { add_snippets(mut all, s, f, false) }
+    for r in all {
+        if s.hidden.contains(r.key) { continue }
+        let asks = action_of(s, r)
+        let .Some(act) = answered_with(s, asks, h) else { continue }
+        // Any words can be searched for.
+        let least = if asks is .Ask(a) { if a.what.into is .Link && k is .Word { FITTING } else { 0u64 } } else { 0u64 }
+        take(mut out, ResultItem { kind: .Command, title: r.title.clone(), note: r.note.clone(), payload: r.payload.clone(), key: r.key.clone(), confirm: r.confirm || (if asks is .Ask(a) { a.what.confirm } else { false }) && !(act is .Ask(_)), action: act }, std.num.max<u64>(least, fit_of(k, r.title, "", r.note)))
+    }
+}
+
+priv fn used_key(k: PassedKind, r: ResultItem) -> str { "$USED_WITH${k.name()}>${if r.key.len() > 0u64 { r.key.clone() } else { r.title.clone() }}" }
+
+/// All that can take `h`: those that fit and those that took the same kind of thing before, then the others, and in both the ones
+/// that were used last first.
+pub fn takers_of(s: State, h: Passed) -> Vec<ResultItem> {
+    let k = kind_held(h)
+    let all: Vec<Taker> = []
+    if s.prefs.commands {
+        for e in s.extensions {
+            for c in e.commands {
+                if s.hidden.contains(c.key) { continue }
+                let .Some(what) = handed_to(e, c, h) else { continue }
+                let typed = what.typed.len() > 0u64
+                if typed && wants_other(k, c.name, c.hint) { continue }
+                take(mut all, ResultItem {
+                    kind: .Command, title: c.name.clone(), note: if e.name == c.name { "Extension" } else { e.name.clone() }, payload: c.icon.clone(), key: c.key.clone()
+                    action: .Enter(ExtensionPlace { extension: e.id.clone(), command: c.id.clone(), title: c.name.clone(), quiet: c.quiet, handed: .Some(what) })
+                }, fit_of(k, c.name, c.hint, c.also))
+                all[all.len() - 1u64].unclear = typed && is_unclear(k, c.name, c.hint)
+            }
+        }
+    }
+    asking_takers(mut all, s, h, k)
+    own_takers(mut all, s, h, k)
+    let last = Map.new<str, i64>()
+    for x in s.habits { if x.key.starts_with(USED_WITH) { last.insert(x.key.clone(), x.at) } }
+    let used: Vec<i64> = [last.lookup_str(used_key(k, t.row)) ?? 0 for t in all]
+    let order: Vec<u64> = [i for i in 0u64..all.len()]
+    order.sort_by { a, b => if used[a] != used[b] { used[b].cmp(used[a]) } else if all[a].fit != all[b].fit { all[b].fit.cmp(all[a].fit) } else { a.cmp(b) } }
+    let out: Vec<ResultItem> = []
+    let rest: Vec<ResultItem> = []
+    for i in order {
+        let r = all[i].row.clone()
+        if out.len() < MOST_FIT && (used[i] > 0 || all[i].fit >= FITTING) {
+            r.section = "Suggestions"
+            out.push(move r)
+        } else {
+            r.section = if all[i].unclear { "" } else { "Commands" }
+            rest.push(move r)
+        }
+    }
+    for r in rest { out.push(r.clone()) }
+    out
+}
+
+/// The rows of the view, narrowed down by what is typed.
+fn add_takers(mut out: Vec<ResultItem>, s: State, f: Search) {
+    for t in s.hand.takers {
+        if t.section.len() == 0u64 && f.q.len() == 0u64 { continue }
+        let .Some(score) = rank(f, own_score(f, s, t.title, t.note), 0, "") else { continue }
+        let r = t.clone()
+        r.score = score
+        if f.q.len() > 0u64 { r.section = "Results" }
+        add(mut out, move r)
+    }
+}
+
+/// What its empty field says.
+pub fn use_hint(s: State) -> str {
+    let text = if s.hand.held.files { file_name(s.hand.held.text.split("\n")[0]) } else { one_line(s.hand.held.text, 40u64) }
+    "Use “${head_of(text, 40u64)}” in"
+}
+
+/// What Return does there, in words.
+pub fn use_label(s: State, item: ResultItem) -> str {
+    match item.action {
+        .Look { .. } => "Open"
+        .Open(_) => if item.title == "Translate" { "Translate" } else { "Open" }
+        .Paste(_) => paste_label(s)
+        .Copy(_) => "Copy"
+        .Fill(t) => if t.then is .Paste { paste_label(s) } else if t.then is .Copy { "Copy" } else if t.then is .Open { "Open" } else { "Run" }
+        .Ask(a) => if a.what.then is .Run | .Open | .Paste | .Copy { "Next" } else { "Create" }
+        .SaveNote { .. } => "Save"
+        .Enter(p) => if p.quiet { "Run" } else { "Open" }
+        _ => "Run"
+    }
+}
+
+/// Whether Shift+Tab leads back to what something was handed on from.
+pub fn can_go_back(s: State) -> bool { s.hand.steps.len() > 0u64 }
+
+priv fn selected_clip(s: State) -> Option<Clip> { if s.mode is .Clipboard { s.clipboard.get_cloned(s.results.get_view(s.sel)?.source) } else { .None } }
+
+/// Remember the list on screen, before something in it goes on to the next one.
+priv fn note_step_here(mut s: State) {
+    if s.hand.steps.len() == MOST_STEPS_BACK { s.hand.steps = [x.clone() for x in s.hand.steps[1u64..]] }
+    s.hand.steps.push(PastList {
+        mode: s.mode, query: s.query.clone(), only: s.only.clone(), narrow: s.narrow, asking: s.asking.clone(), extending: s.extending.clone(), showing: s.showing.clone(), look: s.look.clone()
+        chance: s.chance.clone(), held: s.hand.held.clone(), takers: s.hand.takers.clone(), item: s.results.get_cloned(s.sel), clip: selected_clip(s), scroll: s.scroll
+    })
+    s.hand.going = true
+}
+
+/// Show what can take what is selected.
+pub fn use_in(mut s: State) {
+    let .Some(h) = held_here(s) else { return }
+    remember_search(mut s, true)
+    let takers = takers_of(s, h)
+    note_step_here(mut s)
+    s.query = ""
+    enter(mut s, .Use)
+    s.hand.held = h
+    s.hand.takers = takers
+    restart(mut s)
+}
+
+/// The selected row of the view was chosen, and does `act`. Remember for what kind of thing that was, and where to come back to.
+pub fn hand_over(mut s: State, act: Action) {
+    if !(s.mode is .Use) { return }
+    let .Some(item) = s.results.get_cloned(s.sel) else { return }
+    if item.action != act { return }
+    note_use(mut s.habits, used_key(kind_held(s.hand.held), item), s.now)
+    s.habits_dirty = true
+    if act is .Look { .. } | .Ask(_) | .Enter(_) { note_step_here(mut s) }
+}
+
+/// Go back to the list that something was handed on from, as it was. Returns false when there is none.
+pub fn hand_back(mut s: State) -> bool {
+    let .Ok(step) = try s.hand.steps.pop() else { return false }
+    s.hand.going = true
+    enter(mut s, step.mode)
+    s.views += 1
+    s.query = step.query.clone()
+    s.only = step.only.clone()
+    s.narrow = step.narrow
+    s.asking = step.asking.clone()
+    let last = std.mem.take(mut s.extending.last)
+    s.extending = step.extending.clone()
+    s.extending.last = last
+    s.look = step.look.clone()
+    s.chance = step.chance.clone()
+    s.hand.held = step.held.clone()
+    s.hand.takers = step.takers.clone()
+    // What still runs goes on where it is by now.
+    if step.showing.run > 0u64 && (step.showing.over || !show_again(mut s, step.showing.run)) { s.showing = step.showing.clone() }
+    if is_extending(s) && !is_asking(s) { s.log.on = s.extending.view.body.len() > 0u64 }
+    restart(mut s)
+    // Something can have been copied since, which moves the others down.
+    if step.clip is .Some(c) { if s.results.find_index(|r| s.clipboard[r.source].same(c)) is .Some(at) { s.sel = at } } else if step.item is .Some(item) { let _ = select(mut s, item) }
+    scroll_to(mut s, step.scroll)
+    normalize(mut s)
+    true
+}
+
+/// What the open command of an extension was given in place of what is typed, copied and selected.
+fn handed_here(s: State) -> Option<Handed> { if s.extending.way.len() > 0u64 { s.extending.way[0].handed.clone() } else { .None } }
+
+/// What is typed for the open command of an extension. A long text stands in the field shortened, and counts whole until it is changed.
+fn typed_for(s: State) -> str {
+    let typed = s.query.trim()
+    if handed_here(s) is .Some(h) { if h.typed.len() > 0u64 && h.shown == typed { return h.typed } }
+    typed
+}
+
+/// What stands in the field of `p` at first.
+fn typed_at_first(p: ExtensionPlace) -> str { if p.handed is .Some(h) { h.shown.clone() } else { "" } }
+
+/// The facts for the extension that is asked now, when something was handed to it. It is told nothing else that was copied or selected.
+fn facts_handed(s: State) -> Option<str> {
+    let h = if s.delivery.quiet is .Some(p) { p.handed.clone()? } else { handed_here(s)? }
+    .Some(h.facts)
+}

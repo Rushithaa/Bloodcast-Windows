@@ -1,0 +1,207 @@
+namespace bloodcast
+
+priv const HUB: str = "name Hub\nsetting token Access Token\nabout Hub shows it once\nkind secret\nmust\nlink https://hub.example/settings/tokens\nsetting place Address\nkind site\nmust\nsetting sort Sort By\nkind choice\nchoice new Newest\nchoice old Oldest\nstart old\nsetting drafts Drafts\nkind switch\ncommand all Hub Issues\n"
+
+priv fn hub() -> State {
+    let s = State {}
+    if read_extension("hub", HUB) is .Some(e) { s.extensions = [e] }
+    update(mut s, .SetQuery("Hub"))
+    s
+}
+
+priv fn say_and_go(mut s: State, text: str) {
+    update(mut s, .SetQuery(text.clone()))
+    update(mut s, .ActivateSelected)
+}
+
+/// What was answered, as it goes to the files.
+priv fn answered_so_far(s: State) -> str { if s.delivery.settings is .Some((id, all)) { "$id:${std.text.join(["${a.0}=${a.1}" for a in all], ",")}" } else { "" } }
+
+test "an extension asks once for what it can't work without, and leads on to its rows" {
+    let s = hub()
+    update(mut s, .ActivateSelected)
+    assert is_setting_up(s) && secret_question(s) && s.asking.questions.len() == 2u64
+    assert s.results.len() == 1u64 && s.results[0].title == "Get it at hub.example" && s.results[0].section == "Hub shows it once"
+    assert primary_label(s, s.results[0]) == "Open"
+    say_and_go(mut s, "abc")
+    assert !secret_question(s) && answered_so_far(s) == ""
+    say_and_go(mut s, "not a site")
+    assert is_setting_up(s) && answered_so_far(s) == ""
+    say_and_go(mut s, "git.example.org")
+    assert !is_asking(s) && is_extending(s) && s.extending.stale && answered_so_far(s) == "hub:token=abc,place=git.example.org"
+}
+
+test "going back from what is missing leads to the search" {
+    let s = hub()
+    update(mut s, .ActivateSelected)
+    update(mut s, .Back)
+    assert !is_asking(s) && !is_extending(s) && s.mode is .All && answered_so_far(s) == ""
+}
+
+test "the menu leads to all settings, and what is there already stays with Return" {
+    let s = hub()
+    read_settings(mut s.extensions[0], "place git.example.org\n", "token abc\n")
+    update(mut s, .OpenActions)
+    let last = s.menu.items.len() - 1u64
+    assert s.menu.items.any(|i| i.label == "Settings")
+    let at = s.menu.items.find_index(|i| i.label == "Settings") ?? last
+    update(mut s, .Pick(at))
+    assert is_setting_up(s) && s.asking.questions.len() == 4u64
+    assert [r.title.clone() for r in s.results] == ["Keep it as it is", "Remove", "Get it at hub.example"]
+    update(mut s, .ActivateSelected)
+    assert s.results[0].title == "git.example.org"
+    update(mut s, .ActivateSelected)
+    assert s.results[0].title == "Oldest"
+    update(mut s, .ActivateSelected)
+    assert s.results[0].title == "No" && primary_label(s, s.results[0]) == "Save"
+    update(mut s, .ActivateSelected)
+    assert is_extending(s) && answered_so_far(s) == "hub:token=,place=git.example.org,sort=old,drafts=no"
+}
+
+test "an open extension without rows leads to its settings, and back again" {
+    let s = hub()
+    read_settings(mut s.extensions[0], "place git.example.org\n", "token abc\n")
+    update(mut s, .ActivateSelected)
+    assert is_extending(s) && !is_asking(s)
+    take_told(mut s, asked_of(s), "nothing Hub does not know this token", 0u64, false)
+    assert key_hints(s)[0].1 == "Settings"
+    update(mut s, .OpenActions)
+    assert is_setting_up(s)
+    update(mut s, .Back)
+    assert is_extending(s) && !is_asking(s) && answered_so_far(s) == ""
+    take_told(mut s, asked_of(s), "row Change the token\nsettings token", 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert is_setting_up(s) && s.asking.questions.len() == 1u64 && secret_question(s)
+}
+
+test "an extension without settings shows what it may use, and nothing can be chosen there" {
+    let s = State {}
+    for text in ["name Lamp\nneeds internet lamp.example\nneeds clipboard\ncommand flip Flip the Lamp\n", "name Dice\ncommand flip Roll the Dice\n"] {
+        if read_extension(if s.extensions.len() == 0u64 { "lamp" } else { "dice" }, text) is .Some(e) { s.extensions.push(e) }
+    }
+    let items: Vec<MenuItem> = []
+    add_setup(mut items, s, ExtensionPlace { extension: "dice", command: "flip", title: "Roll the Dice" })
+    assert items.len() == 0u64
+    update(mut s, .SetQuery("Flip"))
+    update(mut s, .OpenActions)
+    let at = s.menu.items.find_index(|i| i.label == "Permissions") ?? 99u64
+    update(mut s, .Pick(at))
+    assert is_setting_up(s) && [r.title.clone() for r in s.results] == ["lamp.example", "Read the clipboard"] && asking_hint(s) == "Lamp: Permissions"
+    // Nor is anything offered.
+    assert key_hints(s).len() == 0u64 && primary_label(s, s.results[0]) == ""
+    update(mut s, .OpenActions)
+    assert !s.menu.open
+    update(mut s, .ActivateSelected)
+    update(mut s, .SetQuery("x"))
+    update(mut s, .ActivateSelected)
+    assert is_setting_up(s) && answered_so_far(s) == "" && s.results.len() == 2u64
+    s.query = ""
+    update(mut s, .Back)
+    assert !is_extending(s)
+}
+
+test "a quiet command that misses something asks for it and then runs" {
+    let s = State {}
+    if read_extension("lamp", "name Lamp\nsetting place Address\nmust\ncommand flip Flip the Lamp\nquiet\n") is .Some(e) { s.extensions = [e] }
+    update(mut s, .SetQuery("Flip"))
+    update(mut s, .ActivateSelected)
+    assert is_setting_up(s) && s.delivery.quiet is .None
+    say_and_go(mut s, "desk")
+    assert !is_extending(s) && answered_so_far(s) == "lamp:place=desk" && s.delivery.quiet is .Some(_)
+}
+
+test "settings are kept a line each, and secrets in a file of their own" {
+    let e = read_extension("hub", HUB) ?? Extension { id: "", name: "" }
+    assert [x.id.clone() for x in missing_settings(e)] == ["token", "place"]
+    let (open, hidden) = with_settings(e, [("place", "a.example"), ("sort", ""), ("token", "x\ny")], "# mine\nplace old\nsort new\n", "other 1\n")
+    assert open == "# mine\nplace a.example\nsort \n" && hidden == "other 1\ntoken x\\ny\n"
+    read_settings(mut e, open, hidden)
+    assert missing_settings(e).len() == 0u64 && e.settings[2].value == ""
+    let facts = talk_facts(State {}, e)
+    assert facts.contains("set token yes\n") && !facts.contains("x\\ny")
+    assert with_settings(e, [("token", "")], open, hidden).1 == hidden
+    assert with_settings(e, [("token", "\0")], open, hidden).1 == "other 1\n"
+}
+
+test "extension files that can't be read are never written over" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let folder = "/home/tester/.bloodcast/extensions/hub"
+        let secrets = "/home/tester/.bloodcast/secrets"
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        let _ = try std.sys.Fs.make_dir_all(secrets)
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8, 0u8]
+        std.sys.Fs.write("$folder/settings.txt", junk)?
+        std.sys.Fs.write("$secrets/hub.txt", junk)?
+        let s = State { home: "/home/tester", own_dir: "/home/tester/.bloodcast" }
+        s.extensions = [read_extension("hub", HUB) ?? Extension { id: "", name: "" }]
+        keep_settings(mut s, "hub", [("place", "a.example"), ("token", "secret")])
+        assert (std.sys.Fs.read("$folder/settings.txt")?).len() == 3u64 && (std.sys.Fs.read("$secrets/hub.txt")?).len() == 3u64
+    }
+}
+
+test "extension files stay links when they are changed" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let dir = "/home/tester/.bloodcast"
+        let folder = "$dir/extensions/hub"
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        let _ = try std.sys.Fs.make_dir_all("$dir/secrets")
+        std.sys.write_text("$dir/real-settings.txt", "place old\n")?
+        let _ = try std.sys.Fs.symlink("$dir/real-settings.txt", "$folder/settings.txt")
+        let s = State { home: "/home/tester", own_dir: dir.clone() }
+        s.extensions = [read_extension("hub", HUB) ?? Extension { id: "", name: "" }]
+        keep_settings(mut s, "hub", [("place", "a.example")])
+        assert (try std.sys.Fs.stat("$folder/settings.txt")) is .Ok(link) && link.kind is .Symlink
+        assert (std.sys.Fs.read_text("$dir/real-settings.txt") ?? "") == "place a.example\n"
+    }
+}
+
+test "a file of secrets can only be read by its user" {
+    // The real disk: one made up in memory has no permissions.
+    provide { std.sys.Host } {
+        let folder = std.path.join(std.sys.temp_dir(), "bloodcast-secrets-test")
+        assert write_private(folder, "hub.txt", "token abc\n") && write_private(folder, "hub.txt", "token abd\n")
+        let text = load_text("$folder/hub.txt")
+        let file = std.sys.Fs.stat("$folder/hub.txt")?
+        let around = std.sys.Fs.stat(folder)?
+        let count = (std.sys.Fs.list(folder) ?? []).len()
+        std.sys.Fs.remove_tree(folder)?
+        assert text == "token abd\n" && count == 1u64
+        assert file.mode & 511u16 == 384u16 && around.mode & 511u16 == 448u16
+    }
+}
+
+priv fn link_title(link: str) -> str { if setup_link(Question { key: "a", name: "a", link: link.clone() }, "") is .Some(r) { r.title.clone() } else { "" } }
+
+test "where to get a key is the site that it leads to" {
+    assert link_title("https://hub.example/keys") == "Get it at hub.example" && link_title("https://evil.example?hub.example/") == "Get it at evil.example"
+    assert link_title("https://hub.example:8/") == "Get it at hub.example:8"
+    for bad in ["https://hub.example@evil.example/", "http://hub.example/", "https://hub\u{202E}.example/"] { assert link_title(bad) == "" }
+}
+
+test "the settings of an extension show what it may use, and its first question does not" {
+    let s = State { home: "/Users/jo" }
+    s.extensions = [read_extension("oak", "name Oak\nneeds internet api.oak.example\nneeds clipboard\nneeds tool git\nsetting key Key\nmust\ncommand a Oak\n") ?? Extension { id: "", name: "" }]
+    update(mut s, .SetQuery("Oak"))
+    update(mut s, .ActivateSelected)
+    assert is_setting_up(s) && !s.results.any(|r| r.section == "Permissions")
+    let t = State { home: "/Users/jo", extensions: s.extensions.clone() }
+    read_settings(mut t.extensions[0], "key x\n", "")
+    update(mut t, .SetQuery("Oak"))
+    update(mut t, .ActivateSelected)
+    open_settings_here(mut t)
+    let shown = [(r.title.clone(), r.note.clone()) for r in t.results if r.section == "Permissions"]
+    assert shown == [("It can do everything you can", ""), ("api.oak.example", "Contact website"), ("Read the clipboard", ""), ("git", "Run a command")]
+    // What is asked stays first, and nothing happens on these.
+    assert t.results[0].title == "x" && t.results.all(|r| r.section != "Permissions" || r.action is .None)
+    update(mut t, .SetQuery("y"))
+    assert !t.results.any(|r| r.section == "Permissions")
+}
+
+test "lines of settings and secrets that are not pairs stay when one is changed" {
+    let e = read_extension("hub", HUB) ?? Extension { id: "", name: "" }
+    let (open, hidden) = with_settings(e, [("place", "new.example"), ("token", "s")], "first\n\n# mine\nfuture key\nplace old\n", "keep 1\n\n# note\ntoken old\nfuture-secret z\n")
+    assert open == "first\n\n# mine\nfuture key\nplace new.example\n"
+    assert hidden == "keep 1\n\n# note\nfuture-secret z\ntoken s\n"
+}

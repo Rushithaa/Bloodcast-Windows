@@ -1,0 +1,603 @@
+/// Where results come from: the user's commands and snippets, and what the system has to open. The lists that only
+/// one system has are in `sources_mac.blood` and `sources_linux.blood`.
+namespace bloodcast
+
+pub struct AppEntry {
+    pub name: str
+    pub path: str
+    /// The folder it is in, when another app has the same name.
+    pub place: str = ""
+    /// Its file name, when macOS shows another one: people may look for either.
+    pub file: str = ""
+    /// What else it can be found by, such as "Web Browser". macOS says nothing of the kind, see `name_known`.
+    pub words: str = ""
+    /// It is a symbolic link to an app elsewhere.
+    pub link: bool = false
+    /// It is outside the folders for apps, see far_apps.blood.
+    pub far: bool = false
+    /// `letters_in` all that it is found by, or 0 until `note_letters` was here.
+    pub letters: u64 = 0
+}
+
+/// Note which letters each of `apps` has, so that the search passes over most of thousands.
+pub fn note_letters(mut apps: Vec<AppEntry>) {
+    for a in mut apps { a.letters = letters_in(plain(a.name)) | letters_in(plain(a.file)) | letters_in(plain(a.words)) }
+}
+
+pub struct CommandEntry {
+    pub name: str
+    pub kind: str
+    pub value: str
+    /// The words after the kind: `confirm`, and for a shell line `show`, `copy` or `tell`.
+    pub words: str = ""
+}
+
+pub fn CommandEntry.has(c: CommandEntry, word: str) -> bool { c.words.split(" ").contains(word) }
+
+/// The second column of its line.
+pub fn CommandEntry.column(c: CommandEntry) -> str { if c.words.len() == 0u64 { c.kind.clone() } else { "${c.kind} ${c.words}" } }
+
+pub struct SnippetEntry {
+    pub name: str
+    pub body: str
+    pub preview: str
+    /// What is filled in when it is used, in words, and whether that has to be asked for. See `settle_snippets`.
+    pub fills: str = ""
+    pub asks: bool = false
+    /// Its file in the folder, such as `work/reply.md`, or `""` when it has none.
+    pub file: str = ""
+    /// Empty until `settle_snippets` was here.
+    pub found: Findable = Findable {}
+}
+
+pub struct SystemEntry {
+    pub name: str
+    pub command: str = ""
+    /// For what `command` turns the other way round: what turns it on, and what turns it off.
+    pub on: str = ""
+    pub off: str = ""
+    pub symbol: str
+    /// Whether to ask before running it.
+    pub confirm: bool = false
+    /// What else it is found by.
+    pub words: str = ""
+    /// What Bloodcast does itself, instead of a command.
+    pub deed: Option<Deed> = Option.None
+}
+
+/// An action that has two sides: `asks` puts the word for the one that is not there into `s`, and `does` goes there. `words`
+/// are those for on and for off.
+pub fn two_sided(entry: SystemEntry, asks: str, does: str, words: str) -> SystemEntry {
+    let w = words.split(" ")
+    SystemEntry { command: "$asks; $does", on: "s=${w[0u64]}; $does", off: "s=${w[1u64]}; $does", ..entry.clone() }
+}
+
+/// Stands for the native screen lock, which needs no shell command.
+pub const LOCK_COMMAND: str = "lock-screen"
+
+/// Snippets are pasted whole, so anything longer than this is not one.
+priv const MAX_SNIPPET: u64 = 1000000
+
+/// In a quicklink URL, stands for the typed text.
+pub const QUERY_MARK: str = "{query}"
+
+priv const COMMANDS: str = "# Bloodcast commands (one per line: name<TAB>kind<TAB>value)\n# kind: url opens in the default browser, shell runs through zsh, app opens a path.\n# Write shell show to see what it prints, shell copy to copy that,\n# shell tell for its last line only, and confirm after any kind to be asked first.\n# {query} asks what to put there. The first five urls with it are also offered for whatever you type.\n# Between the parts goes a tab, not spaces.\nSearch Google\turl\thttps://www.google.com/search?q={query}\nGitHub\turl\thttps://github.com\nHacker News\turl\thttps://news.ycombinator.com\nOpen config folder\tshell\topen ~/.bloodcast\n"
+
+priv const WELCOME: str = "Welcome to Bloodcast\n\nSnippets are plain files in ~/.bloodcast/snippets. Type part of a file name in Bloodcast, then press Return to paste or copy its text.\n\nCommands live in ~/.bloodcast/commands.tsv.\n"
+
+/// The commands to start with. `folder` is where the user's own files are.
+pub fn default_commands(os: Os, folder: str) -> str {
+    if !(os is .Linux) { return COMMANDS.clone() }
+    COMMANDS.replace("runs through zsh", "runs through sh").replace("shell\topen ~/.bloodcast", "app\t$folder")
+}
+
+pub fn welcome_snippet(folder: str, enter: str) -> str { WELCOME.replace("~/.bloodcast", folder).replace("Return", enter) }
+
+/// Alphabetical order for names, whatever their case and accents.
+pub fn by_name(a: str, b: str) -> std.Ordering {
+    let x = plain(a)
+    let y = plain(b)
+    let n = if x.len() < y.len() { x.len() } else { y.len() }
+    for i in 0..n {
+        let p = ascii_lower(x.byte(i))
+        let q = ascii_lower(y.byte(i))
+        if p != q { return if p < q { .Less } else { .Greater } }
+    }
+    x.len().cmp(y.len())
+}
+
+/// The user's home directory, or `""` when unset.
+pub fn home_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? ""
+}
+
+/// The folder with the user's own files, or `""` when HOME is unset.
+pub fn config_dir() -> str needs { std.sys.Env } { this_os().own_dir(home_dir(), std.sys.Env.var("XDG_CONFIG_HOME") ?? "") }
+
+/// Where `path` in the home folder is. What apps keep in `.config` on Linux goes along when that is somewhere else.
+pub fn home_path(home: str, path: str) -> str needs { std.sys.Env } {
+    let moved = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if (path == ".config" || path.starts_with(".config/")) && moved.starts_with("/") { "$moved${path[7u64..]}" } else { std.path.join(home, path) }
+}
+
+/// Editors end a file with a line break that nobody wants pasted.
+fn without_last_break(text: str) -> str { std.text.strip_suffix(text, "\r\n") ?? std.text.strip_suffix(text, "\n") ?? text }
+
+/// Single-line preview of `text`, at most 56 characters and a mark where it goes on.
+pub fn preview_of(text: str) -> str { one_line(text, 56u64) }
+
+/// Whether `c` is seen by nobody and changes what is seen: a control sign, or one that turns the letters behind it round.
+priv fn is_unseen(c: u32) -> bool { c < 32u32 || (c >= 0x7Fu32 && c <= 0x9Fu32) || (c >= 0x2028u32 && c <= 0x202Eu32) || (c >= 0x2066u32 && c <= 0x2069u32) }
+
+/// `text` on one line: whitespace collapsed, and cut with "…" after `most` characters.
+pub fn one_line(text: str, most: u64) -> str {
+    let out = ""
+    let pending_space = false
+    let count: u64 = 0
+    for c in text.chars() {
+        let ws = c == 32u32 || c == 10u32 || c == 13u32 || c == 9u32
+        if count >= most {
+            if ws { continue }
+            out.push("…")
+            break
+        }
+        if ws {
+            if out.len() > 0u64 { pending_space = true }
+        } else if !is_unseen(c) {
+            if pending_space {
+                std.text.push_scalar(mut out, 32u32)
+                pending_space = false
+                count += 1
+            }
+            std.text.push_scalar(mut out, c)
+            count += 1
+        }
+    }
+    out
+}
+
+/// The folder of `path`, with `~` for `home`.
+pub fn folder_of(path: str, home: str) -> str {
+    let end: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47u8 { end = i } }
+    let dir = path[0u64..end].clone()
+    if end == 0u64 { "/" } else { in_home(dir, home) }
+}
+
+/// `path`, with `~` for `home`.
+pub fn in_home(path: str, home: str) -> str {
+    let inside = home.len() > 0u64 && path.starts_with(home) && (path.len() == home.len() || path.byte(home.len()) == 47u8)
+    if inside { "~${path[home.len()..]}" } else { path.clone() }
+}
+
+priv fn file_of(app: AppEntry) -> str { if app.file.len() > 0u64 { app.file.clone() } else { app.name.clone() } }
+
+/// Put apps in order, drop repeats, and note the folder of those that share a name. Of two with one name
+/// the copy with the shorter path leads: the one in a subfolder is more likely the old one.
+pub fn settle_apps(mut apps: Vec<AppEntry>, home: str) {
+    apps.sort_by { a, b =>
+        let order = by_name(a.name, b.name)
+        if order is .Equal { a.path.len().cmp(b.path.len()) } else { order }
+    }
+    let seen: Set<str> = Set.new<str>()
+    apps.retain(|a| seen.insert(a.path.clone()))
+    for i in 1..apps.len() {
+        if by_name(apps[i].name, apps[i - 1u64].name) is .Equal {
+            let one = folder_of(apps[i - 1u64].path, home)
+            let other = folder_of(apps[i].path, home)
+            // macOS shows some apps under one name in one folder. Then their files tell them apart.
+            let same = one == other
+            apps[i - 1u64].place = if same { file_of(apps[i - 1u64]) } else { one }
+            apps[i].place = if same { file_of(apps[i]) } else { other }
+        }
+    }
+}
+
+/// Give `apps` the names that macOS shows, from `shown`, in the same order. An empty one changes nothing.
+pub fn take_names(mut apps: Vec<AppEntry>, shown: Vec<str>, home: str) {
+    for i in 0..apps.len() {
+        apps[i].place = ""
+        if i >= shown.len() || shown[i].len() == 0u64 || shown[i] == apps[i].name { continue }
+        apps[i].file = apps[i].name.clone()
+        apps[i].name = shown[i].clone()
+    }
+    settle_apps(mut apps, home)
+}
+
+/// The installed apps, in order.
+fn scan_apps(s: State) -> Vec<AppEntry> needs { Native, std.sys.Fs, std.sys.Env } { if s.os is .Linux { linux_apps() } else { mac_apps(far_entries(s)) } }
+
+/// Built-in system actions. Each runs only when the user activates it; the ones that end a session
+/// or destroy something ask first.
+pub fn builtin_system(os: Os, desk: Desk) -> Vec<SystemEntry> {
+    let out = deed_entries()
+    for e in if os is .Linux { linux_system(desk) } else { mac_system() } { out.push(e.clone()) }
+    for e in mut out { if e.words.len() == 0u64 { e.words = also_called(ACTION_WORDS, e.name) } }
+    out
+}
+
+/// What else people call the system actions, wherever they come from.
+priv const ACTION_WORDS: str = "Toggle Mute|Unmute Volume Sound Audio Silence
+Volume Up|Louder Sound Audio, Increase Raise
+Volume Down|Quieter Lower Sound Audio, Decrease Reduce
+Toggle Microphone|Mute Unmute Mic
+Play or Pause|Resume Stop Music Song Media Video, Turn Off Music
+Next Track|Skip Song Music Media
+Previous Track|Last Song Back Music Media
+Clear Clipboard History|Delete Copies, Erase Empty Clipboard
+Quit Bloodcast|Exit Close
+Hide All Other Apps|Hide Others
+Quit All Other Apps|Quit Others, Close All
+Quit All Apps|Close All, Close All Apps, Close Every App
+Lock Screen|Screen Lock, Lock Mac, Lock Computer, Lock PC, Lock Laptop, Mac Computer PC Laptop
+Sleep|Suspend Standby, Mac Computer PC Laptop
+Sleep Displays|Screen Monitor, Turn Off Screen, Turn Off Display, Turn Off Monitor, Screen Off, Display Off
+Start Screen Saver|Screensaver
+Toggle Dark Mode|Light Mode, Night Mode, Appearance Theme, тёмный режим, тёмная тема, ночной режим
+Toggle Wi-Fi|Wireless WLAN Turn Off
+Toggle Bluetooth|Wireless Headphones Turn Off
+Toggle Hidden Files|Show Hide Invisible Dot Files, Finder
+Show Desktop|Hide Windows
+Eject All Disks|Unmount Drives USB
+Open Trash|Bin, Recycle Bin
+Empty Trash|Bin, Recycle Bin, Clear Trash
+Log Out|Sign Out, Signout, Logoff
+Restart|Reboot, Mac Computer PC Laptop
+Shut Down|Turn Off, Power Off, Poweroff, Shutdown Mac Computer, Turn Off Mac, Turn Off Computer, Turn Off PC, Turn Off Laptop, выключить компьютер, выключить мак, выключить mac"
+
+/// What `table` has for `name`: lines of a name, a bar and the other words for it.
+pub fn also_called(table: str, name: str) -> str {
+    for line in table.lines() { if line.len() > name.len() && line.byte(name.len()) == 124u8 && line.starts_with(name) { return line[name.len() + 1u64..].clone() } }
+    ""
+}
+
+/// The folders that everybody has.
+pub fn scan_folders(os: Os, home: str) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
+    if home.len() == 0u64 { return [] }
+    let out = if os is .Linux { linux_folders(home) } else { mac_folders(home) }
+    let cloud = std.path.join(home, CLOUD_DRIVE)
+    if os is .Mac && (std.sys.Fs.exists(cloud) ?? false) { out.push(AppEntry { name: "iCloud Drive", path: cloud, words: "Cloud" }) }
+    out.push(AppEntry { name: "Home Folder", path: home.clone(), words: "${file_name(home)}, User" })
+    for d in mut out { d.words = std.text.join([d.words.clone(), d.name.clone(), "Folder"], " ").trim() }
+    out
+}
+
+/// The panes of the system's own settings, as far as they are the same on every computer.
+pub fn settings_panes(os: Os) -> Vec<SystemEntry> { if os is .Linux { [] } else { mac_panes() } }
+
+/// The panes there are on this computer.
+pub fn scan_panes(os: Os) -> Vec<SystemEntry> needs { std.sys.Fs, std.sys.Env } { if os is .Linux { linux_panes() } else { settings_panes(os) } }
+
+/// Where the user's own files are, in a sentence.
+pub fn own_folder(s: State) -> str { if s.own_dir.len() == 0u64 { s.os.own_folder() } else { in_home(s.own_dir, s.home) } }
+
+/// The first problem with the user's files, and how many more there are, or `""`.
+pub fn problem_summary(s: State) -> str {
+    let n = s.problems.len()
+    if n == 0u64 { "" } else if n == 1u64 { s.problems[0].clone() } else { "${s.problems[0]}, and ${n - 1u64} more" }
+}
+
+/// What stands before the first tab.
+priv fn first_part(text: str) -> str { if find_ci("\t", text, 0u64) is .Some(p) { text[0u64..p].clone() } else { text.clone() } }
+
+/// Parse `commands.tsv`: one `name<TAB>kind<TAB>value` per line; `#` starts a comment. The numbers of
+/// lines that make no sense go to `skipped`.
+pub fn parse_commands(text: str, mut skipped: Vec<u64>) -> Vec<CommandEntry> {
+    let out: Vec<CommandEntry> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1u64
+        let l = line.trim()
+        if l.len() == 0u64 || l.starts_with("#") { continue }
+        let name = first_part(l)
+        let rest = l[name.len()..].trim()
+        let word = first_part(rest)
+        let value = rest[word.len()..].trim()
+        let words: Vec<str> = []
+        for w in std.text.ascii_lower_str(word).split(" ") { if w.trim().len() > 0u64 { words.push(w.trim()) } }
+        let kind = if words.len() > 0u64 { words[0].clone() } else { "" }
+        let known = kind == "url" || kind == "shell" || kind == "app"
+        for i in 1..words.len() { if words[i] != "confirm" && !(kind == "shell" && (words[i] == "show" || words[i] == "copy" || words[i] == "tell")) { known = false } }
+        if value.len() > 0u64 && known {
+            // A shell command may have tabs of its own. A link or a path has none: what follows is a note.
+            let whole = if kind == "shell" { value.clone() } else { first_part(value).trim() }
+            out.push(CommandEntry { name: name.trim(), kind: kind.clone(), value: whole, words: std.text.join(words, " ")[kind.len()..].trim() })
+        } else {
+            skipped.push(number)
+        }
+    }
+    out
+}
+
+/// Load `~/.bloodcast/commands.tsv`, creating a starter file on first run.
+pub fn load_commands(mut problems: Vec<str>) -> Vec<CommandEntry> needs { std.sys.Fs, std.sys.Env } {
+    seed_own("commands.tsv", default_commands(this_os(), in_home(config_dir(), home_dir())))
+    let skipped: Vec<u64> = []
+    let out = parse_commands(read_own("commands.tsv", mut problems), mut skipped)
+    if skipped.len() == 1u64 {
+        problems.push("commands.tsv: line ${skipped[0]} is not name, tab, kind, tab, value")
+    } else if skipped.len() > 1u64 {
+        problems.push("commands.tsv: ${skipped.len()} lines were skipped, the first is line ${skipped[0]}")
+    }
+    out
+}
+
+/// The snippet name in a file name, or `""` when it is not a snippet.
+pub fn snippet_name(path: str) -> str {
+    let file = file_name(path)
+    let low = std.text.ascii_lower_str(file)
+    let cut: u64 = if low.ends_with(".md") { 3 } else if low.ends_with(".txt") { 4 } else { return "" }
+    if low.starts_with(".") { "" } else { file[0u64..file.len() - cut].clone() }
+}
+
+/// Whether what is in the folder `path` belongs to the collection it is in, which has `known` folders so far. Deep enough for one, and
+/// never round in circles.
+pub fn leads_on(path: str, known: u64) -> bool { !file_name(path).starts_with(".") && file_name(path) != "node_modules" && path.split("/").len() <= 4u64 && known < 200u64 }
+
+/// Whether the folder at `real` is read for the first time. A link to one that is below the first of `seen` is left out.
+pub fn is_new(real: str, linked: bool, mut seen: Vec<str>) -> bool {
+    if seen.contains(real) || (linked && real.starts_with("${seen[0]}/")) { return false }
+    seen.push(real.clone())
+    true
+}
+
+/// The `.md` and `.txt` files in `dir` and in the folders there, such as `work/reply.md`. `shut` says that one could not be read.
+pub fn texts_below(dir: str, mut shut: bool) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let folders: Vec<str> = [""]
+    let seen: Vec<str> = [std.sys.Fs.resolve(dir) ?? dir.clone()]
+    let at: u64 = 0
+    while at < folders.len() {
+        let inside = folders[at].clone()
+        at += 1u64
+        let listed = (try std.sys.Fs.list("$dir/$inside")).ok()
+        if listed is .None { shut = true }
+        let entries: Vec<std.sys.DirEntry> = listed ?? []
+        for e in entries {
+            let file = "$inside${if inside.len() > 0u64 { "/" } else { "" }}${e.name}"
+            if snippet_name(file).len() > 0u64 && !(e.kind is .Dir) {
+                out.push(file)
+                continue
+            }
+            if !(e.kind is .Dir | .Symlink) || !leads_on(file, folders.len()) { continue }
+            let real: str = std.sys.Fs.resolve("$dir/$file") ?? "$dir/$file"
+            if (e.kind is .Dir || ((try std.sys.Fs.stat(real)) is .Ok(stat) && stat.kind is .Dir)) && is_new(real, e.kind is .Symlink, mut seen) { folders.push(file) }
+        }
+    }
+    out
+}
+
+/// Load `~/.bloodcast/snippets/*.md` and `*.txt` by name, those in folders included, creating a welcome snippet on first run.
+pub fn load_snippets(mut problems: Vec<str>) -> Vec<SnippetEntry> needs { std.sys.Fs, std.sys.Env } {
+    let dir = own_path("snippets")
+    if dir.len() == 0u64 { return [] }
+    if !(std.sys.Fs.exists(dir) ?? true) {
+        let made = try std.sys.Fs.make_dir_all(dir)
+        if made is .Ok { let _ = write_own("snippets/Welcome.md", welcome_snippet(in_home(config_dir(), home_dir()), this_os().enter())) }
+    }
+    let shut = false
+    let files = texts_below(dir, mut shut)
+    if shut { problems.push("The snippets folder can’t be read") }
+    let out: Vec<SnippetEntry> = []
+    let bad: Vec<str> = []
+    for file in files {
+        let path = std.path.join(dir, file)
+        let real: str = std.sys.Fs.resolve(path) ?? path
+        let stat = try std.sys.Fs.stat(real)
+        let small = stat is .Ok(s) && s.kind is .File && s.len <= MAX_SNIPPET
+        let text: Option<str> = if small { (try std.sys.Fs.read_text(real)).ok() } else { .None }
+        if text is .Some(raw) {
+            let body = without_last_break(without_mark(raw))
+            if body.trim().len() > 0u64 { out.push(SnippetEntry { name: snippet_name(file), preview: preview_of(body), body: body.clone(), file: file.clone() }) }
+        } else {
+            bad.push(file.clone())
+        }
+    }
+    if bad.len() == 1u64 {
+        problems.push("Snippet ${bad[0]} can’t be read or is too long")
+    } else if bad.len() > 1u64 {
+        problems.push("${bad.len()} snippets can’t be read or are too long")
+    }
+    settle_snippets(mut out)
+    out
+}
+
+/// Put snippets in order and note what is filled in, once for all: the list and the preview ask for it often.
+pub fn settle_snippets(mut list: Vec<SnippetEntry>) {
+    list.sort_by { a, b => by_name(a.name, b.name) }
+    for i in 0..list.len() {
+        list[i].found = findable(list[i].name, list[i].preview)
+        if !list[i].body.contains("{") { continue }
+        let pieces = pieces_of(list[i].body, list)
+        list[i].fills = marks_in_words(pieces)
+        list[i].asks = questions_of(pieces).len() > 0u64
+    }
+}
+
+/// What the user typed as the address of a link, or why it is none: a web address, any other link, or a path. It may
+/// have placeholders in it.
+pub fn own_address(typed: str) -> Mapped {
+    let v = typed.trim()
+    if v == "~" || v.starts_with("~/") || v.starts_with("/") { return Mapped { kind: "app", value: v.clone() } }
+    let mark = unknown_mark(v)
+    if mark.len() > 0u64 { return Mapped { bad: "Bloodcast can’t fill in $mark" } }
+    let own = ""
+    for p in read_pieces(v) { if p is .Plain(t) { own.push(t) } }
+    if own.contains(" ") || !(own.contains(".") || own.contains(":") || v.starts_with("{")) { return Mapped { bad: "Type a web address, such as example.com, or a path" } }
+    Mapped { value: v.clone() }
+}
+
+/// What the last part of a web address most often is. Those that files end with too, such as `md` and `sh`, are left out.
+priv const TOPS: str = "ac ae ai am app ar art asia at au ba be bg biz blog br by ca cat cc ch chat cl cloud club cn co codes com community cr cz de design dev digital dk ec edu ee eg email es eu fi fm fr fun games ge gg gl global gov gr group hk hr hu id ie il in info ink int io ir is it je jobs jp ke kr kz la land lgbt li life link live lt lu lv ly ma me media mil mobi moe museum mx my name net network news ng nl no nu nz one online org page pe ph pk pl plus pro pt pub ro rocks ru run sa se sg shop si site sk social software space store studio su systems team tech tel th tn to today tools tr travel tv tw ua uk us uy uz ve vip vn website wiki work world xyz za zone"
+
+/// Whether `host` is the name of a place on the web, and not just something with a dot in it.
+priv fn is_host(host: str) -> bool {
+    let parts = host.split(".")
+    if parts.len() < 2u64 { return false }
+    let numbers = true
+    for p in parts {
+        if p.len() == 0u64 || p.len() > 63u64 || p.starts_with("-") || p.ends_with("-") { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            let digit = b >= 48u8 && b <= 57u8
+            if !digit { numbers = false }
+            if !(digit || b == 45u8 || b >= 128u8 || (ascii_lower(b) >= 97u8 && ascii_lower(b) <= 122u8)) { return false }
+        }
+    }
+    if numbers {
+        if parts.len() != 4u64 { return false }
+        for p in parts { if p.len() > 3u64 || (p.len() == 3u64 && p > "255") { return false } }
+        return true
+    }
+    let last = parts[parts.len() - 1u64]
+    if eq_ci(parts[0], "www") { return last.len() > 1u64 && !(last.byte(0u64) >= 48u8 && last.byte(0u64) <= 57u8) }
+    for t in TOPS.split(" ") { if eq_ci(t, last) { return true } }
+    false
+}
+
+/// Whether `v` is an email address.
+priv fn is_mailbox(v: str) -> bool {
+    let parts = v.split("@")
+    if parts.len() != 2u64 || parts[0].len() == 0u64 || !is_host(parts[1]) { return false }
+    for i in 0..parts[0].len() {
+        let b = parts[0].byte(i)
+        if !(is_alnum(b) || b >= 128u8 || b == 39u8 || b == 43u8 || b == 45u8 || b == 46u8 || b == 95u8) { return false }
+    }
+    parts[1].byte(parts[1].len() - 1u64) > 57u8
+}
+
+/// The address to open for `typed`, when it is one.
+pub fn typed_link(typed: str) -> Option<str> {
+    let v = typed.trim()
+    if v.len() < 4u64 || v.len() > 4000u64 { return .None }
+    for i in 0..v.len() { if v.byte(i) <= 32u8 { return .None } }
+    if v.starts_with("mailto:") { return if v.contains("@") { .Some(v.clone()) } else { .None } }
+    if v.contains("://") {
+        let scheme = v.split("://")[0].clone()
+        let fine = scheme.len() > 1u64 && scheme.len() + 3u64 < v.len() && !eq_ci(scheme, "file") && open_target(v, "") == v
+        return if fine { .Some(v.clone()) } else { .None }
+    }
+    if is_mailbox(v) { return .Some("mailto:$v") }
+    let end = v.len()
+    for i in 0..v.len() {
+        if v.byte(i) == 47u8 || v.byte(i) == 63u8 || v.byte(i) == 35u8 {
+            end = i
+            break
+        }
+    }
+    let host = v[0u64..end].clone()
+    let more = end + 1u64 < v.len()
+    if host.starts_with("[") {
+        let close = host.find("]") ?? return .None
+        let port = host[close + 1u64..]
+        let fine = close > 2u64 && host[1u64..close].contains(":")
+        for i in 1..close { if !(hex_digit(host.byte(i)) is .Some(_) || host.byte(i) == 46u8 || host.byte(i) == 58u8) { fine = false } }
+        return if fine && (port.len() == 0u64 || (port.starts_with(":") && is_port(port[1u64..]))) { .Some("http://$v") } else { .None }
+    }
+    if find_ci(":", host, 0u64) is .Some(at) {
+        if !is_port(host[at + 1u64..]) { return .None }
+        host = host[0u64..at].clone()
+        more = true
+    }
+    if eq_ci(host, "localhost") { return if more { .Some("http://$v") } else { .None } }
+    if !is_host(host) { return .None }
+    .Some("${if host.byte(host.len() - 1u64) <= 57u8 { "http" } else { "https" }}://$v")
+}
+
+/// Where a typed or pasted path leads, or `""` for something else. A terminal puts signs around the spaces in one.
+pub fn typed_path(typed: str, home: str) -> str {
+    let v = typed.trim()
+    if v.len() > 2u64 && ((v.starts_with("'") && v.ends_with("'")) || (v.starts_with("\"") && v.ends_with("\""))) { v = v[1u64..v.len() - 1u64].clone() }
+    if v.starts_with("file:///") { v = v[7u64..].clone() }
+    if !(v == "~" || v.starts_with("~/") || v.starts_with("/")) || v.len() > 1000u64 || v.contains("\n") { return "" }
+    let path = open_target(v.replace("\\ ", " "), home)
+    while path.len() > 1u64 && path.ends_with("/") { path = path[0u64..path.len() - 1u64].clone() }
+    if path == "/" { "" } else { path }
+}
+
+/// `text`, the user's commands, with a line for `c` at its end.
+pub fn with_command(text: str, c: CommandEntry) -> str {
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    "$text${if text.len() == 0u64 || text.ends_with("\n") { "" } else { end }}${c.name}\t${c.column()}\t${c.value}$end"
+}
+
+/// Percent-encode `text` for use inside a URL query.
+pub fn url_encode(text: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let plain = (b >= 48u8 && b <= 57u8) || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) || b == 45u8 || b == 46u8 || b == 95u8 || b == 126u8
+        if plain {
+            std.text.push_byte(mut out, b & 127u8)
+        } else {
+            out.push("%")
+            std.text.push_byte(mut out, hex.byte((b / 16u8).to_u64()) & 127u8)
+            std.text.push_byte(mut out, hex.byte((b % 16u8).to_u64()) & 127u8)
+        }
+    }
+    out
+}
+
+/// Commands for Bloodcast itself, which are always there.
+pub fn builtin_commands() -> Vec<CommandEntry> {
+    [
+        CommandEntry { name: "Clipboard History", kind: "clipboard", value: "clipboard" }
+        CommandEntry { name: "Files", kind: "files", value: "folder" }
+        CommandEntry { name: "Screenshots", kind: "screenshots", value: "image" }
+        CommandEntry { name: "Snippets", kind: "snippets", value: "file-text" }
+        CommandEntry { name: "Emoji & Symbols", kind: "emoji", value: "smile" }
+        CommandEntry { name: "All Apps", kind: "apps", value: "apps" }
+        CommandEntry { name: "Open Windows", kind: "windows", value: "windows" }
+        CommandEntry { name: "Menu Items", kind: "menus", value: "command" }
+        CommandEntry { name: "Bookmarks", kind: "bookmarks", value: "bookmark" }
+        CommandEntry { name: "Upcoming Events", kind: "events", value: "calendar" }
+        CommandEntry { name: "Recent Projects", kind: "projects", value: "code" }
+        CommandEntry { name: "Running Processes", kind: "processes", value: "activity" }
+        CommandEntry { name: "Sound Output", kind: "sound-output", value: "volume" }
+        CommandEntry { name: "Sound Input", kind: "sound-input", value: "mic" }
+        CommandEntry { name: "Quick Notes", kind: "notes", value: "note" }
+        CommandEntry { name: "Latest Downloads", kind: "downloads", value: "import" }
+        CommandEntry { name: "Run a Command", kind: "command", value: "terminal" }
+        CommandEntry { name: "New Note", kind: "new-note", value: "note" }
+        CommandEntry { name: "New Snippet", kind: "new-snippet", value: "file-text" }
+        CommandEntry { name: "New Link", kind: "new-link", value: "link" }
+        CommandEntry { name: "New Script", kind: "new-script", value: "terminal" }
+        CommandEntry { name: "Bloodcast Settings", kind: "settings", value: "sliders" }
+        CommandEntry { name: "Import from a File", kind: "import", value: "import" }
+        CommandEntry { name: "Shortcuts & Aliases", kind: "shortcuts", value: "keyboard" }
+        CommandEntry { name: "Extensions", kind: "market", value: "sparkles" }
+        CommandEntry { name: "What You Can Type", kind: "examples", value: "idea" }
+        CommandEntry { name: "Bloodcast Guide", kind: "guide", value: "book" }
+        CommandEntry { name: "About Bloodcast", kind: "about", value: "info" }
+        CommandEntry { name: "Reload Your Files", kind: "reload", value: "refresh" }
+    ]
+}
+
+/// Whether `rest`, which follows a colon, starts with a port: up to five digits and then a path or nothing.
+priv fn is_port(rest: str) -> bool {
+    let n: u64 = 0
+    while n < rest.len() && rest.byte(n) >= 48u8 && rest.byte(n) <= 57u8 { n += 1u64 }
+    n > 0u64 && n <= 5u64 && (n == rest.len() || rest.byte(n) == 47u8 || rest.byte(n) == 63u8 || rest.byte(n) == 35u8)
+}
+
+/// What macOS should open for a user's `app` or `url` line: `~` is the home folder, and an address
+/// without a scheme, such as `github.com`, is a website.
+pub fn open_target(value: str, home: str) -> str {
+    let v = value.trim()
+    if v == "~" || v.starts_with("~/") { return "$home${v[1u64..]}" }
+    if v.starts_with("/") { return v.clone() }
+    for i in 0..v.len() {
+        let b = v.byte(i)
+        let word = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (i > 0u64 && ((b >= 48u8 && b <= 57u8) || b == 43u8 || b == 45u8 || b == 46u8))
+        // A colon after a plain word is a scheme, except before a port: localhost:3000.
+        if b == 58u8 && i > 0u64 {
+            return if is_port(v[i + 1u64..]) && !eq_ci(v[0u64..i], "tel") && !eq_ci(v[0u64..i], "sms") { "http://$v" } else { v.clone() }
+        }
+        if !word { break }
+    }
+    "https://$v"
+}
+
+/// Where the file of a snippet is, or `""`.
+pub fn snippet_file(s: State, n: SnippetEntry) -> str { if s.own_dir.len() == 0u64 || n.file.len() == 0u64 { "" } else { std.path.join(std.path.join(s.own_dir, "snippets"), n.file) } }

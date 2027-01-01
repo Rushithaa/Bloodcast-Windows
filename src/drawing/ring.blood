@@ -1,0 +1,33 @@
+/// The sign that something is on its way. It is a ring, and no word: it is read at a glance, in every language.
+namespace bloodcast
+
+const RING_D: f32 = 14.0
+/// How long it takes to go round once.
+priv const RING_ROUND_MS: u64 = 1000
+/// How much of it there is when nothing has come yet.
+priv const RING_LEAST: f32 = 0.18
+priv const RING_WIDE: f32 = 1.7
+
+/// A part of a ring that goes round, and is closed once `share` is 1. `done` then turns it into a check mark.
+fn ring(mut v: ui.View<Msg>, key: str, share: f32, done: f32, ink: ui.Color, shows: f32) {
+    let (part, tick) = (within_one(share), within_one(done))
+    v.canvas_styled(key, ui.Size { w: RING_D, h: RING_D }, v.style(ui.Style { blocks_input: false, opacity: shows, fade_enter: true })) { mut c, t =>
+        let turn = 2.0 * std.f32.PI
+        let middle = ui.canvas.Pt.new(RING_D / 2.0, RING_D / 2.0)
+        let r = (RING_D - RING_WIDE) / 2.0
+        let left = 1.0 - within_one(tick * 2.0)
+        if left > 0.0 {
+            c.arc(middle, r, 0.0, turn, ui.canvas.StrokeStyle { width: RING_WIDE, ink: ink.scale_alpha(0.16 * left) })
+            let from = turn * (t.cycle_ms(RING_ROUND_MS) - 0.25)
+            c.arc(middle, r, from, from + turn * (RING_LEAST + (1.0 - RING_LEAST) * part), ui.canvas.StrokeStyle { width: RING_WIDE, ink: ink.scale_alpha(left), caps: ui.CAP_ROUND })
+        }
+        // As a hand draws it: the short stroke first.
+        let pen = ui.canvas.StrokeStyle { width: RING_WIDE, ink, caps: ui.CAP_ROUND }
+        let (a, b, d) = ((2.6f32, 7.4f32), (5.6f32, 10.4f32), (11.4f32, 3.8f32))
+        let (short, long) = (within_one(tick / 0.35), within_one((tick - 0.35) / 0.65))
+        if short > 0.0 { c.line(ui.canvas.Pt.new(a.0, a.1), ui.canvas.Pt.new(a.0 + (b.0 - a.0) * short, a.1 + (b.1 - a.1) * short), pen) }
+        if long > 0.0 { c.line(ui.canvas.Pt.new(b.0, b.1), ui.canvas.Pt.new(b.0 + (d.0 - b.0) * long, b.1 + (d.1 - b.1) * long), pen) }
+    }
+}
+
+priv fn within_one(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }

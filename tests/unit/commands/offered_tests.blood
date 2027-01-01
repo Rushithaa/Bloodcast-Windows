@@ -1,0 +1,142 @@
+namespace bloodcast
+
+priv fn shelf_entry(id: str, name: str, about: str, more: str) -> str { "extension $id\nname $name\nabout $about\nversion 1.0.0\nby Robin\n${more}command open $name\nwords ${name.lower()} tool\nfile any 100 ${"ab".repeat(32u64)} $id/recipe.txt\nlicense MIT\nkind tools\n" }
+
+priv fn shelf_state() -> State {
+    let list = "${shelf_entry("figma", "Figma", "Find files", "needs internet figma.example\n")}${shelf_entry("figma-help", "Figma Help", "Search the help", "")}${shelf_entry("figma-keys", "Figma Shortcuts", "Look up a key", "")}${shelf_entry("shorten", "Shorten Link", "Make a link short", "")}${shelf_entry("verge", "The Verge", "Newest articles", "")}"
+    let s = State { now: 1000000 }
+    s.apps = [AppEntry { name: "Safari", path: "/Applications/Safari.app" }]
+    s.prefs.files = false
+    s.prefs.offers = true
+    s.market.catalog = read_market(list, "macos-arm64") ?? Catalog {}
+    s.offers.shelf = offer_names(s.market.catalog)
+    s
+}
+
+priv fn rest_on(mut s: State, typed: str) -> str {
+    update(mut s, .SetQuery(typed.clone()))
+    s.offers.typed = s.query.trim()
+    look_up_offers(mut s)
+    std.text.join([r.title.clone() for r in s.results if r.action is .Get(_)], "|")
+}
+
+test "at most two that fit are offered, below everything else" {
+    let s = shelf_state()
+    assert s.offers.shelf.all.len() == 5u64
+    assert rest_on(mut s, "figma") == "Figma|Figma Help"
+    // Their names begin with it: above what is offered for any words, and still not what Return does.
+    assert s.results[0].title == "Figma" && s.results[1].title == "Figma Help" && s.results[0].section == "Extensions" && s.results[2].section == "Look elsewhere" && s.sel == 2u64
+    assert rest_on(mut s, "shorten link") == "Shorten Link" && primary_label(s, s.results[0]) == "Get" && s.sel == 1u64
+    rebuild_around(mut s)
+    assert s.sel == 1u64
+    update(mut s, .Move(-1))
+    rebuild_around(mut s)
+    assert s.sel == 0u64
+    // The name has the words, and does not begin with them.
+    assert rest_on(mut s, "link shorten") == "Shorten Link" && s.sel == 0u64 && s.results[s.results.len() - 1u64].action is .Get(_)
+    // Two letters, a small word, a name of who made them, and nothing at all.
+    for typed in ["fi", "the", "robin", "zzz", ""] { assert rest_on(mut s, typed) == "" }
+}
+
+test "nothing is offered where something fits" {
+    let s = shelf_state()
+    s.apps.push(AppEntry { name: "Figma", path: "/Applications/Figma.app" })
+    assert rest_on(mut s, "figma") == ""
+    s.apps = []
+    s.look.found = [Found { path: "/Users/ada/figma.txt", kind: "t" }]
+    s.prefs.files = true
+    update(mut s, .SetQuery("figma"))
+    s.look.found = [Found { path: "/Users/ada/figma.txt", kind: "t" }]
+    rebuild(mut s)
+    s.offers.typed = "figma"
+    look_up_offers(mut s)
+    assert !s.results.any(|r| r.action is .Get(_))
+}
+
+test "what was typed since gets no offer for the words before" {
+    let s = shelf_state()
+    assert rest_on(mut s, "figma") != ""
+    update(mut s, .SetQuery("figma h"))
+    assert !s.results.any(|r| r.action is .Get(_))
+}
+
+test "one that is there or was hidden is not offered" {
+    let s = shelf_state()
+    let _ = rest_on(mut s, "figma help")
+    let at = s.results.find_index(|r| r.title == "Figma Help") ?? 99u64
+    let row = s.results[at].clone()
+    s.sel = at
+    update(mut s, .OpenActions)
+    assert s.menu.items.any(|m| m.label == "Hide from Search") && !s.menu.items.any(|m| m.label == "Add to Favorites")
+    update(mut s, .CloseMenu)
+    leave_out(mut s, row)
+    assert !s.results.any(|r| r.action is .Get(_)) && rest_on(mut s, "figma help") == "" && rest_on(mut s, "figma") == "Figma|Figma Shortcuts"
+    assert hidden_names(s) == [("offer:figma-help", "Figma Help")]
+    bring_back(mut s, "offer:figma-help")
+    assert rest_on(mut s, "figma help") == "Figma Help"
+    if read_extension("figma-help", "name Figma Help\nversion 1.0.0\ncommand other Something\n") is .Some(e) { s.extensions = [e] }
+    assert rest_on(mut s, "figma help") == ""
+}
+
+test "Return goes to what it may use, and remembers nothing" {
+    let s = shelf_state()
+    let _ = rest_on(mut s, "figma")
+    s.sel = s.results.find_index(|r| r.title == "Figma") ?? 99u64
+    reveal_selection(mut s)
+    update(mut s, .ActivateSelected)
+    assert s.mode is .Market && s.market.review is .Some(_) && s.market.pending.len() == 0u64 && s.market.wanted == "" && s.habits.len() == 0u64
+    // Without the whole list yet it waits for that, and only there.
+    let t = shelf_state()
+    let all = t.market.catalog
+    t.market.catalog = Catalog {}
+    let _ = rest_on(mut t, "figma")
+    t.sel = t.results.find_index(|r| r.title == "Figma") ?? 99u64
+    reveal_selection(mut t)
+    update(mut t, .ActivateSelected)
+    assert t.mode is .Market && t.market.wanted == "figma"
+    t.market.catalog = all
+    rebuild(mut t)
+    choose_wanted(mut t)
+    assert t.market.review is .Some(_)
+    update(mut t, .SetMode(.All))
+    assert t.market.wanted == ""
+}
+
+test "the index finds what going through all of them finds" {
+    let s = shelf_state()
+    let all = s.offers.shelf
+    for typed in ["figma", "figma help", "link", "a key", "help", "short link", "the verge", "newest", "verge articles", "zz", "fi", "tool"] {
+        let words = offer_words(typed)
+        if words.len() == 0u64 { continue }
+        let slow = [i for i in 0u64..all.all.len() if offer_fit(words, all.all[i]) > 0]
+        let fast = [i for i in entries_with(all, words) if offer_fit(words, all.all[i]) > 0]
+        assert slow == fast
+    }
+}
+
+test "the offers join the list where a new search would have them" {
+    for typed in ["figma", "shorten link", "link shorten"] {
+        let s = shelf_state()
+        assert rest_on(mut s, typed) != ""
+        let joined: Vec<str> = [r.key.clone() for r in s.results]
+        let at = s.sel
+        rebuild(mut s)
+        let again: Vec<str> = [r.key.clone() for r in s.results]
+        assert joined == again && at == s.sel
+        // Once more changes nothing.
+        look_up_offers(mut s)
+        let twice: Vec<str> = [r.key.clone() for r in s.results]
+        assert joined == twice
+    }
+}
+
+test "without a list to look in, the marketplace is not held up" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        let s = State { own_dir: "/nowhere/at/all" }
+        assert Native.market_begin("https://gone.example", s.own_dir, "", 0u64, ONLY_NAMES) == 1u64
+        s.market.work = .Names
+        while Native.market_size() == MARKET_RUNNING {}
+        poll_offers(mut s, true, 1u64)
+        assert s.market.work is .Idle
+    }
+}

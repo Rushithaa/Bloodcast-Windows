@@ -1,0 +1,270 @@
+/// Reading a day or a time of day that stands in words: "the 3rd of March", "next friday", "3/4", "half past 5".
+namespace bloodcast
+
+/// Holidays, then their month and day, or their month, weekday and which one of the month, or the days after Easter. With four zeros behind them, after the Orthodox one.
+const HOLIDAYS: str = "christmas eve|xmas eve:12 24;christmas day|christmas|xmas:12 25;boxing day:12 26;new years eve|new year eve|nye:12 31;new years day|new years|new year:1 1;valentines day|valentines:2 14;st patricks day|saint patricks day:3 17;april fools day|april fools:4 1;cinco de mayo:5 5;juneteenth:6 19;independence day:7 4;halloween:10 31;veterans day:11 11;martin luther king day|mlk day:1 0 3;presidents day:2 0 3;memorial day:5 0 5;fathers day:6 6 3;labor day:9 0 1;may day|international workers day|workers day:5 1;womens day|international womens day:3 8;epiphany:1 6;columbus day:10 0 2;remembrance day:11 11;bastille day:7 14;canada day:7 1;australia day:1 26;anzac day:4 25;romanian national day|romania national day|national day of romania:12 1;st nicholas day|st nicholas|saint nicholas:12 6;thanksgiving:11 3 4;black friday:11 3 4 1;cyber monday:11 3 4 4;orthodox good friday|greek good friday:-2 0 0 0 0;orthodox easter monday|greek easter monday:1 0 0 0 0;orthodox easter sunday|orthodox easter|greek easter|eastern easter:0 0 0 0 0;orthodox christmas:1 7;orthodox pentecost|greek pentecost:49 0 0 0 0;orthodox whit monday:50 0 0 0 0;orthodox palm sunday:-7 0 0 0 0;catholic easter|western easter:0;mothers day uk|uk mothers day|mothering sunday:-21;mothers day:5 6 2;palm sunday:-7;ascension day|ascension:39;whit monday|pentecost monday:50;whit sunday:49;mardi gras|shrove tuesday|pancake day:-47;rose monday:-48;corpus christi:60;maundy thursday:-3;good friday:-2;easter monday:1;easter sunday|easter:0;pentecost:49;ash wednesday:-46;greek palm sunday:-7 0 0 0 0;orthodox whit sunday:49 0 0 0 0"
+
+priv fn holiday(rule: Vec<i64>, year: i64) -> Option<i64> {
+    if rule.len() == 6u64 { return feast_special(rule, year) }
+    match rule.len() {
+        1u64 => easter(year).map { move d => d + rule[0] }
+        5u64 => orthodox_easter(year).map { move d => d + rule[0] }
+        2u64 => day_of(year, rule[0], rule[1])
+        _ => nth_weekday(year, rule[0], rule[1], rule[2]).map { move d => d + if rule.len() > 3u64 { rule[3] } else { 0 } }
+    }
+}
+
+fn Reader.holiday(mut r: Reader, m: Moment) -> Option<Vec<i64>> {
+    let first = r.peek(0u64)
+    if r.done() || !(r.tokens[r.at].sort is .Word) || first.len() < 2u64 { return .None }
+    if r.local_feast(m) is .Some(rule) { return .Some(rule) }
+    if !HOLIDAYS.contains(first) { return .None }
+    for line in HOLIDAYS.split(";") {
+        let parts = line.split(":")
+        if r.any(parts[0]) { return .Some(numbers(parts[1])) }
+    }
+    .None
+}
+
+/// Read the year after a day, with or without a comma, or `this year`.
+pub fn Reader.said_year(mut r: Reader) -> Option<i64> {
+    if r.phrase("this year") { return .Some(r.year) }
+    if r.phrase("next year") { return .Some(r.year + 1) }
+    if r.phrase("last year") { return .Some(r.year - 1) }
+    let start = r.at
+    let _ = r.phrase(",")
+    if r.digits(0u64) is .Some(y) {
+        if r.peek(0u64).len() == 4u64 && y >= 1000 && !(r.peek(1u64) == ":") {
+            r.at += 1
+            return .Some(y)
+        }
+    }
+    r.at = start
+    .None
+}
+
+/// Read a day of the month, such as `3`, `3rd` or `third`.
+priv fn Reader.day_number(mut r: Reader) -> Option<i64> {
+    if r.digits(0u64) is .Some(n) {
+        if r.peek(0u64).len() > 2u64 || n < 1 || n > 31 { return .None }
+        // 3:30 and 3pm are times, and 3.5 is a number.
+        if (r.peek(1u64) == ":" || r.peek(1u64) == ".") && r.is_tight(1u64) { return .None }
+        if r.peek(1u64) == "am" || r.peek(1u64) == "pm" { return .None }
+        r.at += 1
+        if r.is_tight(0u64) { let _ = r.any("st|nd|rd|th") }
+        return .Some(n)
+    }
+    r.day_in_words()
+}
+
+/// Read `2027-03-03`, `3/3/2027`, `3.3.2027` or `3/3`.
+priv fn Reader.numeric(mut r: Reader, m: Moment, lean: Lean, near: i64) -> Option<Day> {
+    let .Some(a) = r.digits(0u64) else { return .None }
+    let .Some(b) = r.digits(2u64) else { return .None }
+    let sep = r.peek(1u64)
+    if (sep != "-" && sep != "/" && sep != ".") || !r.is_tight(1u64) || !r.is_tight(2u64) { return .None }
+    let first_len = r.peek(0u64).len()
+    if r.peek(3u64) == sep && r.is_tight(3u64) && r.is_tight(4u64) {
+        let .Some(c) = r.digits(4u64) else { return .None }
+        let last_len = r.peek(4u64).len()
+        let found: Option<i64> = .None
+        if first_len == 4u64 && sep != "." {
+            found = day_of(a, b, c)
+        } else if first_len <= 2u64 && r.peek(2u64).len() <= 2u64 && (last_len == 4u64 || last_len == 2u64) {
+            let year = if last_len == 4u64 { c } else if c < 70 { 2000 + c } else { 1900 + c }
+            // Points are written where the day comes first.
+            let month_leads = sep != "." && (month_first(m) || b > 12) && a <= 12
+            found = if month_leads { day_of(year, a, b) } else { day_of(year, b, a) }
+        }
+        let .Some(day) = found else { return .None }
+        r.at += 5
+        return .Some(Day { day, sure: true })
+    }
+    if (sep != "/" && !(sep == "." && r.dots)) || first_len > 2u64 || r.peek(2u64).len() > 2u64 { return .None }
+    let month_leads = sep == "/" && (month_first(m) || b > 12) && a <= 12
+    let .Some(day) = nearest_year(near, lean) { y => if month_leads { day_of(y, a, b) } else { day_of(y, b, a) } } else { return .None }
+    r.at += 3
+    .Some(Day { day, bare: true })
+}
+
+/// Read a day in any way that leaves no doubt that it is one. Without a year, it is one on the side of `near` that
+/// `lean` tells.
+pub fn Reader.day(mut r: Reader, m: Moment, lean: Lean, near: i64) -> Option<Day> {
+    let start = r.at
+    let found = r.read_day(m, lean, near)
+    if found is .Some(d) { if in_range(d.day) { return found } }
+    r.at = start
+    .None
+}
+
+priv fn Reader.read_day(mut r: Reader, m: Moment, lean: Lean, near: i64) -> Option<Day> {
+    let today = local_day(m)
+    if r.numeric(m, lean, near) is .Some(d) { return .Some(d) }
+    if r.any("today|tonight") { return .Some(Day { day: today, sure: true }) }
+    if r.any("tomorrow|tmrw") || (r.digits(1u64) is .Some(_) && r.phrase("tom")) { return .Some(Day { day: today + 1, sure: true }) }
+    if r.phrase("yesterday") { return .Some(Day { day: today - 1, sure: true }) }
+    if r.any("the day after tomorrow|day after tomorrow") { return .Some(Day { day: today + 2, sure: true }) }
+    if r.any("the day before yesterday|day before yesterday") { return .Some(Day { day: today - 2, sure: true }) }
+    let _ = r.phrase("the")
+    let _ = r.phrase("on")
+    let start = r.at
+    if r.edge(m, lean, near) is .Some(d) { return .Some(d) }
+    r.at = start
+    if r.ordinal() is .Some(n) {
+        if r.one_of(WEEKDAYS) is .Some(d) {
+            if r.any("of|in") {
+                if r.one_of(MONTHS) is .Some(month) {
+                    if r.said_year() is .Some(y) { return nth_weekday(y, month.to_i64() + 1, d.to_i64(), n).map { move day => Day { day, sure: true } } }
+                    return nearest_year(near, lean) { y => nth_weekday(y, month.to_i64() + 1, d.to_i64(), n) }.map { move day => Day { day } }
+                }
+            }
+        }
+    }
+    r.at = start
+    if r.season(m, lean, near) is .Some(d) { return .Some(d) }
+    r.at = start
+    if r.moon_day(lean, near) is .Some(d) { return .Some(d) }
+    if r.holiday(m) is .Some(rule) {
+        if r.said_year() is .Some(y) { return holiday(rule, y).map { move day => Day { day, sure: true } } }
+        return nearest_year(near, lean) { y => holiday(rule, y) }.map { move day => Day { day } }
+    }
+    let which = r.one_of("next last=past this=coming")
+    if r.one_of(WEEKDAYS) is .Some(n) {
+        // Friday, March 3
+        let after = r.at
+        if which is .None {
+            let _ = r.phrase(",")
+            if r.month_day(near, lean) is .Some(d) { return .Some(d) }
+            r.at = after
+        }
+        let d = n.to_i64()
+        let ahead = near + floor_mod(d - weekday(near) - 1, 7) + 1
+        let back = near - floor_mod(weekday(near) - d - 1, 7) - 1
+        let monday = today - weekday(today)
+        let day = match which {
+            .Some(0u64) => monday + 7 + d
+            .Some(1u64) => today - floor_mod(weekday(today) - d - 1, 7) - 1
+            _ => if r.phrase("next week") { monday + 7 + d } else if r.phrase("last week") { monday - 7 + d } else if r.phrase("this week") { monday + d } else if lean is .Behind && which is .None { back } else if which is .None { ahead } else { today + floor_mod(d - weekday(today) - 1, 7) + 1 }
+        }
+        return .Some(Day { day, sure: true, weekly: which is .None && r.at == after })
+    }
+    if which is .Some(_) { return .None }
+    if r.month_day(near, lean) is .Some(d) { return .Some(d) }
+    r.at = start
+    r.day_of_month(near, lean)
+}
+
+/// Read `March 3`, `3 March 2027`, `the 3rd of March` or `March 2027`.
+fn Reader.month_day(mut r: Reader, near: i64, lean: Lean) -> Option<Day> {
+    let number: Option<i64> = r.day_number()
+    if number is .Some(_) { let _ = r.any("of|.|-") }
+    let .Some(n) = r.one_of(MONTHS) else { return .None }
+    let month = n.to_i64() + 1
+    if number is .None {
+        let _ = r.any(".|-|the")
+        number = r.day_number()
+    }
+    if r.peek(0u64) == "-" && r.is_tight(0u64) && r.peek(1u64).len() == 4u64 { r.at += 1 }
+    let year = r.said_year()
+    if year is .None && number is .Some(_) { year = r.short_year() }
+    if number is .None && year is .None && r.at > 0u64 && !(r.tokens[r.at - 1u64].sort is .Word) { return .None }
+    let day = number ?? 1
+    if year is .Some(y) { return day_of(y, month, day).map { move d => Day { day: d, sure: true } } }
+    nearest_year(near, lean) { y => day_of(y, month, day) }.map { move d => Day { day: d } }
+}
+
+/// Read `end of the year`, `start of next month`, `end of march`.
+priv fn Reader.edge(mut r: Reader, m: Moment, lean: Lean, near: i64) -> Option<Day> {
+    let at_end = r.any("end of|last day of")
+    if !at_end && !r.any("start of|beginning of|first day of") { return .None }
+    let _ = r.phrase("the")
+    let shift: i64 = match r.one_of("next last this=current") {
+        .Some(0u64) => 1
+        .Some(1u64) => -1
+        _ => 0
+    }
+    let today = local_day(m)
+    let c = civil(today)
+    let from: Option<i64> = .None
+    let to: Option<i64> = .None
+    if r.one_of("year month quarter week") is .Some(n) {
+        match n {
+            0u64 => {
+                from = day_of(c.year + shift, 1, 1)
+                to = day_of(c.year + shift, 12, 31)
+            }
+            1u64 => from = add_months(today - c.day + 1, shift)
+            2u64 => {
+                from = add_months(today - c.day + 1, shift * 3 - (c.month - 1) % 3)
+                to = add_months(from ?? 0, 3).map { move d => d - 1 }
+            }
+            _ => {
+                from = .Some(today - weekday(today) + shift * 7)
+                to = from.map { move d => d + 6 }
+            }
+        }
+    } else if r.one_of(MONTHS) is .Some(n) {
+        let month = n.to_i64() + 1
+        let y = r.said_year()
+        from = if y is .Some(year) { day_of(year, month, 1) } else { nearest_year(near, lean) { year => day_of(year, month, 1) } }
+        if y is .None && at_end && c.month == month { from = .Some(today - c.day + 1) }
+    } else if r.said_year() is .Some(y) {
+        from = day_of(y, 1, 1)
+        to = day_of(y, 12, 31)
+    }
+    let .Some(first) = from else { return .None }
+    if !at_end { return .Some(Day { day: first, sure: true }) }
+    .Some(Day { day: to ?? first + month_length(civil(first).year, civil(first).month) - 1, sure: true })
+}
+
+/// Read a time of day in seconds: `5pm`, `5:30 pm`, `17:30`, `noon`, `midnight`.
+pub fn Reader.clock(mut r: Reader) -> Option<i64> {
+    let start = r.at
+    let found = r.read_clock()
+    if found is .None { r.at = start }
+    found
+}
+
+priv fn Reader.read_clock(mut r: Reader) -> Option<i64> {
+    if r.any("noon|midday") { return .Some(43200) }
+    if r.phrase("midnight") { return .Some(0) }
+    if r.spoken_clock() is .Some(secs) { return .Some(secs) }
+    let .Some(hour) = r.digits(0u64) else { return .None }
+    if r.peek(0u64).len() > 2u64 { return .None }
+    r.at += 1
+    let secs = hour * 3600
+    let split = r.peek(0u64)
+    let exact = false
+    if (split == ":" || split == ".") && r.is_tight(0u64) && r.is_tight(1u64) {
+        let .Some(minute) = r.digits(1u64) else { return .None }
+        if r.peek(1u64).len() != 2u64 || minute > 59 { return .None }
+        secs += minute * 60
+        r.at += 2
+        exact = split == ":"
+        if exact && r.peek(0u64) == ":" && r.is_tight(0u64) && r.is_tight(1u64) {
+            let .Some(second) = r.digits(1u64) else { return .None }
+            if r.peek(1u64).len() != 2u64 || second > 59 { return .None }
+            secs += second
+            r.at += 2
+        }
+    }
+    let half = r.one_of("am pm")
+    // 6p is on its way to 6pm, or means it.
+    if half is .None && r.is_tight(0u64) { half = r.one_of("a p") }
+    if half is .Some(n) {
+        if hour < 1 || hour > 12 { return .None }
+        return .Some(secs % 43200 + if n == 1u64 { 43200 } else { 0 })
+    }
+    if (!exact && !r.any("oclock|o clock")) || hour > 23 { return .None }
+    .Some(secs)
+}
+
+/// A day named beside a time, in days from today, and whether that leaves only the morning (1) or the rest of the day (2).
+fn Reader.day_part(mut r: Reader) -> Option<(i64, i64)> {
+    if r.phrase("tomorrow morning") { return .Some((1, 1)) }
+    if r.any("tomorrow afternoon|tomorrow evening|tomorrow night") { return .Some((1, 2)) }
+    if r.phrase("tomorrow") { return .Some((1, 0)) }
+    if r.any("tonight|this evening|this afternoon") { return .Some((0, 2)) }
+    if r.phrase("this morning") { return .Some((0, 1)) }
+    if r.phrase("today") { .Some((0, 0)) } else { .None }
+}

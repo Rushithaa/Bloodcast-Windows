@@ -1,0 +1,242 @@
+/// What an extension really did with what it may use, and what it tried and was refused: how often on each of the last days, and when
+/// last. It is counted in memory, and written while Bloodcast rests, into a small file in the folder of the extension that goes when the
+/// extension goes. Only names of sites, tools, apps and folders stand in there: nothing that was typed, no address with its path, no answer.
+namespace bloodcast
+
+priv const USED_FILE: str = "used.txt"
+priv const USED_DAYS: u64 = 7
+/// So many lines of each kind and so many bytes in all. What was used last stays.
+priv const MOST_ALLOWED: u64 = 40
+priv const MOST_REFUSED: u64 = 20
+priv const MOST_BYTES: u64 = 4096
+/// What was refused is forgotten after so many days.
+priv const REFUSED_DAYS: i64 = 30
+/// A program is started anew for each letter that is typed. So long that is one time.
+priv const ONE_TIME_S: i64 = 60
+
+/// One thing that an extension did something with.
+@derive(Eq)
+pub struct Used {
+    /// The line of its about.txt that allows it, or the one that would.
+    pub what: str
+    pub refused: bool = false
+    /// When last, in seconds since 1970.
+    pub last: i64 = 0
+    /// How often on the day of `last`, on the one before, and so on.
+    pub days: Vec<u64> = []
+}
+
+/// The same, not written yet.
+@derive(Eq)
+pub struct JustUsed {
+    pub extension: str
+    pub used: Used
+}
+
+/// How often on the day of `at`, on the one before, and so on.
+priv fn days_by(u: Used, at: i64) -> Vec<u64> {
+    let later = at / 86400 - u.last / 86400
+    let out: Vec<u64> = []
+    for i in 0u64..USED_DAYS {
+        let k = i.to_i64() - later
+        out.push(if k >= 0 && k < u.days.len().to_i64() { u.days[k.to_u64()] } else { 0u64 })
+    }
+    out
+}
+
+/// How often in the seven days that end with the one of `now`.
+pub fn this_week(u: Used, now: i64) -> u64 {
+    let n: u64 = 0
+    for d in days_by(u, now) { n += d }
+    n
+}
+
+/// Count `u` along with what is in `all`.
+pub fn add_use(mut all: Vec<Used>, u: Used) {
+    let .Some(at) = all.find_index(|x| x.what == u.what && x.refused == u.refused) else {
+        all.push(u.clone())
+        return
+    }
+    let last = std.num.max<i64>(all[at].last, u.last)
+    let (a, b) = (days_by(all[at], last), days_by(u, last))
+    all[at] = Used { what: u.what.clone(), refused: u.refused, last, days: [a[i] + b[i] for i in 0u64..USED_DAYS] }
+}
+
+/// A line for each: when last, how often on each day, whether it was refused, and what.
+pub fn used_text(all: Vec<Used>, e: Extension, now: i64) -> str {
+    let kept = [u.clone() for u in all if if u.refused { now - u.last < REFUSED_DAYS * 86400 } else { u.what == RUNS_ITSELF || e.needs.contains(u.what) }]
+    kept.sort_by { a, b => if a.last > b.last { .Less } else if a.last < b.last { .Greater } else { .Equal } }
+    let out = ""
+    let (allowed, refused) = (0u64, 0u64)
+    for u in kept {
+        if u.refused { refused += 1u64 } else { allowed += 1u64 }
+        if if u.refused { refused > MOST_REFUSED } else { allowed > MOST_ALLOWED } { continue }
+        let line = "${u.last} ${std.text.join(["$d" for d in u.days], ",")} ${if u.refused { "refused" } else { "used" }} ${u.what}\n"
+        if out.len() + line.len() <= MOST_BYTES { out.push(line) }
+    }
+    out
+}
+
+/// What `used_text` wrote. A line that says something else is left out.
+pub fn read_used(text: str) -> Vec<Used> {
+    let out: Vec<Used> = []
+    if text.len() > MOST_BYTES { return out }
+    for line in text.lines() {
+        let (last, rest) = word_and_text(line)
+        let (days, more) = word_and_text(rest)
+        let (how, what) = word_and_text(more)
+        let counts = [std.num.parse_u64(d) ?? 0u64 for d in days.split(",")]
+        if !(how is "used" | "refused") || what.len() == 0u64 || counts.len() > USED_DAYS || counts.any(|n| n > 1000000000u64) { continue }
+        add_use(mut out, Used { what, refused: how == "refused", last: std.num.min<i64>((std.num.parse_u64(last) ?? continue).to_i64(), 1i64 << 40), days: counts })
+    }
+    out
+}
+
+// --- Counting
+
+/// Count that `id` used `what`, or was refused it. With `once` what comes shortly after belongs to it.
+fn count_use(mut s: State, id: str, what: str, refused: bool, once: bool) {
+    if what.len() == 0u64 || s.sandbox { return }
+    let now = s.now
+    if s.uses.find_index(|u| u.extension == id && u.used.what == what && u.used.refused == refused) is .Some(at) {
+        let u = s.uses[at].used.clone()
+        let counts = !once || now - u.last >= ONE_TIME_S || now < u.last
+        let all: Vec<Used> = [u]
+        add_use(mut all, Used { what: what.clone(), refused, last: now, days: [if counts { 1u64 } else { 0u64 }] })
+        s.uses[at].used = all[0].clone()
+        return
+    }
+    // One that tries a new name each time fills no memory.
+    if s.uses.len() >= 500u64 || (refused && [u.extension.clone() for u in s.uses if u.extension == id && u.used.refused].len() >= MOST_REFUSED) { return }
+    s.uses.push(JustUsed { extension: id.clone(), used: Used { what: what.clone(), refused, last: now, days: [1u64] } })
+}
+
+/// Count what the program of `e` is given at its start: folders to read, what was copied or selected, and that nobody asked for it.
+fn note_start(mut s: State, e: Extension, t: Thinking) {
+    if t.rests { count_use(mut s, e.id, RUNS_ITSELF, false, false) }
+    for n in e.needs {
+        let given = if n == "clipboard" || n == "selection" { t.given.lines().any(|l| l.starts_with("$n ")) } else { n.starts_with("folder ") && !n.ends_with(SAVES) }
+        if given { count_use(mut s, e.id, n, false, true) }
+    }
+}
+
+/// Count `w`, which `e` was allowed, under the lines of its about.txt that allow it.
+fn note_allowed(mut s: State, e: Extension, w: Want) {
+    if w.kind is .Script {
+        // Which of them it tells something is in there. Where it is not, it can be each.
+        let apps = [n.clone() for n in e.needs if n.starts_with("app ")]
+        let named = [n.clone() for n in apps if w.what.contains("\"${n[4u64..]}\"")]
+        for n in if named.len() > 0u64 { named } else { apps } { count_use(mut s, e.id, n, false, false) }
+        for name in told_apps(w.what) { if !e.needs.contains("app $name") { count_use(mut s, e.id, "app $name", true, false) } }
+        return
+    }
+    let one = e.clone()
+    // The first line that is enough, and for a file that is put into a folder the first that names the folder too.
+    let (asked, put) = (false, w.into.len() == 0u64)
+    for n in e.needs {
+        one.needs = [n.clone()]
+        if !put && may_save_in(one, w.into, s.home) {
+            count_use(mut s, e.id, n, false, false)
+            put = true
+        } else if !asked && may_have(one, w) {
+            count_use(mut s, e.id, n, false, false)
+            asked = true
+        }
+    }
+}
+
+/// The apps that a script names, by plain names.
+priv fn told_apps(script: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let pieces = script.split("application \"")
+    for i in 1u64..pieces.len() {
+        let name = pieces[i][0u64..std.text.find(pieces[i], "\"") ?? 0u64].clone()
+        if out.len() < 3u64 && is_told_plainly(name) && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+/// Whether `name` can stand in the file: short, and of letters that a name is made of.
+priv fn is_told_plainly(name: str) -> bool {
+    if name.len() == 0u64 || name.len() > 60u64 || name.trim() != name { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(is_digit(b) || (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || b == 32u8 || b == 45u8 || b == 46u8 || b == 47u8 || b == 95u8 || b == 126u8) { return false }
+    }
+    true
+}
+
+/// The site behind `url` without what is in front of its name, where an extension could put anything that it knows: `evil.example` of
+/// `what-was-typed.evil.example`.
+pub fn site_behind(url: str) -> str {
+    let host = (host_to_ask(url) ?? return "").split("//")
+    let name = host[host.len() - 1u64].split(":")[0u64].clone()
+    let labels = name.split(".")
+    let n = labels.len()
+    if n < 3u64 || labels.all(|l| std.bytes.of_str(l).all(|b| is_digit(b))) { return name }
+    let many = if labels[n - 1u64].len() == 2u64 && labels[n - 2u64].len() <= 3u64 { 3u64 } else { 2u64 }
+    std.text.join([labels[i].clone() for i in n - many..n], ".")
+}
+
+/// The line that would have allowed `w`, as the program wrote it, or `""` when it is not for want of one that `e` does not get it.
+pub fn lacking(e: Extension, w: Want) -> str {
+    let name = match w.kind {
+        // What the user typed is in there.
+        .Fetch => if e.needs.contains("internet {typed}") || may_ask(e, w.what) { return "" } else { site_behind(w.what) }
+        .Line => if may_talk(e, w.what) { return "" } else { site_behind("https://${w.what[(std.text.find(w.what, "://") ?? return "") + 3u64..]}") }
+        .Tool => if has_tool(e, w.what) { return "" } else { w.what.clone() }
+        .Script => if e.needs.any(|n| n.starts_with("app ")) { return "" } else { std.text.join([told_apps(w.what)[i].clone() for i in 0u64..std.num.min<u64>(told_apps(w.what).len(), 1u64)], "") }
+        .Image => return if e.needs.contains("images") { "" } else { "images" }
+    }
+    let kind = match w.kind { .Fetch | .Line => "internet", .Tool => "tool", _ => "app" }
+    if is_told_plainly(name) { "$kind $name" } else { "" }
+}
+
+/// Count that `e` did not get `w`.
+fn note_lacking(mut s: State, e: Extension, w: Want) { count_use(mut s, e.id, lacking(e, w), true, false) }
+
+/// Count that `e` was not let into a folder with `w`.
+fn note_locked_out(mut s: State, e: Extension, w: Want) { if !may_save_in(e, w.into, s.home) && is_told_plainly(w.into) { count_use(mut s, e.id, "folder ${w.into}$SAVES", true, false) } }
+
+// --- Keeping and showing
+
+/// Write what was counted. Only while Bloodcast rests or quits, and not while an extension changes places with a newer one.
+fn save_uses(mut s: State) needs { std.sys.Fs } {
+    if s.uses.len() == 0u64 || s.market.work is .Install { return }
+    let all = std.mem.replace(mut s.uses, [])
+    let done: Vec<str> = []
+    for u in all {
+        if done.contains(u.extension) { continue }
+        done.push(u.extension.clone())
+        let folder = "${s.own_dir}/extensions/${u.extension}"
+        let .Some(e) = extension_of(s, u.extension) else { continue }
+        if !(std.sys.Fs.exists("$folder/about.txt") ?? false) { continue }
+        let known = read_used(load_text("$folder/$USED_FILE"))
+        for x in all { if x.extension == e.id { add_use(mut known, x.used) } }
+        // When it can't be written, only the counts are lost.
+        let _ = write_private(folder, USED_FILE, used_text(known, e, s.now))
+    }
+}
+
+/// Read that for the view that shows what an extension may use, once it is open.
+fn poll_uses(mut s: State) needs { std.sys.Fs } {
+    if !s.asking.shows || s.asking.used is .Some(_) { return }
+    let id = extension_place(s).extension
+    let known = if s.sandbox { [] } else { read_used(load_text("${s.own_dir}/extensions/$id/$USED_FILE")) }
+    for u in s.uses { if u.extension == id { add_use(mut known, u.used) } }
+    show_uses(mut s, move known)
+}
+
+fn show_uses(mut s: State, move known: Vec<Used>) {
+    s.asking.used = .Some(known)
+    rebuild_around(mut s)
+    s.dirty = true
+}
+
+/// `3 minutes ago  ·  12 times this week`, or `""`.
+pub fn use_words(all: Vec<Used>, what: str, refused: bool, now: i64) -> str {
+    let u = all.get_view(all.find_index(|x| x.what == what && x.refused == refused) ?? return "") ?? return ""
+    let n = this_week(u, now)
+    let often = if n == 0u64 { return ago(now, u.last) } else if n == 1u64 { "once this week" } else { "$n times this week" }
+    "${ago(now, u.last)}  ·  $often"
+}

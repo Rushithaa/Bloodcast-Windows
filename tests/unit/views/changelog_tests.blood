@@ -1,0 +1,261 @@
+namespace bloodcast
+
+/// The marks as signs that can be read here.
+priv fn seen(line: str) -> str { line.replace(BOLD, "*").replace(CODE, "'").replace(LINK, "<").replace(LINK_TO, "|").replace(LINK_END, ">") }
+
+priv fn seen_lines(body: str) -> str { seen(std.text.join(note_lines(body), "\n").replace("\t", " ")) }
+
+test "bold, code and links are marked in a line" {
+    for c in [
+        ("**Move it.** Drag it", "*Move it.* Drag it"),
+        ("Type `note buy milk` to keep", "Type 'note buy milk' to keep"),
+        ("rates from [Frankfurter](https://frankfurter.dev) once", "rates from <Frankfurter|https://frankfurter.dev> once"),
+        ("a backslash now: `\\{date}`", "a backslash now: '\\{date}'"),
+        ("2 \\* 3 and \\`", "2 * 3 and `"),
+        ("one ` alone, ** too, and [this", "one ` alone, ** too, and [this"),
+        ("Grüße **für** alle 🎉", "Grüße *für* alle 🎉"),
+        ("an *old* and _good_ word, ***both***", "an old and good word, *both*"),
+        ("snake_case_name, 2 * 3 * 4, *.txt and _x", "snake_case_name, 2 * 3 * 4, *.txt and _x"),
+        ("[![Build](https://a.b/c.svg)](https://a.b) x", "<Build|https://a.b> x"),
+        ("[![](https://a.b/c.svg)](https://a.b)![](https://a.b/d.png)", ""),
+        ("![A leaf](https://a.b/leaf.png)", "<A leaf|https://a.b/leaf.png>"),
+    ] {
+        assert seen(marked_up(c.0)) == c.1
+    }
+}
+
+test "only pages of the web can be opened, and nothing else has a meaning" {
+    for bad in ["javascript:alert(1", "file:///etc/passwd", "bloodcast://clipboard", "http://example.com", "https://", "https://a b"] {
+        assert seen(marked_up("[here]($bad)")) == "here"
+    }
+    assert marked_up("<b>x</b><script>") == "<b>x</b><script>"
+    // Signs that mean something to the window can't be smuggled in.
+    assert marked_up("a\u{1}b\u{3}c\u{4}https://evil.example\u{5}\tV") == "abchttps://evil.example V"
+}
+
+test "notes come apart into headings, paragraphs, lists and code" {
+    let body = "Intro that goes\non here.\n\n### New *views*\n\n- One\n  and more\n- **Two.** Yes\n1. First\n\n```sh\nbrew install x\n```\n---\n## \nThanks"
+    assert seen_lines(body) == "P Intro that goes on here.\nH New views\nI One and more\nI *Two.* Yes\nM 1. First\nC brew install x\nP Thanks"
+    assert note_lines("").len() == 0u64
+}
+
+test "of a page on GitHub only what changed is shown" {
+    let page = "Needs macOS 15.\n\n```sh\n## What changed\n```\n\n## What changed\n\n### Search\n\n- One\n\n## Check the download\n\n- Two"
+    assert what_changed(page) == "### Search\n\n- One"
+    assert what_changed("First release") == ""
+}
+
+test "the changelog in the app comes apart by version" {
+    let all = read_changelog("# Changelog\n\n## Unreleased\n\n- Nothing\n\n## 0.2.0\n\nHello\n\n### A\n\n- One\n\n## 0.1.3\n\n- Two\n")
+    assert all.len() == 2u64 && all[0].version == "0.2.0" && all[0].body == "Hello\n\n### A\n\n- One" && all[1].body == "- Two"
+}
+
+test "GitHub's list is read, and a damaged one is none" {
+    let list = "[{\"tag_name\":\"v0.1.3\",\"published_at\":\"2026-12-27T22:50:32Z\",\"prerelease\":false,\"body\":\"## What changed\\r\\n\\r\\n- Intel\"},{\"tag_name\":\"nightly\",\"body\":\"x\"},{\"tag_name\":\"v0.3.0\",\"prerelease\":true,\"body\":\"x\"},{\"tag_name\":\"v0.1.2\",\"published_at\":\"soon\",\"body\":null},{\"tag_name\":\"v0.1.3\",\"body\":\"again\"}]"
+    let got = read_releases(list)
+    assert got.len() == 2u64 && got[0].version == "0.1.3" && got[0].day == "2026-12-27" && what_changed(got[0].body) == "- Intel"
+    assert got[1].version == "0.1.2" && got[1].day == "" && got[1].body == ""
+    for bad in ["", "{}", "[{\"tag_name\":\"v0.1.3\"", "{\"message\":\"API rate limit exceeded\"}", "<html>"] { assert read_releases(bad).len() == 0u64 }
+}
+
+test "the notes on GitHub go before the ones in the app, which fill in for the rest" {
+    let own: Vec<Release> = [Release { version: "0.2.0", body: "- Mine" }, Release { version: "0.1.0", body: "- Old" }, Release { version: "0.1.3", body: "- Typo" }]
+    let got: Vec<Release> = [Release { version: "0.1.0", day: "2026-12-25", body: "How to install" }, Release { version: "0.1.3", day: "2026-12-27", body: "## What changed\n- Right" }, Release { version: "0.10.0", day: "2027-02-01", body: "Later" }]
+    let all = all_releases(own, got)
+    assert std.text.join([r.version.clone() for r in all], " ") == "0.10.0 0.2.0 0.1.3 0.1.0"
+    assert all[0].body == "Later" && all[1].body == "- Mine" && all[1].day == "" && all[2].body == "- Right" && all[3].body == "- Old" && all[3].day == "2026-12-25"
+}
+
+priv fn as_wide(text: str, font: ui.Font) -> f32 { text_counts(text).0.to_f32() * font.size_pt * 0.5 }
+
+priv fn laid(s: State) -> str { std.text.join([std.text.join([w.text.clone() for w in l.words], " ") for l in s.log.page.lines], "\n") }
+
+priv fn reading(shipped: str) -> State {
+    let s = State { now: 1000 }
+    s.news.own = "0.2.0"
+    read_log(mut s, "")
+    lay_log(mut s, shipped, as_wide, |_| false)
+    s
+}
+
+test "the palette shows the notes of a version, and what is there stays when GitHub does not answer" {
+    let shipped = "## 0.2.0\n\nHello.\n\n### Look\n\n- **Move it.** Drag it\n\n## 0.1.3\n\n- Two"
+    let s = reading(shipped)
+    assert is_reading(s) && is_inside(s) && s.results.len() == 0u64 && filter_name(s) == "0.2.0" && filters_now(s).len() == 2u64
+    assert laid(s) == "0.2.0\nThe version you have\nHello.\nLook\nMove it\nDrag it\nThese notes came with Bloodcast"
+    assert s.log.page.parts.len() == 1u64 && s.log.page.parts[0].0 == "Look"
+    assert time_for_log(s, 1000)
+    s.log.asking = true
+    assert !time_for_log(s, 1000)
+    heard_log(mut s, "", 1000)
+    assert s.log.failed && !s.log.asking && time_for_log(s, 1001)
+    heard_log(mut s, "[{\"tag_name\":\"v0.3.0\",\"published_at\":\"2027-01-05T00:00:00Z\",\"body\":\"## What changed\\n- New\"}]", 1000)
+    assert !time_for_log(s, 1100) && time_for_log(s, 1600) && time_for_log(s, 900)
+    // The version that is there is shown first, also when there is a newer one.
+    lay_log(mut s, shipped, as_wide, |_| false)
+    assert log_version(s) == "0.2.0" && filters_now(s)[0].0 == "0.3.0"
+    read_log(mut s, "0.3.0")
+    lay_log(mut s, shipped, as_wide, |_| false)
+    assert laid(s) == "0.3.0\nJanuary 5, 2027 · Newer than yours\nNew\nFrom the release on GitHub"
+    heard_log(mut s, "", 1700)
+    assert s.log.got.len() == 1u64
+    // The self-check never goes online.
+    s.sandbox = true
+    assert !time_for_log(s, 9000)
+}
+
+test "no line of the notes is wider than its room, and none lies over another" {
+    let long = std.text.join(["wide" for _ in 0..90u64], "")
+    let s = reading("## 0.2.0\n\n${std.text.join(["some words of **every** kind and `code that is long`" for _ in 0..12u64], " ")}\n\n- $long\n- `$long`\n- 写真を撮る${long}写真")
+    assert s.log.page.lines.len() > 12u64
+    let y: f32 = 0.0
+    for l in s.log.page.lines {
+        assert l.y >= y && l.runs.len() > 0u64
+        y = l.y + l.h
+        for w in l.runs { assert w.x >= 0.0 && w.x + w.w <= LOG_TEXT_W + 0.01 }
+        // Word by word they stand where they do in the whole line.
+        for w in l.words { assert l.runs.any(|r| w.x >= r.x - 0.01 && w.x + w.w <= r.x + r.w + 0.01) }
+    }
+    assert s.log.page.tall == y
+}
+
+priv fn glide(mut s: State) {
+    log_tick(mut s, 1u64, false)
+    log_tick(mut s, 5000000000u64, false)
+}
+
+test "the notes are searched, scrolled and left with the keys" {
+    let body = std.text.join(["### Part $n\n\n${std.text.join(["- **Thing $n $k.** Words about it" for k in 0..9u64], "\n")}" for n in 1..6u64], "\n\n")
+    let s = reading("## 0.2.0\n\n$body")
+    glide(mut s)
+    assert s.log.flow == 1.0 && s.scroll == 0.0 && spoken(s) == "What’s New in 0.2.0"
+    update(mut s, .CycleMode(false))
+    assert spoken(s) == "Part 1, 1 of 5"
+    glide(mut s)
+    assert log_part(s) == 0u64 && s.scroll > 0.0 && !s.log.moving
+    update(mut s, .CycleMode(false))
+    // Pressed again on the way, it goes on from where that leads.
+    update(mut s, .CycleMode(false))
+    glide(mut s)
+    assert log_part(s) == 2u64 && spoken(s) == "Part 3, 3 of 5"
+    let here = s.scroll
+    update(mut s, .Move(1))
+    glide(mut s)
+    assert s.scroll > here
+    update(mut s, .Jump(1))
+    glide(mut s)
+    assert log_part(s) == 4u64 && s.scroll == std.f32.round(list_end(s) + foot_h(s) - LIST_H)
+    update(mut s, .Move(1))
+    assert !s.log.moving
+    update(mut s, .SetQuery("thing 3 4"))
+    lay_log(mut s, "## 0.2.0\n\n$body", as_wide, |_| false)
+    assert laid(s).starts_with("Part 3\nThing 3 4\nWords about it") && s.scroll == 0.0
+    update(mut s, .SetQuery("zebra"))
+    lay_log(mut s, "## 0.2.0\n\n$body", as_wide, |_| false)
+    assert !has_list(s) && empty_title(s) == "No results"
+    // One step out at a time: the words, then the notes, then the palette.
+    update(mut s, .Hide)
+    assert is_reading(s) && s.query == ""
+    update(mut s, .Hide)
+    assert !is_reading(s) && !s.want_hide && s.results.len() > 0u64
+}
+
+test "Bloodcast stays awake while the notes are on their way" {
+    let s = State { now: 1000 }
+    assert may_rest(s)
+    s.log.asking = true
+    assert !may_rest(s)
+}
+
+test "a link to a film we have is the film" {
+    let s = State {}
+    s.news.own = "0.1.4"
+    s.log.on = true
+    let film = "https://github.com/ChloeVPin/Bloodcast/releases/download/v0.1.4/one.mp4"
+    let notes = "## 0.1.4\n\n### Part\n\n[What it shows]($film)\n\n- **Title.** Text\n\nSee [this]($film)"
+    lay_log(mut s, notes, as_wide, |url| url == film)
+    let films = [l.clone() for l in s.log.page.lines if l.kind is .Film]
+    // The second one stands among other words, and stays a link.
+    assert films.len() == 1u64
+    assert films[0].runs[0].text == "What it shows"
+    assert films[0].runs[0].to == film
+    assert log_films(s).0 == film && log_films(s).1.len() == 5u64
+    // Return starts and stops the one that can be seen.
+    update(mut s, .ActivateSelected)
+    assert s.log.press == film
+    s.scroll = films[0].y + 1.0
+    update(mut s, .ActivateSelected)
+    assert s.log.press == ""
+    // The setup has its place in the palette.
+    s.setup.on = true
+    assert log_films(s).0 == "" && log_films(s).1.len() == 0u64
+    s.setup.on = false
+    lay_log(mut s, notes, as_wide, |_| false)
+    assert !s.log.page.lines.any(|l| l.kind is .Film)
+}
+
+test "short release sections at the same scroll position have distinct keyboard and pointer targets" {
+    let s = reading("## 0.2.0\n\n### First\n\nOne\n\n### Second\n\nTwo\n\n### Third\n\nThree")
+    assert list_end(s) < LIST_H
+    for i in 0..3u64 {
+        take_in(mut s, .CycleMode(false))
+        assert log_part(s) == i && spoken_part(s).contains("${i + 1u64} of 3")
+        // The end of the notes stops the last two at the same place.
+        if i > 0u64 { assert s.scroll == list_end(s) + foot_h(s) - LIST_H }
+    }
+    take_in(mut s, .CycleMode(true))
+    assert log_part(s) == 1u64
+    take_in(mut s, .ToPart(2u64))
+    assert log_part(s) == 2u64
+    take_in(mut s, .CycleMode(false))
+    assert spoken_part(s).starts_with("What’s New")
+    // Notes that are laid out anew have other headings.
+    take_in(mut s, .ToPart(2u64))
+    lay_log(mut s, "## 0.2.0\n\n### Only\n\nOne\n\n### Other\n\nTwo", as_wide, |_| false)
+    assert log_part(s) < 2u64
+}
+
+test "the last release section is visible in a rail with more than thirteen headings" {
+    let s = reading("## 0.2.0\n\n${std.text.join(["### Section $n\n\nWords" for n in 1..18u64], "\n\n")}")
+    take_in(mut s, .Jump(1))
+    let w = ui.Scene.open<Msg>(2048u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let side = main_id().child("body").child("side")
+    let light = w.rect_of(side.child("glide").child("light")) ?? ui.Rect.zero()
+    assert log_part(s) == 16u64 && light.h > 0.0 && light.y + light.h <= WIN_H - FOOTER_H
+    assert w.rect_of(side.index(16u64)) == .Some(light) && w.rect_of(side.index(0u64)) is .None
+}
+
+test "code keeps how far it stands in, and a table comes apart into its lines" {
+    assert seen_lines("```\nif x {\n    y\n\n\tz\n}\n```") == "C if x {\nC     y\nC \nC     z\nC }"
+    assert seen_lines("Prices\n| Name | Price |\n|:-----|------:|\n| **Tea** | 2.50 |\n| a \\| b | |\nafter").replace(CELL, "/") == "P Prices\nB Name/Price\nT *Tea*/2.50\nT a | b/\nP after"
+}
+
+test "the columns of a table stand below each other, and the numbers end there" {
+    let blocks: Vec<(LogKind, str)> = []
+    markdown_blocks(mut blocks, "| Name | Price |\n|---|---|\n| Tea | 2 |\n| Coffee | 12.50 kg |\n| ${"long ".repeat(60u64)} | 3 |", "", false, |_| false)
+    let page = log_page(blocks, false, |t, _| t.len().to_f32() * 6.0)
+    let l = page.lines
+    assert l[0].kind is .Head && l[1].runs[0].x == 0.0
+    let ends: Vec<f32> = [l[i].runs[1].x + l[i].runs[1].w for i in 0..4]
+    assert ends.all(|e| std.f32.abs(e - ends[0]) < 0.01) && ends[0] <= LOG_TEXT_W
+    // What is too long goes on below, in its own column.
+    assert l.len() > 5u64 && l[4].runs.len() == 1u64 && l[4].runs[0].x == 0.0 && l[4].runs[0].w < LOG_TEXT_W - 30.0
+}
+
+test "a long heading has lines about as long as each other" {
+    let blocks: Vec<(LogKind, str)> = []
+    markdown_blocks(mut blocks, "## ${"word ".repeat(26u64)}end\n\n${"word ".repeat(26u64)}end", "", false, |_| false)
+    let l = log_page(blocks, false, |t, _| t.len().to_f32() * 6.0).lines
+    let wide = [x.runs[0].x + x.runs[0].w for x in l]
+    assert wide.len() == 4u64 && wide[0] - wide[1] < 60.0 && wide[2] - wide[3] > 60.0
+}
+
+test "a block of code has its room above and below, and its lines where they stood" {
+    let blocks: Vec<(LogKind, str)> = []
+    markdown_blocks(mut blocks, "```\na\n\n    b\n```", "", false, |_| false)
+    let l = log_page(blocks, false, |t, _| t.len().to_f32() * 6.0).lines
+    assert l.len() == 5u64 && l[0].runs.len() == 0u64 && l[4].runs.len() == 0u64 && l[2].runs.len() == 0u64
+    assert l[3].words[0].x - l[1].words[0].x == 24.0
+}

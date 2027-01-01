@@ -1,0 +1,170 @@
+namespace bloodcast
+
+priv fn app_at(name: str, folder: str) -> AppEntry { AppEntry { name: name.clone(), path: "/Applications/$folder$name.app", place: folder.replace("/", "") } }
+
+priv fn apps_view() -> State {
+    let s = State { os: .Mac }
+    for name in ["Books", "Calculator", "Calendar", "Chess", "Contacts", "Dictionary", "Final Cut-Pro", "Freeform", "Home", "Journal", "Mail", "Maps", "Messages", "Notes", "Photos", "Safari", "Supercalifragilistic", "Visual Studio Code", "微信读书"] { s.apps.push(app_at(name, "")) }
+    s.apps.push(app_at("Xcode", "Old/"))
+    s.apps.push(app_at("Xcode", "New/"))
+    s.favorites = ["view:clipboard", s.apps[15].key(), "emoji:😀", s.apps[2].key()]
+    update(mut s, .SetMode(.Apps))
+    s
+}
+
+priv fn AppEntry.key(a: AppEntry) -> str { "app:${a.path}" }
+
+priv fn apps_scene(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(4096u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+test "All Apps is found by name and by what others call it, and opens with an empty field" {
+    for q in ["all apps", "launchpad", "applications"] {
+        let s = State { os: .Mac }
+        update(mut s, .SetQuery(q.clone()))
+        assert s.results[0].key == "view:apps"
+        update(mut s, .Activate(0u64))
+        assert s.mode is .Apps || s.action is .Go(.Apps)
+    }
+}
+
+test "the apps are no stop of Tab, and last in the menu of the views" {
+    let m = Mode.All
+    for _ in 0..12u64 { m = m.next(); assert !(m is .Apps) }
+    for _ in 0..12u64 { m = m.prev(); assert !(m is .Apps) }
+    assert Mode.Apps.next() is .All && Mode.Apps.prev() is .All
+    let s = apps_view()
+    let sign = apps_scene(s).rect_of(back_id()) ?? ui.Rect.zero()
+    click(mut s, sign.x + 9.0, sign.y + 9.0)
+    let end = s.menu.items.len() - 1u64
+    assert s.menu.items[end].label == "All Apps" && s.menu.sel == end && s.menu.items[end].apart && !s.menu.items[0u64].apart
+}
+
+test "the favorites stand first in the user's order, and also among all" {
+    let s = apps_view()
+    assert s.results.len() == s.apps.len() + 2u64
+    assert s.results[0].title == "Safari" && s.results[1].title == "Calendar" && s.results[1].section == "Favorites"
+    for i in 0..s.apps.len() { assert s.results[i + 2u64].title == s.apps[i].name && s.results[i + 2u64].section == "Applications" }
+}
+
+test "typing leaves the apps that fit, each once, and forgives a slip" {
+    let s = apps_view()
+    update(mut s, .SetQuery("ca"))
+    assert s.results[0].title == "Calendar" && s.results[1].title == "Calculator" && s.results.all(|r| r.kind is .App && r.section == "Results")
+    update(mut s, .SetQuery("safsri"))
+    assert s.results.len() == 1u64 && s.results[0].title == "Safari" && s.results[0].section == "Did you mean"
+    update(mut s, .SetQuery("qqqq"))
+    assert s.results.len() == 0u64 && empty_title(s) == "No results"
+    let none = State { os: .Mac }
+    update(mut none, .SetMode(.Apps))
+    assert empty_title(none) == "No apps" && empty_subtitle(none) == ""
+}
+
+test "a hidden app stays out here too, and can be hidden from here" {
+    let s = apps_view()
+    let safari = s.results[0].clone()
+    assert can_leave_out(s, safari)
+    leave_out(mut s, safari)
+    assert !s.results.any(|r| r.title == "Safari")
+    update(mut s, .SetQuery("safari"))
+    assert !s.results.any(|r| r.title == "Safari")
+}
+
+test "a favorite that is made or dropped leaves the selection on its tile" {
+    let s = apps_view()
+    s.sel = s.results.find_index(|r| r.title == "Notes") ?? 0u64
+    for n in [3u64, 2u64] {
+        update(mut s, .ToggleFavorite)
+        assert s.results[s.sel].title == "Notes" && s.results[s.sel].section == "Applications"
+        assert (s.results.find_index(|r| r.section == "Applications") ?? 0u64) == n
+    }
+}
+
+test "favorites change places with the keys, the others do not" {
+    let s = apps_view()
+    s.sel = 0
+    move_in_order(mut s, 1)
+    assert s.results[0].title == "Calendar" && s.results[1].title == "Safari" && s.sel == 1u64
+    assert order_actions(s, 0u64)[0].label == "Move Right" && order_actions(s, 5u64).len() == 0u64
+}
+
+test "an app that comes or goes leaves the selection where it was" {
+    let s = apps_view()
+    s.sel = 9
+    let was = s.results[9].title.clone()
+    let more = s.apps.clone()
+    let now: Vec<AppEntry> = [app_at("Aa", "")]
+    for a in more { now.push(a.clone()) }
+    take_apps(mut s, now)
+    assert s.results[s.sel].title == was && s.results[s.sel].section == "Applications"
+}
+
+test "every app is drawn where a click finds it, and its menu stays clear of it" {
+    let s = apps_view()
+    let w = apps_scene(s)
+    let g = s.mode.grid()
+    assert tile_x(g, g.across - 1u64) + g.w == WIN_W - EDGE
+    for i in 0..18u64 {
+        let r = w.rect_of(list_id().index(200000u64 + i - s.results[i].col).index(i)) ?? ui.Rect.zero()
+        assert r.w == g.w && r.h == g.h - ROW_GAP && r.x == tile_x(g, s.results[i].col) && r.y == std.f32.round(r.y)
+        assert row_at(s, r.x + 5.0, r.y + 5.0) == .Some(i)
+        if s.results[i].col < 7u64 { assert row_at(s, r.x + g.w + 6.0, r.y + 5.0) is .None || !(s.results[i + 1u64].col > 0u64) }
+    }
+    for i in 0..16u64 {
+        s.sel = i
+        open_actions(mut s, .None)
+        let left = tile_x(g, s.results[i].col)
+        assert (s.menu.x >= left + g.w || s.menu.x + menu_w(s) <= left) && s.menu.x >= EDGE && s.menu.x + menu_w(s) <= WIN_W - EDGE
+        assert s.menu.y >= EDGE && s.menu.y + menu_height(s.menu) <= WIN_H - EDGE + 0.5
+        update(mut s, .Hide)
+    }
+}
+
+test "the place of an icon that is late is kept" {
+    let s = apps_view()
+    let pic = list_id().index(200000u64).index(0u64)
+    let w = apps_scene(s)
+    assert w.rect_of(pic.child("pic").child("plate")) is .Some(_) && w.rect_of(pic.child("pic").child("ic")) is .None
+    let name = w.rect_of(pic.child("name")) ?? ui.Rect.zero()
+    s.art.art.push(Art { spec: app_art(s.results[0]), image: ui.ImageId { raw: 1u32 } })
+    let w = apps_scene(s)
+    assert w.rect_of(pic.child("pic").child("ic")) is .Some(_) && name == (w.rect_of(pic.child("name")) ?? ui.Rect.zero())
+}
+
+test "a name goes on in a second line after a space, a hyphen or a Chinese sign" {
+    assert breaks_of("Visual Studio Code") == [7u64, 14] && breaks_of("Final Cut-Pro") == [6u64, 10]
+    assert breaks_of("微信读书") == [3u64, 6, 9] && breaks_of("Safari").len() == 0u64 && breaks_of("메시지").len() == 0u64
+    // One long word is cut, and has no second line.
+    let s = apps_view()
+    let w = apps_scene(s)
+    for (name, two) in [("Safari", false), ("Supercalifragilistic", false), ("Visual Studio Code", true), ("Xcode", true)] {
+        let i = s.results.find_index(|r| r.title == name && r.section == "Applications") ?? 0u64
+        let tile = list_id().index(200000u64 + i - s.results[i].col).index(i)
+        assert (w.rect_of(tile.child("more")) is .Some(_)) == two
+    }
+}
+
+test "no frame wants more icons than there is room for, and the large ones go when Bloodcast hides" {
+    let s = State { os: .Mac }
+    for i in 0..300u64 { s.apps.push(app_at("App $i", "")) }
+    update(mut s, .SetMode(.Apps))
+    while s.scroll < 3600.0 {
+        assert seen_art(s).filter(|a| a.kind is .File).len() <= APPS_PER_TURN && wanted_art(s).len() < 100u64
+        s.scroll += 97.0
+    }
+    assert app_art(s.results[0]).bulk() == 1u64 && row_art(s.results[0], false).bulk() == 0u64
+}
+
+test "the same key takes back what it did to a favorite" {
+    let s = apps_view()
+    let safari = s.results[0].key.clone()
+    let calendar = s.results[1].key.clone()
+    update(mut s, .ToggleFavorite)
+    assert s.results[s.sel].key == safari && s.results[s.sel].section == "Applications" && s.favorites.contains(calendar) && !s.favorites.contains(safari)
+    update(mut s, .ToggleFavorite)
+    assert s.favorites.contains(calendar) && s.favorites.contains(safari)
+}

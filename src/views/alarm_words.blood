@@ -1,0 +1,151 @@
+/// The words of a timer or an alarm: those that say nothing are left out, and what a name still says about a time is found.
+namespace bloodcast
+
+priv const TO_NAME: str = "to|about|called|named|that"
+/// Before a day or a time, they make it a part of a name: gifts for christmas, the 7pm booking.
+priv const IN_NAMES: str = "for|about|of|the|a|an|my|our|your|his|her|their|with|than|since|like|this|every|each|plan"
+/// The time behind them is not the one to ring at.
+priv const NOT_AT: str = "before|after|until|till|by|from|since|starting|and|or|to|past|half|quarter"
+/// What can follow a day or an hour that is no part of a name.
+priv const TIME_PARTS: str = "at|by|on|in|from|to|until|till|and|or|for|about|every|each|except|but|not|morning|afternoon|evening|night|please|-|,|.|!"
+priv const MISSPELT: str = "alarm|timer|reminder|remind"
+
+/// The words of `query` without `please set the` and the like. `wake me up` is an alarm, and `at 7.30` is `at 7:30`.
+priv fn asked_words(query: str) -> Vec<str> {
+    let words = timer_words_in(query)
+    if words.len() > 1u64 && among(words[words.len() - 1u64], "please") { words.truncate(words.len() - 1u64) }
+    let from: u64 = 0
+    while from + 1u64 < words.len() {
+        let next = words[from + 1u64].clone()
+        if among(words[from], "can|could|would|will") && among(next, "you") { from += 2 } else if among(words[from], "please|the|my") || (among(words[from], "a|an|new") && among(next, "new|$ALARM_WORDS")) || (among(words[from], "create|add|make|begin|run|set|start") && (among(next, "a|an|the|my|new|$ALARM_WORDS") || is_digit(next.byte(0u64)))) { from += 1 } else { break }
+    }
+    let out: Vec<str> = [words[i].clone() for i in from..words.len()]
+    if out.len() == 0u64 { return out }
+    if out.len() > 1u64 && among(out[0], "wake") && among(out[1], "me") { out = joined_lists(["alarm"], out, if out.len() > 2u64 && among(out[2], "up") { 3u64 } else { 2u64 }) }
+    if out.len() > 1u64 { if meant_word(out) is .Some(word) { out[0] = word } }
+    for i in 1..out.len() { if among(out[i - 1u64], "alarm|at") { if with_colon(out[i]) is .Some(clock) { out[i] = clock } } }
+    out
+}
+
+priv fn joined_lists(first: Vec<str>, then: Vec<str>, from: u64) -> Vec<str> {
+    let out = first.clone()
+    for i in from..then.len() { out.push(then[i].clone()) }
+    out
+}
+
+/// `timer` for `timr 5 min`. A number alone is not enough: tier 3.
+priv fn meant_word(words: Vec<str>) -> Option<str> {
+    let first = words[0].clone()
+    if first.len() < 4u64 || among(first, "times|timed|$MISSPELT") { return .None }
+    if !(among(first, "remnid|remidn|remnd|remid|reming") || [words[i].clone() for i in 1..words.len()].any(|w| has_digit(w) && !all_digits(w)) || (words.len() > 2u64 && all_digits(words[1]) && !all_digits(words[2]))) { return .None }
+    for word in MISSPELT.split("|") {
+        if word.starts_with(first) || first.len() + 1u64 < word.len() || first.len() > word.len() + 1u64 { continue }
+        if nearly_starts(first, word, 0u64) { return .Some(word.clone()) }
+    }
+    .None
+}
+
+/// `7:30` for `7.30` and `730`.
+priv fn with_colon(word: str) -> Option<str> {
+    let parts = word.split(".")
+    if parts.len() == 1u64 && (word.len() == 3u64 || word.len() == 4u64) && all_digits(word) { parts = [word[0u64..word.len() - 2u64].clone(), word[word.len() - 2u64..].clone()] }
+    if parts.len() != 2u64 || parts[0].len() > 2u64 || parts[1].len() != 2u64 { return .None }
+    if plain_number(parts[0])? > 23 || plain_number(parts[1])? > 59 { return .None }
+    .Some("${parts[0]}:${parts[1]}")
+}
+
+priv fn has_clock(word: str) -> bool { word.contains(":") && !word.ends_with(":") && is_digit(word.byte(0u64)) }
+
+/// What a name says about when to ring.
+@derive(Copy)
+pub struct Loose {
+    day: bool = false
+    clock: bool = false
+    /// `in the morning`
+    half: bool = false
+}
+
+pub fn Loose.any(l: Loose) -> bool { l.day || l.clock || l.half }
+
+priv fn Reader.at_part(mut r: Reader) -> bool { r.done() || r.digits(0u64) is .Some(_) || among(r.peek(0u64), TIME_PARTS) }
+
+/// What `words` from `from` up to `to` say about when to ring. In a name that `to` begins, a day after `by` or `before` is a part of it.
+priv fn loose_time(words: Vec<str>, from: u64, to: u64) -> Loose {
+    let out = Loose {}
+    if from >= to { return out }
+    let named = among(words[from], TO_NAME)
+    if among(words[from], "except|excluding|but|not|no|without") { out.day = true }
+    for i in from..to {
+        let before = if i == from || (i == from + 1u64 && among(words[from], "for")) { "" } else { words[i - 1u64].clone() }
+        if among(before, IN_NAMES) || (named && among(before, NOT_AT) && i > from + 1u64) { continue }
+        let r = read(joined_words(words, i, to))
+        if r.any("in the morning|in the afternoon|in the evening|at night") { out.half = true }
+        r.at = 0
+        if r.phrase("in") && r.length(false) is .Some(_) { out.day = true }
+        r.at = 0
+        if r.any(if named { "at" } else { "at|by" }) && r.said_hour() is .Some(_) && r.at_part() { out.clock = true }
+        r.at = 0
+        let word = r.peek(0u64)
+        if r.clock() is .Some(_) && (!among(word, "noon|midday|midnight") || r.at_part()) { out.clock = true }
+        r.at = 0
+        let on = r.phrase("on")
+        if loose_day(mut r, on) { out.day = true }
+    }
+    out
+}
+
+priv fn loose_day(mut r: Reader, on: bool) -> bool {
+    let start = r.at
+    let word = r.peek(0u64)
+    if on {
+        let _ = r.phrase("the")
+        if r.digits(0u64) is .Some(_) && among(r.peek(1u64), "st|nd|rd|th") { return true }
+        r.at = start
+    }
+    if r.any("next week|next month") { return r.at_part() }
+    let .Some(d) = r.day(Moment {}, .Ahead, 0) else { return false }
+    if among(word, "today|tonight|tomorrow|tmrw") { return true }
+    if !on && (d.bare || among(word, "sun|sat|yesterday")) { return false }
+    // May and march are more than months.
+    if r.at == start + 1u64 { r.at = start; if r.one_of(MONTHS) is .Some(_) { return false }; r.at = start + 1u64 }
+    r.at_part()
+}
+
+/// Alarms at `got`, which `words` from `start` up to `to` say, with the name from `from` up to `end`. A day at the end of the name is the
+/// one to ring on: at 5 to call Ada tomorrow. With anything else about a time in it there is none.
+priv fn named_alarms(words: Vec<str>, start: u64, to: u64, from: u64, end: u64, got: Vec<i64>, enough: Enough, m: Moment) -> Vec<Timer> {
+    let text = joined_words(words, start, to)
+    let loose = loose_time(words, from, end)
+    if from < end && among(words[from], TO_NAME) {
+        if loose_time(words, start, to).day {
+            loose.day = false
+            loose.half = false
+        }
+        if loose.clock && moments_meant(text, m, Enough { hour: true }).len() > 0u64 { loose.clock = false }
+    }
+    if !loose.any() { return alarms(got, name_in(words, from, end)) }
+    if start > from {
+        // Today meeting at 18:00
+        for i in 1u64..start - from {
+            let to_name = start - i
+            let more = moments_meant("${joined_words(words, from, to_name)} $text", m, enough)
+            if more.len() > 0u64 { return if loose_time(words, to_name, start).any() { [] } else { alarms(more, name_in(words, to_name, start)) } }
+        }
+        return []
+    }
+    for i in from..end {
+        if i > from { if among(words[i - 1u64], "$IN_NAMES|$NOT_AT") && !(i == from + 1u64 && among(words[from], "for")) { continue } }
+        let more = moments_meant("$text ${joined_words(words, i, end)}", m, enough)
+        if more.len() == 0u64 { continue }
+        return if loose_time(words, from, i).any() { [] } else { alarms(more, name_in(words, from, i)) }
+    }
+    []
+}
+
+/// `wake me up at 7` means the morning, `wake me up at 1` whichever comes first.
+priv fn morning_first(query: str, move got: Vec<Timer>, m: Moment) -> Vec<Timer> {
+    if got.len() != 2u64 || find_ci("wake me", query, 0u64) is .None { return got }
+    let second = floor_mod(got[1].ends + m.offset, 86400)
+    if second >= 4 * 3600 && second < 43200 { got.reverse() }
+    got
+}

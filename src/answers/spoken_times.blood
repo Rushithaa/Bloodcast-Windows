@@ -1,0 +1,433 @@
+/// Numbers, lengths of time, days and times of day as they are said in the languages of `Speech`.
+namespace bloodcast
+
+/// The numbers by their words, a line for each, and the days of a month as the first to the last. `counted` puts together longer ones.
+priv fn counted_words(code: str) -> str {
+    let (ones, tens) = match code {
+        "de" => ("null eins,ein,eine,einen,einem,einer zwei,zwo drei vier fünf sechs sieben acht neun zehn elf zwölf dreizehn vierzehn fünfzehn sechzehn siebzehn achtzehn neunzehn", "zwanzig dreißig vierzig fünfzig sechzig siebzig achtzig neunzig")
+        "fr" => ("zéro un,une deux trois quatre cinq six sept huit neuf dix onze douze treize quatorze quinze seize dix-sept dix-huit dix-neuf", "vingt trente quarante cinquante soixante soixante quatre-vingt quatre-vingt")
+        "it" => ("zero uno,un,una due tre quattro cinque sei sette otto nove dieci undici dodici tredici quattordici quindici sedici diciassette diciotto diciannove", "venti trenta quaranta cinquanta sessanta settanta ottanta novanta")
+        "pt" => ("zero um,uma dois,duas três quatro cinco seis sete oito nove dez onze doze treze catorze,quatorze quinze dezesseis,dezasseis dezessete,dezassete dezoito dezenove,dezanove", "vinte trinta quarenta cinquenta sessenta setenta oitenta noventa")
+        "nl" => ("nul een twee drie vier vijf zes zeven acht negen tien elf twaalf dertien veertien vijftien zestien zeventien achttien negentien", "twintig dertig veertig vijftig zestig zeventig tachtig negentig")
+        "ja" => ("", "")
+        _ => ("cero uno,un,una dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete dieciocho diecinueve", "veinte treinta cuarenta cincuenta sesenta setenta ochenta noventa")
+    }
+    if ones.len() == 0u64 { return "" }
+    let small = ones.split(" ")
+    let out = ""
+    for i in 0..20u64 { out.push("$i = ${small[i].replace(",", ", ")}\n") }
+    for t in 0..8u64 { for i in 0..10u64 {
+        let ten = tens.split(" ")[t].clone()
+        let one = small[i].split(",")[0u64].clone()
+        let said = if code == "de" { if i == 0u64 { ten } else { "${if i == 1u64 { "ein" } else { one }}und$ten" } } else if code == "fr" {
+            // soixante-dix-sept, quatre-vingt-onze
+            let more = small[if t == 5u64 || t == 7u64 { i + 10u64 } else { i }].split(",")[0u64].clone()
+            let base = match t { 5u64 => "septante", 6u64 => "huitante", 7u64 => "nonante", _ => "" }
+            let swiss = if base.len() == 0u64 { "" } else if i == 0u64 { base.clone() } else if i == 1u64 { "$base et $one, $base-un, $base et une, $base-une" } else { "$base-$one" }
+            let plain = if more == "zéro" { if t == 6u64 { "quatre-vingts, quatre-vingt" } else { ten } } else if i == 1u64 && more == "un" { "$ten et un, $ten-un, $ten et une, $ten-une" } else if t < 6u64 && (i == 1u64) { "$ten et $more, $ten-$more" } else { "$ten-$more" }
+            if swiss.len() > 0u64 { "$plain, $swiss" } else { plain }
+        } else if code == "it" {
+            if i == 0u64 { ten.clone() } else {
+                let cut = if ten.ends_with("i") { without_end(ten, "i") } else { without_end(ten, "a") }
+                if i == 1u64 { "${cut}uno" } else if i == 3u64 { "${ten}tré" } else if i == 8u64 { "${cut}otto" } else { "$ten$one" }
+            }
+        } else if code == "pt" {
+            if i == 0u64 { ten.clone() } else if i == 1u64 { "$ten e um, $ten e uma" } else if i == 2u64 { "$ten e dois, $ten e duas" } else { "$ten e $one" }
+        } else if code == "nl" {
+            if i == 0u64 { ten.clone() } else if i == 2u64 || i == 3u64 { "${one}ën$ten" } else { "${one}en$ten" }
+        } else if i == 0u64 { ten } else if t == 0u64 { if i == 1u64 { "veintiuno, veintiun, veintiuna, veinte y uno, veinte y una" } else { "veinti$one, veinti${without_end(one, "o")}, $ten y $one" } } else if i == 1u64 { "$ten y uno, $ten y un, $ten y una" } else { "$ten y $one, $ten y ${without_end(one, "o")}" }
+        out.push("${(t + 2u64) * 10u64 + i} = $said\n")
+    } }
+    if code == "de" { for i in 1..10u64 { out.push("$i.5 = ${if i == 1u64 { "anderthalb, eineinhalb" } else { "${small[i].split(",")[0u64]}einhalb" }}\n") } }
+    out.push("100 = ${match code {
+        "de" => "hundert, einhundert"
+        "fr" => "cent, cents"
+        "it" => "cento"
+        "pt" => "cem"
+        "nl" => "honderd"
+        _ => "cien, ciento"
+    }}\n")
+    if code == "es" { for (i, stem) in [(2u64, "dosc"), (3u64, "tresc"), (4u64, "cuatroc"), (5u64, "quin"), (6u64, "seisc"), (7u64, "setec"), (8u64, "ochoc"), (9u64, "novec")] { out.push("${i}00 = ${stem}ientos, ${stem}ientas\n") } }
+    out.push("1000 = ${match code {
+        "de" => "tausend, eintausend"
+        "fr" => "mille"
+        "it" => "mille"
+        "pt" => "mil"
+        "nl" => "duizend"
+        _ => "mil"
+    }}\n")
+    out.push("[ordinals]\n")
+    if code != "de" {
+        if code == "it" { return "${out}1 = primo\n" }
+        if code == "pt" { return "${out}1 = primeiro\n" }
+        if code == "nl" { return "${out}1 = eerste\n" }
+        return "${out}1 = ${if code == "fr" { "premier" } else { "primero, primer" }}\n"
+    }
+    for i in 1..32u64 {
+        let stem = match i {
+            1u64 => "erst"
+            3u64 => "dritt"
+            7u64 => "siebt"
+            8u64 => "acht"
+            _ => if i < 20u64 { "${small[i].split(",")[0u64]}t" } else { "${if i % 10u64 == 0u64 { "" } else if i % 10u64 == 1u64 { "einund" } else { "${small[i % 10u64].split(",")[0u64]}und" }}${tens.split(" ")[i / 10u64 - 2u64]}st" }
+        }
+        out.push("$i = ${stem}e, ${stem}en, ${stem}er\n")
+    }
+    out
+}
+
+/// zweihundertfünfzig or fünfzehnhundert, where `word` is known by its parts. `all` has the numbers up to 100.
+priv fn joined_number(all: str, word: str) -> Option<i64> {
+    for (name, size) in [("tausend", 1000i64), ("hundert", 100i64)] {
+        let .Some(at) = find_ci(name, word, 0u64) else { continue }
+        let before = if at == 0u64 { 1 } else { joined_number(all, word[0u64..at])? }
+        let rest = word[at + name.len()..].clone()
+        if rest.starts_with("und") { rest = rest[3u64..].clone() }
+        let after = if rest.len() == 0u64 { 0 } else { joined_number(all, rest)? }
+        return if before > 0 && before < if size == 100 { 20 } else { 1000 } && after < size { .Some(before * size + after) } else { .None }
+    }
+    whole_number(english_of(all, word)?)
+}
+
+/// Read a number in words: fünfunddreißig, deux cent cinquante, mil doscientos.
+priv fn Spoken.counted(mut q: Spoken, s: Speech) -> Option<str> {
+    let from = q.at
+    if s.code == "de" {
+        if q.named(s, "numbers") is .Some(known) { return .Some(known) }
+        let n = joined_number(s.list("numbers"), q.next(0u64))?
+        q.at += 1
+        return .Some("$n")
+    }
+    let thousands: i64 = 0
+    let rest: i64 = 0
+    loop {
+        let start = q.at
+        let .Some(word) = q.named(s, "numbers") else { break }
+        let n = whole_number(word) ?? 0
+        let fits = if n == 1000 { thousands == 0 } else if n == 100 { rest < 10 } else if n > 100 { rest == 0 } else { rest % 100 == 0 && (n > 0 || start == from) }
+        if !fits {
+            q.at = start
+            break
+        }
+        if n == 1000 {
+            thousands = std.num.max(rest, 1i64) * 1000
+            rest = 0
+        } else if n == 100 { rest = std.num.max(rest, 1i64) * 100 } else { rest += n }
+    }
+    if q.at == from { .None } else { .Some("${thousands + rest}") }
+}
+
+priv fn thousands_group(word: str) -> bool {
+    if word.len() < 3u64 || !word.is_char_boundary(3u64) || !all_digits(word[0u64..3u64]) { return false }
+    word.len() == 3u64 || ((word.byte(3u64) == 44u8 || word.byte(3u64) == 46u8) && all_digits(word[4u64..]))
+}
+
+/// Read 12, 2,5, 1. or fünfunddreißig.
+pub fn Spoken.number(mut q: Spoken, s: Speech) -> Option<str> {
+    let word = q.next(0u64)
+    if word.len() == 0u64 { return .None }
+    let minus = word.byte(0u64) == 45u8 && word.len() > 1u64
+    let digits = if minus { word[1u64..].clone() } else { word.clone() }
+    if !is_digit(digits.byte(0u64)) { return q.counted(s) }
+    if !all_digits(digits.replace(".", "").replace(",", "")) { return .None }
+    q.at += 1
+    let full = digits.clone()
+    if digits.len() <= 3u64 {
+        while q.at < q.words.len() && q.between[q.at] == " " && thousands_group(q.next(0u64)) {
+            full = "${full}${q.next(0u64)}"
+            q.at += 1
+        }
+    }
+    let bare = without_end(without_end(full, ","), ".")
+    .Some(if minus { "-$bare" } else { bare })
+}
+
+/// Read 20 %, 20 Prozent or vingt pour cent.
+pub fn Spoken.share(mut q: Spoken, s: Speech) -> Option<str> {
+    let start = q.at
+    if q.number(s) is .Some(n) { if q.takes_words("%") || q.takes(s, "percent") { return .Some("$n%") } }
+    q.at = start
+    .None
+}
+
+/// Read a length of time: 10 minutes, une heure et demie, eine Viertelstunde, 1h30.
+pub fn Spoken.span(mut q: Spoken, s: Speech) -> Option<str> {
+    let out: Vec<str> = []
+    let last = ""
+    loop {
+        let start = q.at
+        if last.len() > 0u64 {
+            if last == "hours" { if q.named(s, "behind_hours") is .Some(more) {
+                out.push("$more minutes")
+                break
+            } }
+            let half = half_of(last)
+            if half.len() > 0u64 && q.takes(s, "and_half") {
+                out.push(half)
+                break
+            }
+            // 7h30
+            if last == "hours" && q.next(0u64).len() == 2u64 && all_digits(q.next(0u64)) && q.between[q.at].len() == 0u64 {
+                out.push("${q.next(0u64)} minutes")
+                q.at += 1
+                break
+            }
+            let _ = q.takes(s, "and")
+        }
+        if q.named(s, "lengths") is .Some(length) {
+            out.push(length.clone())
+            last = length.split(" ")[1u64].clone()
+            continue
+        }
+        if q.number(s) is .Some(much) {
+            let _ = q.takes(s, "of")
+            if q.named(s, "spans") is .Some(of) {
+                last = of.clone()
+                out.push("$much $of")
+                continue
+            }
+            // 1 Stunde 30, une minute trente
+            let more = plain_number(much) ?? 0
+            if q.done() && (last == "hours" || last == "minutes") && more >= 10 && more < 60 {
+                out.push("$more ${if last == "hours" { "minutes" } else { "seconds" }}")
+                break
+            }
+        }
+        q.at = start
+        break
+    }
+    if out.len() == 0u64 { .None } else { .Some(std.text.join(out, " ")) }
+}
+
+/// `hour` and `more` minutes, which may be less than none.
+priv fn hour_and(hour: i64, more: i64) -> str {
+    if more >= 0 { return "$hour:${two(more)}" }
+    let before = if hour == 0 { 23 } else if hour == 1 { 12 } else { hour - 1 }
+    "$before:${two(60 + more)}"
+}
+
+/// The am or pm written against a number: 7am. Apart from it, `am` is a German word.
+priv fn Spoken.english_half(mut q: Spoken) -> Option<str> {
+    let half = q.next(0u64)
+    if !(half == "am" || half == "pm") || q.between[q.at].len() > 0u64 { return .None }
+    q.at += 1
+    .Some(half)
+}
+
+/// Read a time of day: um halb acht, à 7h30, a las 9 menos cuarto. A number alone is one only when `bare`.
+pub fn Spoken.clock(mut q: Spoken, s: Speech, bare: bool) -> Option<str> {
+    let start = q.at
+    let led = q.takes(s, "at")
+    let from = q.at
+    if q.named(s, "noon") is .Some(at) {
+        if at == "12pm" && q.takes(s, "and_half") { return .Some("12:30pm") }
+        return .Some(at)
+    }
+    if q.named(s, "before_hour") is .Some(more) { if q.number(s) is .Some(h) {
+        let hour = plain_number(h) ?? 99
+        if hour <= 24 {
+            let _ = q.takes(s, "oclock")
+            return .Some(hour_and(hour, std.num.parse_i64(more) ?? 0))
+        }
+    } }
+    q.at = from
+    // zehn nach acht
+    if q.number(s) is .Some(m) {
+        let _ = q.takes(s, "minutes")
+        let past = q.takes(s, "past")
+        if past || q.takes(s, "to") {
+            // fünf vor halb acht
+            let from_there = std.num.parse_i64(q.named(s, "before_hour") ?? "0") ?? 0
+            if q.number(s) is .Some(h) {
+                let minutes = plain_number(m) ?? 99
+                let hour = plain_number(h) ?? 99
+                if minutes < 30 && minutes > 0 && hour <= 24 {
+                    let _ = q.takes(s, "oclock")
+                    return .Some(hour_and(hour, from_there + if past { minutes } else { 0 - minutes }))
+                }
+            }
+        }
+    }
+    q.at = from
+    let word = q.next(0u64).replace(".", ":")
+    let parts = word.split(":")
+    if parts.len() == 2u64 && parts[1u64].len() == 2u64 && all_digits(parts[0u64]) && all_digits(parts[1u64]) && (plain_number(parts[0u64]) ?? 99) <= 24 && (plain_number(parts[1u64]) ?? 99) < 60 && (led || bare || q.next(0u64).contains(":")) {
+        q.at += 1
+        if q.english_half() is .Some(half) { return .Some("$word$half") }
+        let _ = q.takes(s, "oclock")
+        return .Some(word)
+    }
+    let spelled = led && !has_digit(q.next(0u64))
+    if q.number(s) is .Some(h) {
+        let hour = plain_number(h) ?? 99
+        if hour <= 24 { if q.english_half() is .Some(half) { return .Some("$h$half") } }
+        let named = q.takes(s, "oclock")
+        if hour <= 24 && h.len() <= 2u64 && (led || bare || named) {
+            let said = q.at
+            if q.named(s, "behind_hour") is .Some(more) { return .Some(hour_and(hour, std.num.parse_i64(more) ?? 0)) }
+            let less = q.takes(s, "less")
+            let joined = less || q.takes(s, "and")
+            let digits = q.next(0u64)
+            // a las siete treinta
+            let plainly = spelled && !has_digit(digits)
+            if named || joined || plainly { if q.number(s) is .Some(m) {
+                let minutes = plain_number(m) ?? 99
+                // A name may begin with a number: Wecker 7 Uhr 2 Pillen.
+                if minutes < 60 && minutes > (if named || joined { 0 } else { 9 }) && (joined || !is_digit(digits.byte(0u64)) || digits.len() == 2u64) && english_of(s.list("spans"), q.next(0u64)) is .None {
+                    let _ = q.takes(s, "minutes")
+                    return .Some(hour_and(hour, if less { 0 - minutes } else { minutes }))
+                }
+            } }
+            q.at = said
+            // op 3 maart
+            if named || (english_of(s.list("spans"), q.next(0u64)) is .None && english_of(s.list("months"), q.next(0u64)) is .None) { return .Some(h) }
+        }
+    }
+    q.at = start
+    .None
+}
+
+/// 9 stands for 9:00 where hours are asked for.
+pub fn Spoken.hour_of_day(mut q: Spoken, s: Speech) -> Option<str> {
+    let at = q.clock(s, true)?
+    .Some(if at.contains(":") || at.ends_with("m") { at } else { "$at:00" })
+}
+
+/// Read a year behind a day.
+pub fn Spoken.year(mut q: Spoken, s: Speech) -> Option<str> {
+    let start = q.at
+    if q.named(s, "years") is .Some(to) { return .Some(to) }
+    let _ = q.takes(s, "in_year")
+    let year = q.next(0u64)
+    if year.len() == 4u64 && all_digits(year) && (year.starts_with("1") || year.starts_with("2")) {
+        q.at += 1
+        return .Some(year)
+    }
+    q.at = start
+    .None
+}
+
+priv fn Spoken.with_year(mut q: Spoken, s: Speech, day: str) -> str { if q.year(s) is .Some(y) { "$day $y" } else { day.clone() } }
+
+const MONTHS_IN_ORDER: str = "january february march april may june july august september october november december"
+
+/// Read 1. März, 1er mars 2027, 1 de marzo de 2027 or 01/03/2027: the day comes first in all of them.
+pub fn Spoken.date(mut q: Spoken, s: Speech) -> Option<str> {
+    let start = q.at
+    let word = q.next(0u64).replace("/", ".")
+    let parts = [p.clone() for p in word.split(".") if p.len() > 0u64]
+    if (parts.len() == 2u64 || parts.len() == 3u64) && parts.all(|p| all_digits(p)) {
+        let day = plain_number(parts[0u64]) ?? 0
+        let month = plain_number(parts[1u64]) ?? 0
+        if day < 1 || day > 31 || month < 1 || month > 12 || parts[1u64].len() > 2u64 || (parts.len() == 3u64 && parts[2u64].len() != 4u64 && parts[2u64].len() != 2u64) { return .None }
+        q.at += 1
+        let year = if parts.len() < 3u64 { "" } else if parts[2u64].len() == 2u64 { " 20${parts[2u64]}" } else { " ${parts[2u64]}" }
+        return .Some("${nth_word(MONTHS_IN_ORDER, month - 1)} $day$year")
+    }
+    let first = q.named(s, "ordinals")
+    let day_said: Option<str> = if first is .Some(_) { first } else { q.number(s) }
+    if day_said is .Some(day) { if all_digits(day) && (plain_number(day) ?? 99) <= 31 && (plain_number(day) ?? 0) > 0 {
+        let _ = q.takes(s, "ordinal")
+        let _ = q.takes(s, "of")
+        if q.named(s, "months") is .Some(month) { return .Some(q.with_year(s, "$month $day")) }
+    } }
+    q.at = start
+    .None
+}
+
+/// Read any day: übermorgen, lundi prochain, el 1 de marzo, Ostern 2027.
+pub fn Spoken.day(mut q: Spoken, s: Speech) -> Option<str> {
+    let start = q.at
+    if q.named(s, "days") is .Some(day) {
+        if day == "next week" || day == "last week" {
+            if q.named(s, "weekdays") is .Some(w) { return .Some("${if day == "next week" { "next" } else { "last" }} $w") }
+        }
+        return .Some(day)
+    }
+    let _ = q.takes(s, "on")
+    if q.named(s, "days") is .Some(day) { return .Some(day) }
+    if q.named(s, "feasts") is .Some(feast) { return .Some(q.with_year(s, feast)) }
+    let next = q.takes(s, "next")
+    let last = !next && q.takes(s, "last")
+    if !next && !last { let _ = q.takes(s, "this") }
+    if q.named(s, "weekdays") is .Some(day) {
+        if next || q.takes(s, "next_behind") { return .Some("next $day") }
+        if last || q.takes(s, "last_behind") { return .Some("last $day") }
+        // Montag, 4. Januar
+        let after = q.at
+        let _ = q.takes(s, "on")
+        if q.date(s) is .Some(date) { return .Some(date) }
+        q.at = after
+        return .Some(day)
+    }
+    if !next && !last { if q.date(s) is .Some(date) { return .Some(date) } }
+    q.at = start
+    .None
+}
+
+/// Read the days on which something comes again: jeden Montag und Mittwoch, montags, en semaine, de lunes a viernes.
+priv fn Spoken.repeat(mut q: Spoken, s: Speech) -> Option<str> {
+    if q.named(s, "again") is .Some(to) { return .Some(to) }
+    let start = q.at
+    let each = q.takes(s, "each")
+    let days: Vec<str> = []
+    let sure = each
+    if !each { let _ = q.takes(s, "from") || q.takes(s, "on") }
+    loop {
+        let end = q.at
+        let often = q.named(s, "each_week")
+        let named: Option<str> = if often is .Some(d) { .Some(d.clone()) } else { q.named(s, "weekdays") }
+        let .Some(day) = named else {
+            q.at = end
+            break
+        }
+        sure = sure || often is .Some(_)
+        days.push(day.clone())
+        if days.len() == 1u64 && q.takes(s, "until") { if q.named(s, "weekdays") is .Some(to) { return .Some("every $day to $to") } }
+        let after = q.at
+        if !q.takes(s, "and") && !q.own[q.at - 1u64].ends_with(",") { break }
+        if each { let _ = q.takes(s, "each") }
+        if english_of(s.list("weekdays"), q.next(0u64)) is .None && english_of(s.list("each_week"), q.next(0u64)) is .None {
+            q.at = after
+            break
+        }
+    }
+    if days.len() > 1u64 || (days.len() == 1u64 && sure) { return .Some("every ${std.text.join(days, " and ")}") }
+    q.at = start
+    .None
+}
+
+/// Read when something is, its day, time and how often in any order: morgen früh um 8, demain à 9h, dentro de 10 minutos.
+pub fn Spoken.when(mut q: Spoken, s: Speech, bare: bool) -> Option<str> {
+    let from = q.at
+    if q.takes(s, "in") { if q.span(s) is .Some(after) { return .Some("in $after") } }
+    q.at = from
+    let t = SaidTime { bare }
+    while !q.done() {
+        if t.again.len() == 0u64 { if q.repeat(s) is .Some(again) {
+            t.again = again
+            continue
+        } }
+        if t.half.len() == 0u64 { if q.named(s, "halves") is .Some(half) {
+            // heute Abend
+            let parts = half.split(" ")
+            t.half = parts[0u64].clone()
+            if parts.len() > 1u64 && t.day.len() == 0u64 { t.day = parts[1u64].clone() }
+            continue
+        } }
+        if t.clock.len() == 0u64 { if q.clock(s, bare) is .Some(clock) {
+            t.clock = clock
+            continue
+        } }
+        if t.day.len() == 0u64 {
+            let start = q.at
+            if q.day(s) is .Some(day) { if !day.contains("yesterday") && !day.starts_with("last ") {
+                t.day = if day == "day after tomorrow" { "in 2 days" } else { day }
+                continue
+            } }
+            q.at = start
+        }
+        break
+    }
+    if q.at == from { .None } else { .Some(t.english()) }
+}

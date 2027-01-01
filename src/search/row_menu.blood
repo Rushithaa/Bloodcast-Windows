@@ -1,0 +1,396 @@
+/// The menu of a result, and the question that stands in its place: where it opens, how letters find a row in it, and
+/// what choosing one does. What stands in it is in `row_actions.blood`.
+namespace bloodcast
+
+/// What choosing a menu row does.
+@derive(Eq)
+pub enum MenuAct {
+    Close
+    Run(Action)
+    ToggleFavorite
+    /// Change places with the favorite or pinned copy before this one, or with 1 the one after it.
+    Order(i64)
+    Forget
+    LeaveOut
+    /// By what it is: the list can move while the menu is open.
+    DeleteClip { text: str, image: u64, files: bool }
+    AskClear
+    ClearClips
+    /// Show only one kind of thing, see `filters`.
+    Only(str)
+    Filters(u64)
+    /// Go to a view.
+    View(Mode)
+    /// Go back to one of `log_stops`.
+    Stop(Stop)
+    /// Ask which app to open a file with.
+    OpenWith(str)
+    Peek
+    /// List what is in the folder at this path.
+    LookInside(str)
+    /// Ask for the skin tone of emoji, and use the one with this number.
+    AskTone
+    Tone(u64)
+    /// Ask what to turn a text into, and use what it becomes.
+    AskRecast
+    Recast(Recast)
+    /// Show the boxes of a note, and tick this one or take its tick away.
+    AskTick
+    /// The box in this line of a note, and how many lines before it read the same.
+    Tick { line: str, nth: u64 }
+    /// List what can take it, see handing.blood.
+    UseIn
+    /// Make up another password, number or whatever it is.
+    Another
+    /// Give the timer with this number that many more seconds, or with 0 all of its time again.
+    MoreTime { id: i64, secs: i64 }
+    /// Copy what the stopwatch shows by then, or take it off.
+    CopyWatch
+    ResetWatch
+    /// Do not remember this command any more.
+    ForgetLine(str)
+    /// Ask `question` before this row does what it says.
+    AskFirst { question: str, act: Action }
+}
+
+pub struct MenuItem {
+    pub label: str
+    pub act: MenuAct
+    /// Its shortcut, shown at the right.
+    pub hint: str = ""
+    pub danger: bool = false
+    /// A line sets it off from the row above.
+    pub apart: bool = false
+}
+
+/// The one popover: item actions, or a confirmation.
+pub struct Menu {
+    pub open: bool = false
+    pub title: str = ""
+    pub items: Vec<MenuItem> = []
+    /// The shortcut that opens it, beside the title.
+    pub keys: str = "⌘K"
+    pub sel: u64 = 0
+    /// The result it is about. The list can move while the menu is open.
+    pub about: Option<ResultItem> = Option.None
+    /// The letters typed to find an action.
+    pub typed: str = ""
+    /// It asks a question, which letters must not answer.
+    pub asks: bool = false
+    /// It is part of the bar, see drop.blood, and so new that a click beside it is still the one that opened it.
+    pub drops: bool = false
+    pub fresh: bool = false
+    /// Its top left corner in the window, and the right click that opened it, if one did.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub from: Option<(f32, f32)> = Option.None
+}
+
+/// What a menu grows out of, and shrinks back into: the button at the end of the row, or what else opened it. Then the
+/// menu as it was last, which is still on its way back once it closed.
+@derive(Copy)
+pub struct Root {
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub filter: bool = false
+    pub button: bool = false
+    pub menu_x: f32 = 0.0
+    pub menu_y: f32 = 0.0
+    pub menu_h: f32 = 0.0
+}
+
+fn close_menu(mut s: State) {
+    s.root.menu_x = s.menu.x
+    s.root.menu_y = s.menu.y
+    s.root.menu_h = menu_height(s.menu)
+    s.menu = Menu {}
+    s.pointer = Pointer {}
+}
+
+/// The question before the history is cleared.
+pub fn clearing(s: State) -> str { if pin_count(s.clipboard) > 0u64 { "Clear all but pinned copies?" } else { "Clear all clipboard history?" } }
+
+fn open_confirm(mut s: State, item: ResultItem, from: Option<(f32, f32)>) {
+    let title = item.title.clone()
+    s.pointer = Pointer {}
+    s.menu = Menu {
+        open: true
+        asks: true
+        about: .Some(item.clone())
+        title: if title == "Empty Trash" { "Empty the Trash for good?" } else if title == "Clear Clipboard History" { clearing(s) } else if item.kind is .Command { "${plain_label(s, item)} $title now?" } else if process_of(s, item) is .Some(p) { "${primary_label(s, item)} ${told_apart(s, p)} now?" } else if item.kind is .Timer { "${primary_label(s, item)} $title now?" } else if is_asking(s) { "${plain_label(s, item)} ${s.asking.what.name} now?" } else { "${title.replace(" Out", " out").replace(" Down", " down")} now?" }
+        items: [
+            MenuItem { label: "Cancel", act: .Close }
+            MenuItem { label: if item.kind is .Command | .Fallback | .Process | .Timer { if asks_first(s, item) { "Go On" } else { primary_label(s, item) } } else { title.clone() }, act: .Run(action_of(s, item)), danger: true }
+        ]
+    }
+    place_menu(mut s, from)
+}
+
+/// Ask whether to end the app `name`, which can't be asked to quit and so loses what is not saved.
+pub fn ask_to_end(mut s: State, path: str, name: str, anew: bool) {
+    let verb = if anew { "Restart" } else { "Quit" }
+    s.pointer = Pointer {}
+    s.menu = Menu {
+        open: true, asks: true, title: "$verb $name without saving?"
+        items: [MenuItem { label: "Cancel", act: .Close }, MenuItem { label: "$verb $name", act: .Run(.EndApp { path: path.clone(), anew }), danger: true }]
+    }
+    place_menu(mut s, .None)
+    s.dirty = true
+}
+
+/// Where row `index` of a menu starts, below the menu's top edge.
+pub fn menu_row_top(m: Menu, index: u64) -> f32 {
+    let y = MENU_PAD + MENU_HEAD_H
+    for i in 0..m.items.len() {
+        if m.items[i].apart { y += MENU_APART_H }
+        if i == index { break }
+        y += MENU_ROW_H
+    }
+    y
+}
+
+/// How tall an open menu is drawn.
+pub fn menu_height(m: Menu) -> f32 {
+    let h = MENU_HEAD_H + 2.0 * MENU_PAD
+    for item in m.items { h += MENU_ROW_H + if item.apart { MENU_APART_H } else { 0.0 } }
+    h
+}
+
+/// Where the round button of the selected result is. An emoji has none, and stands for it.
+pub fn more_place(s: State) -> Root {
+    let top = HEADER_H - s.scroll + item_top(s, s.sel) + section_height(s, s.sel)
+    let tall = cell_height(s, s.sel) - ROW_GAP
+    if is_grid(s) {
+        let g = s.mode.grid()
+        let left = tile_x(g, s.results[s.sel].col)
+        if !(s.mode is .Screenshots | .Extension) { return Root { x: left + (g.w - MORE_D) / 2.0, y: top + (tall - MORE_D) / 2.0 } }
+        return Root { x: left + g.w - TILE_PAD - MORE_D, y: top + tall - (TILE_FOOT_H + MORE_D) / 2.0, button: true }
+    }
+    let width = if s.mode.has_preview() { NARROW_W } else { WIN_W }
+    Root { x: width - INSET - MORE_D, y: top + (tall - MORE_D) / 2.0, button: true }
+}
+
+/// How wide a menu is.
+pub fn menu_w(s: State) -> f32 {
+    if s.mode is .Market && s.menu.asks { return if s.tongue.wide { 440.0 } else { 360.0 } }
+    if s.tongue.wide { MENU_WIDER } else { MENU_W }
+}
+
+/// Put the open menu at the pointer, or else at the selected row: over the button that it grows out of, above
+/// the row where there is no room below, and beside the list in a view. No choice is ever under the pointer, only the
+/// title, so that a second click by mistake chooses nothing.
+fn place_menu(mut s: State, from: Option<(f32, f32)>) {
+    s.menus += 1
+    let lowest = WIN_H - EDGE - menu_height(s.menu)
+    let x = WIN_W - EDGE - menu_w(s)
+    let y = lowest
+    if from is .Some(p) {
+        x = if p.0 + 2.0 + menu_w(s) <= WIN_W - EDGE { p.0 + 2.0 } else { p.0 - 2.0 - menu_w(s) }
+        y = p.1
+        s.root = Root { x: p.0 - MORE_D / 2.0, y: p.1 - MORE_D / 2.0 }
+    } else if s.sel < s.results.len() {
+        let top = HEADER_H - s.scroll + item_top(s, s.sel) + section_height(s, s.sel)
+        let bottom = top + cell_height(s, s.sel) - ROW_GAP
+        let above = top - ROW_GAP - menu_height(s.menu)
+        // A taller row has the pointer lower than the title reaches.
+        y = if bottom - top <= ROW_H - ROW_GAP { top } else { bottom + ROW_GAP }
+        s.root = more_place(s)
+        if s.mode.has_preview() {
+            x = NARROW_W
+            y = top
+        } else if is_grid(s) {
+            // Beside the tile, so that its picture stays in sight.
+            let g = s.mode.grid()
+            let left = tile_x(g, s.results[s.sel].col)
+            x = if left + g.w + 1.0 + menu_w(s) <= WIN_W - EDGE { left + g.w + 1.0 } else { left - 1.0 - menu_w(s) }
+            // A wide one fits on neither side of the tile in the middle. It ends before the button then.
+            if x < EDGE { x = left + g.w - TILE_MORE_W - 1.0 - menu_w(s) }
+            y = top
+        } else if y > lowest && above >= EDGE {
+            y = above
+        } else if y > lowest {
+            x -= MORE_W + ROW_GAP
+        }
+    }
+    if y > lowest { y = lowest }
+    s.menu.x = x
+    s.menu.y = if y < EDGE { EDGE } else { y }
+    s.menu.from = from
+}
+
+/// Letters typed while a menu is open select an action by its name and never reach the search: `text` is
+/// what the field would hold. What fits no action is ignored.
+fn type_in_menu(mut s: State, text: str) {
+    if s.menu.asks { return }
+    if s.menu.drops {
+        type_in_drop(mut s, text)
+        return
+    }
+    let (same, after): (u64, u64) = (0, 0)
+    let least = std.num.min(text.len(), s.query.len())
+    while same < least && s.query.byte(same) == text.byte(same) { same += 1 }
+    while after < least - same && s.query.byte(s.query.len() - after - 1u64) == text.byte(text.len() - after - 1u64) { after += 1 }
+    // What was marked in the search may have made room for it.
+    let added = text[text.floor_char_boundary(same)..text.floor_char_boundary(text.len() - after)].clone()
+    if added.len() == 0u64 {
+        s.menu.typed = ""
+        return
+    }
+    for word in ["${s.menu.typed}$added", added.clone()] {
+        if find_filter(mut s, word) { return }
+        // By what it is called here, and then by its English name.
+        let at = s.menu.items.find_index(|m| has_word(plain(word), plain(s.tongue.say(m.label)))) ?? s.menu.items.find_index(|m| has_word(word, m.label)) ?? s.menu.items.len()
+        if at == s.menu.items.len() { continue }
+        s.menu.sel = at
+        s.menu.typed = word.clone()
+        return
+    }
+}
+
+/// Close the menu of a row for a shortcut that is meant for the row. Returns false when there is nothing to do
+/// it to: another kind of menu is open, which stays, or the row is gone.
+fn leave_menu(mut s: State) -> bool {
+    if !s.menu.open { return true }
+    if s.menu.asks { return false }
+    let .Some(item) = s.menu.about.clone() else { return false }
+    close_menu(mut s)
+    follow(mut s, item)
+}
+
+/// Whether `act` copies, and does nothing else.
+priv fn only_copies(act: Action) -> bool {
+    match act {
+        .Copy(_) | .CopyPicture(_) | .CopyStyled { .. } | .CopyKept(_) | .CopyFile(_) | .CopyWords { .. } => true
+        .Fill(t) => t.then is .Copy
+        _ => false
+    }
+}
+
+/// Do what the menu's row `index` says. A copy leaves the palette open: there may be more to do here.
+fn pick(mut s: State, index: u64) {
+    let .Some(choice) = s.menu.items.get_cloned(index) else { return close_menu(mut s) }
+    let asked = is_asking(s)
+    choose_row(mut s, index)
+    let copies = only_copies(s.action) || (!asked && is_asking(s) && s.asking.what.then is .Copy)
+    if copies { s.went = true }
+    s.copied = if copies { copied_note(choice.label) } else { "" }
+}
+
+priv fn choose_row(mut s: State, index: u64) {
+    let .Some(choice) = s.menu.items.get_cloned(index) else { return }
+    // It acts on what it was opened for, wherever that is by now.
+    let item = s.menu.about.clone()
+    // What it asks next stands where it stood.
+    let from = s.menu.from
+    close_menu(mut s)
+    if item is .Some(it) { let _ = follow(mut s, it) }
+    match choice.act {
+        .Close => {}
+        .ToggleFavorite => if item is .Some(it) { toggle_favorite(mut s, it) },
+        .Order(delta) => move_in_order(mut s, delta),
+        .LeaveOut => if item is .Some(it) { leave_out(mut s, it) },
+        .View(m) => update(mut s, .SetMode(m)),
+        .Stop(to) => go_to_stop(mut s, to),
+        .Only(kind) => choose_filter(mut s, kind)
+        .Filters(at) => show_filters(mut s, at)
+        .OpenWith(path) => s.look.open_with = path.clone(),
+        .Peek => if item is .Some(it) { s.look.peek = selected_file(s) == it.payload },
+        .DeleteClip { text, image, files } => {
+            s.clipboard.retain(|c| c.image.id != image || c.files != files || c.text != text)
+            settle_pins(mut s.clipboard)
+            rebuild(mut s)
+            say(mut s, "Deleted")
+        }
+        .AskTone => if item is .Some(it) {
+            s.menu = tone_menu(s, it)
+            place_menu(mut s, from)
+        }
+        .Tone(n) => {
+            set_tone(mut s, n)
+            if item is .Some(it) { let _ = follow(mut s, it) }
+        }
+        .AskRecast => if item is .Some(it) {
+            s.menu = recast_menu(s, it)
+            place_menu(mut s, from)
+        }
+        .Recast(r) => if item is .Some(it) {
+            if r.of(recast_text(s, it)) is .Some(text) { run_item(mut s, "", if s.can_paste { .Paste(text) } else { .Copy(text) }) }
+        }
+        .AskTick => if item is .Some(it) {
+            s.menu = tick_menu(s, it)
+            place_menu(mut s, from)
+        }
+        .Tick { line, nth } => if ticked_in(mut s, item, line, nth) { place_menu(mut s, from) }
+        .LookInside(path) => {
+            // Projects are no place to walk through folders in.
+            if s.mode is .Projects { enter(mut s, .All) }
+            s.only = ""
+            s.query = search_inside(s, path)
+            s.views += 1
+            restart(mut s)
+        }
+        .UseIn => use_in(mut s),
+        .Another => make_another(mut s),
+        .ForgetLine(line) => {
+            forget_line(mut s, line)
+            rebuild(mut s)
+            say(mut s, "Forgotten")
+        }
+        .MoreTime { id, secs } => if item is .Some(it) {
+            more_time(mut s, id, secs)
+            let _ = follow(mut s, it)
+        }
+        .CopyWatch => if s.watch is .Some(w) { run_item(mut s, "", .Copy(watch_text(w, s.now))) }
+        .ResetWatch => reset_watch(mut s),
+        .AskFirst { question, act } => {
+            s.menu = Menu {
+                open: true, asks: true, about: item.clone(), title: question.clone()
+                items: [MenuItem { label: "Cancel", act: .Close }, MenuItem { label: choice.label.clone(), act: .Run(act.clone()), danger: true }]
+            }
+            place_menu(mut s, from)
+        }
+        .AskClear => {
+            s.menu = Menu {
+                open: true
+                asks: true
+                title: clearing(s)
+                items: [
+                    MenuItem { label: "Cancel", act: .Close }
+                    MenuItem { label: "Clear History", act: .ClearClips, danger: true }
+                ]
+            }
+            place_menu(mut s, from)
+        }
+        .ClearClips => {
+            clear_copies(mut s)
+            restart(mut s)
+            say(mut s, "History cleared")
+        }
+        .Forget => if item is .Some(it) {
+            s.habits.retain(|h| h.key != it.key && !h.key.ends_with(">${it.key}"))
+            s.learned.known.retain(|m| m.key != it.key)
+            s.habits_dirty = true
+            rebuild(mut s)
+            let _ = follow(mut s, it)
+            say(mut s, "Past use forgotten")
+        }
+        .Run(act) => {
+            // The menu of apps that open a file is not about a row.
+            let .Some(it) = item else {
+                run_item(mut s, "", act)
+                return
+            }
+            // The menu's first row on something that needs confirming still has to ask.
+            if it.confirm && index == 0u64 && !choice.danger {
+                open_confirm(mut s, it, from)
+            } else {
+                run_item(mut s, if index == 0u64 || choice.danger && it.confirm { it.key.clone() } else { "" }, act)
+            }
+        }
+    }
+}
+
+/// The same in a menu, which is short and goes round.
+fn step(sel: u64, n: u64, delta: i64) -> u64 {
+    if delta < 0 { if sel == 0u64 { n - 1u64 } else { sel - 1u64 } } else if sel + 1u64 >= n { 0u64 } else { sel + 1u64 }
+}

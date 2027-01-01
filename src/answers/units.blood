@@ -1,0 +1,739 @@
+/// Unit conversion ("500 km to mi"), and what a query is answered with.
+namespace bloodcast
+
+/// How well a unit name fits: written as it is, or in other letters. `Mb` is a megabit, and `mb` a megabyte.
+priv fn fits(name: str, text: str) -> u64 { if name == text { 2u64 } else if eq_ci(name, text) { 1u64 } else { 0u64 } }
+
+/// A time unit by name, with its short name and how many seconds it has.
+pub fn time_unit(name: str) -> Option<(str, f64)> {
+    let all = units()
+    for want in [2u64, 1u64] {
+        for i in 0..all.len() {
+            if all[i].family != "time" { continue }
+            for n in all[i].names {
+                if fits(n, name) != want { continue }
+                let short = match all[i].names[0] {
+                    "s" => "second"
+                    "min" => "minute"
+                    "h" => "hour"
+                    "d" => "day"
+                    "wk" => "week"
+                    "months" => "month"
+                    "years" => "year"
+                    "decades" => "decade"
+                    "centuries" => "century"
+                    _ => all[i].names[0].clone()
+                }
+                return .Some((short.clone(), all[i].factor))
+            }
+        }
+    }
+    .None
+}
+
+/// The units called `name`, the best ones of each family first.
+priv fn named(all: Vec<Unit>, name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for want in [2u64, 1u64] {
+        for i in 0..all.len() {
+            for n in all[i].names {
+                if fits(n, name) != want { continue }
+                let known = for j in out { if all[j].family == all[i].family { break true } } else { false }
+                if !known { out.push(i) }
+                break
+            }
+        }
+    }
+    out
+}
+
+priv fn digit_at(s: str, i: u64) -> bool { i < s.len() && s.byte(i) >= 48u8 && s.byte(i) <= 57u8 }
+
+/// Where the number that starts at `from` ends: at the first letter, degree sign or other non-math byte. The `e` in
+/// `1e3` or `1e-3` is part of the number.
+priv fn number_end(s: str, from: u64) -> u64 {
+    for i in from..s.len() {
+        let b = s.byte(i)
+        let math = (b >= 40u8 && b <= 57u8) || b == 32u8 || b == 94u8
+        let signed = i + 1u64 < s.len() && (s.byte(i + 1u64) == 43u8 || s.byte(i + 1u64) == 45u8)
+        let power = i > from && ascii_lower(b) == 101u8 && digit_at(s, i - 1u64) && digit_at(s, i + if signed { 2u64 } else { 1u64 })
+        if !math && !power { return i }
+    }
+    s.len()
+}
+
+/// Round away float noise, keeping ten significant digits for small and large values alike.
+pub fn tidy(v: f64) -> f64 { rounded(v, 1000000000.0) }
+
+/// `v` with as many digits after the point as make its size at least `least`, which is 100 for three digits in all.
+priv fn rounded(v: f64, least: f64) -> f64 {
+    if v == 0.0 { return v }
+    let size = std.f64.abs(v)
+    // Shown with an exponent, and so with few digits already.
+    if size < 1.0e-6 || size >= 1.0e15 { return v }
+    let scale: f64 = 1.0
+    while size * scale < least && scale < 1.0e15 { scale = scale * 10.0 }
+    std.f64.round(v * scale) / scale
+}
+
+/// `v`, which came out of a conversion, with six digits, or two more where that is all there are. Further ones only
+/// make it hard to read.
+priv fn brief(v: f64) -> f64 {
+    let whole = rounded(v, 10000000.0)
+    if std.f64.abs(whole - tidy(v)) <= std.f64.abs(v) * 1.0e-12 { whole } else { rounded(v, 100000.0) }
+}
+
+/// An amount in units of one family: `5 km`, `5 ft 11 in`, `2 h + 30 min`.
+@derive(Copy)
+priv struct Quantity {
+    /// In the family's base unit.
+    value: f64
+    /// The largest number in it, for telling what rounding left.
+    size: f64
+    /// The unit of its first part, and how many parts there are.
+    unit: u64
+    parts: u64
+    signed: bool
+}
+
+/// How well the name `n` fits what stands at `at`: longer names count more, and then the same letters. 0 when it is not there.
+priv fn fits_at(n: str, s: str, at: u64) -> u64 {
+    let end = at + n.len()
+    if end > s.len() || !s.is_char_boundary(end) { return 0u64 }
+    let fit = fits(n, s[at..end])
+    // An x before a digit is a sign: 3mx4m.
+    let goes_on = end < s.len() && is_alpha(n.byte(n.len() - 1u64)) && is_letter(s.byte(end)) && !(ascii_lower(s.byte(end)) == 120u8 && digit_at(s, end + 1u64))
+    if fit == 0u64 || goes_on { 0u64 } else { n.len() * 2u64 + fit }
+}
+
+/// The unit whose name starts at `at`, the longest one that fits, and where it ends.
+priv fn unit_at(all: Vec<Unit>, family: str, s: str, at: u64) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    let score: u64 = 0
+    for i in 0..all.len() {
+        if all[i].family != family { continue }
+        for n in all[i].names {
+            let fit = fits_at(n, s, at)
+            if fit > score {
+                score = fit
+                best = .Some((i, at + n.len()))
+            }
+        }
+    }
+    best
+}
+
+/// The families that have a unit whose name starts at `at`, the best fitting first, and how well it does: `kN` is a force before it
+/// is a speed, and `ft2` an area before it is a length.
+priv fn families_at(all: Vec<Unit>, s: str, at: u64) -> Vec<(str, u64)> {
+    let out: Vec<(str, u64)> = []
+    for u in all {
+        let best: u64 = 0
+        for n in u.names { best = std.num.max(best, fits_at(n, s, at)) }
+        if best == 0u64 { continue }
+        if out.find_index(|f| f.0 == u.family) is .Some(i) { out[i].1 = std.num.max(out[i].1, best) } else { out.push((u.family.clone(), best)) }
+    }
+    out.sort_by { a, b => if a.1 > b.1 { .Less } else if a.1 < b.1 { .Greater } else { .Equal } }
+    out
+}
+
+/// Where the digits, points and commas of the number at `from` end.
+priv fn figures_end(s: str, from: u64) -> u64 {
+    let end = from
+    while digit_at(s, end) || (end < s.len() && (s.byte(end) == 46u8 || s.byte(end) == 44u8) && digit_at(s, end + 1u64)) { end += 1 }
+    end
+}
+
+/// How many times the number that ends at `end` counts, and where that is said: `5 million km`, `15k km`.
+priv fn many_at(s: str, end: u64) -> (f64, u64) {
+    let at = end
+    while at < s.len() && is_space(s.byte(at)) { at += 1 }
+    for (word, many) in [("thousand ", 1.0e3f64), ("million ", 1.0e6), ("billion ", 1.0e9), ("trillion ", 1.0e12)] { if fits_at(word, s, at) > 0u64 { return (many, at + word.len()) } }
+    if end > 0u64 && digit_at(s, end - 1u64) && fits_at("k ", s, end) > 0u64 { (1.0e3, end + 2u64) } else { (1.0, end) }
+}
+
+/// The two ends of `5-10 km`, each with the unit. A sum has the larger number first.
+priv fn range_ends(text: str) -> Option<(str, str)> {
+    let first = part_end(text, 0u64) ?? figures_end(text, 0u64)
+    let from = if fits_at(" to ", text, first) > 0u64 { first + 4u64 } else {
+        let dash = first
+        while dash < text.len() && is_space(text.byte(dash)) { dash += 1 }
+        if first == 0u64 || dash >= text.len() || text.byte(dash) != 45u8 { return .None }
+        dash += 1
+        while dash < text.len() && is_space(text.byte(dash)) { dash += 1 }
+        dash
+    }
+    let last = part_end(text, from) ?? figures_end(text, from)
+    let unit = text[last..].trim()
+    if first == 0u64 || last == from || (unit.len() > 0u64 && ["+", "-", "*", "/", "^", "%", ")", "("].any(|c| unit.starts_with(c))) { return .None }
+    let .Ok(a) = try evaluate(text[0u64..first]) else { return .None }
+    let .Ok(b) = try evaluate(text[from..last]) else { return .None }
+    if a < b { .Some(("${text[0u64..first]} $unit", "${text[from..last]} $unit")) } else { .None }
+}
+
+/// The unit that a number without one counts in after `unit`: 5 ft 11, 6 lb 4, 2 h 30.
+priv fn follower(name: str) -> str {
+    match name {
+        "ft" => "in"
+        "lb" => "oz"
+        "st" => "lb"
+        "h" => "min"
+        "min" => "s"
+        _ => ""
+    }
+}
+
+/// `three` as a number, or 0.
+priv fn number_word(word: str) -> u64 {
+    let n: u64 = 0
+    for known in COUNT_WORDS.split(" ") {
+        if eq_ci(known, word) { return n }
+        n += 1
+    }
+    0
+}
+
+priv fn quantity(all: Vec<Unit>, family: str, text: str) -> Option<Quantity> {
+    let s = text.trim()
+    let q = Quantity { value: 0.0, size: 0.0, unit: 0u64, parts: 0u64, signed: false }
+    let at: u64 = 0
+    let last = ""
+    while at < s.len() {
+        let end = number_end(s, at)
+        let number = s[at..end].trim()
+        let v: f64 = 1.0
+        if number.len() == 0u64 {
+            // A mile, an hour
+            let word = if find_ci(" ", s, at) is .Some(gap) { s[at..gap].clone() } else { "" }
+            let spelled = number_word(word)
+            if q.parts > 0u64 && eq_ci(word, "and") {
+                at += 4u64
+                continue
+            }
+            if q.parts > 0u64 || !(eq_ci(word, "a") || eq_ci(word, "an") || eq_ci(word, "half") || spelled > 0u64) { return .None }
+            if eq_ci(word, "half") {
+                v = 0.5
+                at += 5u64
+                for article in ["a ", "an "] { if at + article.len() < s.len() && s.is_char_boundary(at + article.len()) { if eq_ci(s[at..at + article.len()], article) { at += article.len() } } }
+            } else {
+                if spelled > 0u64 { v = spelled.to_f64() }
+                at += word.len() + 1u64
+            }
+        } else {
+            if q.parts > 0u64 && (number.starts_with("+") || number.starts_with("-")) { q.signed = true }
+            // 6'2 + 3 is short of a unit.
+            let bare = if number.starts_with("+") || number.starts_with("-") { number[1u64..].trim() } else { number.trim() }
+            if range_ends(number) is .Some(_) || (q.parts > 0u64 && q.parts < 9u64 && end == s.len() && !is_plain_number(bare)) { return .None }
+            let .Ok(got) = try evaluate(number) else { return .None }
+            let (many, unit) = many_at(s, end)
+            v = got * many
+            at = unit
+        }
+        let unit: u64 = 0
+        if at >= s.len() {
+            let next = follower(last)
+            if q.parts == 0u64 || q.signed || next.len() == 0u64 { return .None }
+            for i in 0..all.len() { if all[i].names[0] == next && all[i].family == family { unit = i } }
+        } else {
+            let .Some(found) = unit_at(all, family, s, at) else { return .None }
+            unit = found.0
+            at = found.1
+        }
+        // Degrees and miles per gallon don't add up.
+        if q.parts > 0u64 && (all[unit].offset != 0.0 || all[unit].inverse || all[unit].family == "temperature" || all[unit].family == "fuel") { return .None }
+        // Without a sign between them, the parts get smaller: 5 ft 11 in.
+        if q.parts > 0u64 && !q.signed && all[unit].factor >= all[q.unit].factor { return .None }
+        if q.parts == 0u64 { q.unit = unit }
+        let part = if all[unit].inverse { all[unit].factor / v } else { v * all[unit].factor }
+        // Minus five feet three inches is all below zero.
+        if q.parts > 0u64 && q.value < 0.0 && !q.signed { part = -part }
+        q.value += part
+        q.size = std.f64.max(q.size, std.f64.abs(part))
+        q.parts += 1
+        last = all[unit].names[0].clone()
+        while at < s.len() && (is_space(s.byte(at)) || (s.byte(at) == 44u8 && at + 1u64 < s.len() && is_space(s.byte(at + 1u64)))) { at += 1 }
+    }
+    if q.parts > 0u64 && std.f64.is_finite(q.value) { .Some(q) } else { .None }
+}
+
+/// `q` in the unit `to`, or `None` when it is too large for one.
+priv fn converted(all: Vec<Unit>, q: Quantity, to: u64) -> Option<Answer> {
+    let shift = all[q.unit].offset - all[to].offset
+    let base = settled(q.value + shift, std.f64.max(q.size, std.f64.abs(shift)))
+    let out = tidy(if all[to].inverse { all[to].factor / base } else { base / all[to].factor })
+    if !std.f64.is_finite(out) { return .None }
+    // Nothing is colder than this.
+    if all[to].family == "temperature" && q.value + all[q.unit].offset < -273.1500001 { return .None }
+    let shown = if all[to].family == "temperature" { std.f64.round(out * 100.0) / 100.0 } else { brief(out) }
+    let text = "${format_value(shown)} ${name_for(all[to], shown)}"
+    if all[to].names[0] == "°" { text = "${format_value(shown)}°" }
+    let apart = grouped(text)
+    .Some(Answer { text: apart.clone(), note: in_parts(all, out, to), copy: if apart == text { "" } else { text } })
+}
+
+/// What `unit` is called behind the number `v`. Times are read more often than calculated with: 14 days, and not 14 d.
+priv fn name_for(unit: Unit, v: f64) -> str {
+    let name = match unit.names[0] {
+        "s" => "seconds"
+        "min" => "minutes"
+        "h" => "hours"
+        "d" => "days"
+        "wk" => "weeks"
+        _ => unit.names[0].clone()
+    }
+    // Units that are words are counted: 1 year, 2 years.
+    if name.len() >= 4u64 && name.ends_with("s") && !name.contains("/") && std.f64.abs(v) == 1.0 { if unit.names[0] == name { unit.names[1].clone() } else { name[0u64..name.len() - 1u64].clone() } } else { name }
+}
+
+/// What a fraction of a foot, a pound or an hour is in the unit below.
+priv fn in_parts(all: Vec<Unit>, v: f64, unit: u64) -> str {
+    let size = std.f64.abs(v)
+    // How tall someone is, is told in both.
+    if all[unit].names[0] == "in" && size >= 36.0 && size < 1200.0 {
+        let feet = std.f64.trunc(size / 12.0)
+        let left = std.f64.round((size - feet * 12.0) * 10.0) / 10.0
+        return if left >= 12.0 { "${format_value(feet + 1.0)} ft" } else { "${format_value(feet)} ft${if left > 0.0 { " ${format_value(left)} in" } else { "" }}" }
+    }
+    if size == std.f64.trunc(size) || size < 1.0 || size > 1.0e7 { return "" }
+    if all[unit].family == "time" {
+        let secs = std.f64.round(size * all[unit].factor)
+        return if all[unit].factor >= 60.0 && all[unit].factor <= 604800.0 { length_text(secs.to_i64()) } else { "" }
+    }
+    let per: f64 = match all[unit].names[0] {
+        "ft" => 12.0
+        "lb" => 16.0
+        "st" => 14.0
+        _ => return ""
+    }
+    let whole = std.f64.trunc(size)
+    let rest = std.f64.round((size - whole) * per * 10.0) / 10.0
+    if rest >= per {
+        whole += 1.0
+        rest = 0.0
+    }
+    "${format_value(whole)} ${all[unit].names[0]} ${format_value(rest)} ${follower(all[unit].names[0])}"
+}
+
+/// How many of the unit first are in one of the unit last: `weeks in year`.
+priv fn time_count_in(words: Vec<str>) -> Option<Answer> {
+    let all = units()
+    let to = named(all, words[0u64])
+    let from = named(all, words[2u64])
+    if to.len() == 0u64 || from.len() == 0u64 { return .None }
+    converted(all, Quantity { value: all[from[0u64]].factor, size: all[from[0u64]].factor, unit: from[0u64], parts: 1u64, signed: false }, to[0u64])
+}
+
+/// Answer `<number> <unit> to|in|as <unit>`, or `None` when `query` is anything else.
+priv fn convert_all(query: str) -> Option<Answer> {
+    let q = plain_words(query)
+    // No conversion is this long, and pasted text should not be searched for one.
+    if q.len() == 0u64 || q.len() > 200u64 { return .None }
+    for (run, far) in [("a half marathon", "21.0975 km"), ("half marathon", "21.0975 km"), ("a marathon", "42.195 km"), ("marathon", "42.195 km")] {
+        if find_ci("$run ", q, 0u64) is .Some(0u64) { q = "$far${q[run.len()..]}"; break }
+    }
+    let words = q.split(" ")
+    if words.len() == 3u64 && words[1u64] == "in" && ["weeks", "days", "hours", "minutes", "seconds", "months", "years", "decades", "centuries"].any(|w| w == words[0u64]) && time_unit(words[2u64]) is .Some(_) {
+        if time_count_in(words) is .Some(a) { return .Some(a) }
+    }
+    let all: Vec<Unit> = []
+    // How many feet are in 2 miles
+    if q.len() > 9u64 && eq_ci(q[0u64..q.floor_char_boundary(9u64)], "how many ") {
+        let rest = q[9u64..].clone()
+        for sep in [" are there in ", " are in ", " is in ", " in ", " are ", " is "] {
+            let .Some(at) = find_ci(sep, rest, 0u64) else { continue }
+            all = units()
+            return pair(all, rest[at + sep.len()..].trim(), rest[0u64..at].trim())
+        }
+        return .None
+    }
+    for sep in [" to ", " in ", " as ", " into "] {
+        let from = 0u64
+        // Every one of them, because an inch is an `in` too: 10 in in cm.
+        while find_ci(sep, q, from) is .Some(at) {
+            from = at + 1u64
+            let lhs = q[0u64..at].trim()
+            let numbered = for i in 0..lhs.len() { if digit_at(lhs, i) { break true } } else { false }
+            let first = lhs[0u64..find_ci(" ", lhs, 0u64) ?? 0u64].clone()
+            // Miles in 5 km
+            if !numbered && sep == " in " && (digit_at(q, at + 4u64) || find_ci("a ", q, at + 4u64) == .Some(at + 4u64) || find_ci("an ", q, at + 4u64) == .Some(at + 4u64)) {
+                if all.len() == 0u64 { all = units() }
+                let turned = pair(all, q[at + 4u64..].trim(), lhs)
+                if turned is .Some(_) { return turned }
+            }
+            if !numbered && number_word(first) == 0u64 && !eq_ci(first, "a") && !eq_ci(first, "an") && !eq_ci(first, "half") { continue }
+            if all.len() == 0u64 { all = units() }
+            let a = asked_in(all, lhs, q[at + sep.len()..].trim())
+            if a is .Some(_) { return a }
+        }
+    }
+    let last = number_last(q)
+    if last is .Some(_) { last } else { scale(q) }
+}
+
+/// `amount` in `unit`, whichever way both are written.
+priv fn asked_in(all: Vec<Unit>, amount: str, unit: str) -> Option<Answer> {
+    // 20 degrees in f, 20° in f: a scale with no letter is Celsius.
+    if named(all, unit).any(|i| all[i].family == "temperature") {
+        for tail in [" degrees", " degree", "°"] {
+            if amount.ends_with(tail) && amount.len() > tail.len() {
+                let bare = amount[0u64..amount.len() - tail.len()].trim()
+                let mark = if tail == "°" { "c" } else { "degrees c" }
+                if pair(all, "${bare} ${mark}", unit) is .Some(a) { return .Some(a) }
+            }
+        }
+    }
+    let one = pair(all, amount, unit)
+    if one is .Some(_) { return one }
+    if range_ends(amount) is .Some(ends) { return range_told(all, ends, unit) }
+    // 180 cm in feet and inches
+    let gap = find_ci(" and ", unit, 0u64) ?? find_ci(" & ", unit, 0u64) ?? 0u64
+    if gap > 0u64 {
+        let small = unit[find_ci(" ", unit, gap + 1u64) ?? gap..].trim()
+        for to in named(all, unit[0u64..gap].trim()) {
+            let below = follower(all[to].names[0])
+            if below.len() == 0u64 || !named(all, small).any(|i| all[i].names[0] == below) { continue }
+            let .Some(a) = pair(all, amount, all[to].names[0]) else { continue }
+            return .Some(if a.note.len() == 0u64 { a } else { Answer { text: a.note.clone(), note: a.text.clone() } })
+        }
+        return .None
+    }
+    // A 10k is a run.
+    let far = amount.len() - 1u64
+    if amount.len() > 1u64 && eq_ci(amount[amount.floor_char_boundary(far)..], "k") && is_amount(amount[0u64..far]) { return pair([u.clone() for u in all if u.family == "length"], "${amount[0u64..far]} km", unit) }
+    scaled_to(amount, unit)
+}
+
+/// Both ends of a range in the unit called `unit`: `5-10 km` in miles.
+priv fn range_told(all: Vec<Unit>, ends: (str, str), unit: str) -> Option<Answer> {
+    for to in named(all, unit) {
+        let .Some(a) = quantity(all, all[to].family, ends.0) else { continue }
+        let .Some(b) = quantity(all, all[to].family, ends.1) else { continue }
+        if a.unit == to || all[to].inverse != all[a.unit].inverse { return .None }
+        let shown = [rounded((q.value + all[q.unit].offset - all[to].offset) / all[to].factor, 100.0) for q in [a, b]]
+        if all[to].inverse { shown = [rounded(all[to].factor / q.value, 100.0) for q in [a, b]] }
+        return .Some(Answer { text: "${grouped(format_value(shown[0]))}–${grouped(format_value(shown[1]))} ${name_for(all[to], shown[1])}" })
+    }
+    .None
+}
+
+/// `km to miles 10`
+priv fn number_last(q: str) -> Option<Answer> {
+    let words = q.split(" ")
+    let number = words[words.len() - 1u64].clone()
+    if words.len() < 4u64 || !is_amount(number) || digit_at(q, 0u64) { return .None }
+    for sep in [" to ", " in ", " into "] {
+        let .Some(at) = find_ci(sep, q, 0u64) else { continue }
+        return pair(units(), "$number ${q[0u64..at]}", q[at + sep.len()..q.len() - number.len()].trim())
+    }
+    .None
+}
+
+/// `km to miles`, which is told for one of them, and `5 miles km`.
+priv fn one_of_unit(query: str) -> Option<Answer> {
+    let q = plain_words(query)
+    if q.len() < 4u64 || q.len() > 60u64 { return .None }
+    for sep in [" to ", " in ", " into "] {
+        let .Some(at) = find_ci(sep, q, 0u64) else { continue }
+        let all = units()
+        for from in named(all, q[0u64..at].trim()) {
+            for to in named(all, q[at + sep.len()..].trim()) {
+                if from == to || all[from].family != all[to].family || all[from].family == "temperature" || all[from].family == "css" { continue }
+                let .Some(a) = converted(all, Quantity { value: all[from].factor, size: all[from].factor, unit: from, parts: 1u64, signed: false }, to) else { return .None }
+                return .Some(Answer { note: "1 ${singular(all[from])}", ..a })
+            }
+        }
+        return .None
+    }
+    // The unit alone, but not `in`, which may be on its way to `in cm`.
+    let words = q.split(" ")
+    let last = words[words.len() - 1u64].clone()
+    if words.len() < 2u64 || last.len() < 2u64 || eq_ci(last, "in") || !digit_at(q, 0u64) { return .None }
+    pair(units(), q[0u64..q.len() - last.len()].trim(), last)
+}
+
+/// What one of `unit` is called: `1 mi`, `1 cup`.
+priv fn singular(unit: Unit) -> str { if unit.names[0].len() >= 4u64 && unit.names[0].ends_with("s") && unit.names.len() > 1u64 { unit.names[1].clone() } else { unit.names[0].clone() } }
+
+priv fn pair(all: Vec<Unit>, amount: str, unit: str) -> Option<Answer> {
+    for to in named(all, unit) {
+        if quantity(all, all[to].family, amount) is .Some(q) { return if q.unit == to && q.parts == 1u64 { .None } else { converted(all, q, to) } }
+    }
+    .None
+}
+
+/// What an amount alone is shown in: miles for kilometers, and the other way round.
+priv fn counterpart(name: str) -> str {
+    match name {
+        "mm" | "cm" => "in"
+        "in" => "cm"
+        "m" => "ft"
+        "ft" | "yd" => "m"
+        "km" => "mi"
+        "mi" | "nmi" => "km"
+        "g" => "oz"
+        "oz" => "g"
+        "kg" => "lb"
+        "lb" | "st" => "kg"
+        "mL" => "fl oz"
+        "fl oz" | "tsp" | "tbsp" | "cups" | "pt" | "UK pt" => "mL"
+        "L" => "gal"
+        "gal" | "UK gal" | "qt" => "L"
+        "cm²" => "in²"
+        "in²" => "cm²"
+        "m²" => "ft²"
+        "ft²" | "yd²" => "m²"
+        "km²" => "mi²"
+        "mi²" => "km²"
+        "ha" => "ac"
+        "ac" => "ha"
+        "km/h" => "mph"
+        "mph" | "kn" | "m/s" => "km/h"
+        "°C" => "°F"
+        "°F" => "°C"
+        "L/100 km" => "mpg"
+        "mpg" | "UK mpg" => "L/100 km"
+        "bar" => "psi"
+        "psi" => "bar"
+        "atm" => "bar"
+        "kcal" => "kJ"
+        "kJ" => "kcal"
+        "ft³" | "yd³" => "m³"
+        "m³" => "ft³"
+        "cm³" => "in³"
+        "dm³" => "L"
+        "UK fl oz" => "mL"
+        "ft/s" => "m/s"
+        "kW" => "hp"
+        "hp" => "kW"
+        "Mbit/s" => "MB/s"
+        "MB/s" => "Mbit/s"
+        "px" => "rem"
+        "rem" => "px"
+        _ => ""
+    }
+}
+
+/// Whether `number` is one, and no sum, date or phone number: `12`, `-4.5`, `1,200`, `1/4`.
+priv fn is_plain_number(number: str) -> bool {
+    let parts: u64 = 0
+    for i in 0..number.len() {
+        let b = number.byte(i)
+        if b == 47u8 { parts += 1u64 }
+        if !(digit_at(number, i) || b == 44u8 || b == 46u8 || b == 47u8 || (b == 45u8 && i == 0u64)) || parts > 1u64 { return false }
+    }
+    number.len() > 0u64
+}
+
+/// `10 km` or `5 ft 11` in the unit that others would use for it. A sum needs an equal sign: `=2*3 km`.
+priv fn alone(query: str) -> Option<Answer> {
+    let q = plain_marks(query).trim()
+    let sum = q.starts_with("=")
+    if sum { q = q[1u64..].trim() }
+    if q.len() < 2u64 || q.len() > 60u64 { return .None }
+    let end = number_end(q, 0u64)
+    let number = q[0u64..end].trim()
+    if end == q.len() || !(sum || is_plain_number(number)) { return .None }
+    let unit = q[end..].clone()
+    // 5g, 3m and 1st are something else, and so is a year: 2027 in review.
+    if number.len() == end && ["g", "m", "st"].any(|n| eq_ci(n, unit)) { return .None }
+    if number.len() == 4u64 && (number.starts_with("19") || number.starts_with("20")) && digit_at(number, 2u64) && digit_at(number, 3u64) && ["in", "g", "c", "f", "m"].any(|n| eq_ci(n, unit)) { return .None }
+    // Megapixels, and 50 of something else
+    if ["mp", "mc"].any(|n| eq_ci(n, unit)) { return .None }
+    let all = units()
+    let likely: u64 = 0
+    for (family, fit) in families_at(all, q, (many_at(q, end)).1 + if q.byte((many_at(q, end)).1) == 32u8 { 1u64 } else { 0u64 }) {
+        // 5ft2 is someone's height.
+        if fit < likely || (family == "area" && number.len() == 1u64 && eq_ci(unit, "ft2")) { continue }
+        let .Some(got) = quantity(all, family, q) else { continue }
+        likely = fit
+        if got.signed && !sum { continue }
+        let other = counterpart(all[got.unit].names[0])
+        if other.len() == 0u64 { continue }
+        for i in 0..all.len() { if all[i].names[0] == other && all[i].family == family { return converted(all, got, i) } }
+    }
+    .None
+}
+
+/// The query with arrows and equal signs as words, and without what only asks.
+priv fn plain_words(query: str) -> str {
+    let q = unasked(plain_marks(query))
+    if q.ends_with("=") { q = q[0u64..q.len() - 1u64].trim() }
+    if q.starts_with("=") { q = q[1u64..].trim() }
+    if !q.contains("->") && !q.contains("→") && !q.contains("=") && !q.contains("  ") { return q }
+    q.replace("->", " to ").replace("→", " to ").replace("=", " to ").replace("  ", " ").replace("  ", " ")
+}
+
+/// Signs as `plain_signs` has them, but with what belongs to units left alone.
+priv fn plain_marks(text: str) -> str {
+    if std.text.is_ascii(text) && !text.contains("sq. ") && !text.contains("cu. ") { return text.clone() }
+    text.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-").replace("’", "'").replace("′", "'").replace("″", "\"").replace("“", "\"").replace("”", "\"").replace("μ", "µ").replace("º", "°").replace("sq. ", "sq ").replace("cu. ", "cu ")
+}
+
+/// What a way burns: `500 km at 6.5 l/100km`, `300 miles at 30 mpg`.
+priv fn burned(all: Vec<Unit>, far: str, rate: str) -> Option<Answer> {
+    let way = quantity(all, "length", far)?
+    let each = quantity(all, "fuel", rate)?
+    let liters = way.value / 100000.0 * each.value
+    let name = match all[each.unit].names[0] {
+        "mpg" => "gal"
+        "UK mpg" => "UK gal"
+        _ => "L"
+    }
+    let to = all.find_index(|u| u.names[0] == name)?
+    converted(all, Quantity { value: liters, size: liters, unit: to, parts: 1u64, signed: false }, to)
+}
+
+/// `45:00` and `1:45` in seconds. Minutes and seconds come first, unless nobody goes `far` meters that fast: 10 km in 1:45 took hours.
+priv fn clocked(text: str, far: f64) -> Option<Quantity> {
+    let parts = text.split(":")
+    if parts.len() < 2u64 || parts.len() > 3u64 || parts[0].len() > 3u64 || !parts.all(|p| all_digits(p)) { return .None }
+    let secs: f64 = 0.0
+    for i in 0..parts.len() {
+        let v = std.num.parse_f64(parts[i]) ?? return .None
+        if i > 0u64 && (parts[i].len() != 2u64 || v >= 60.0) { return .None }
+        secs = secs * 60.0 + v
+    }
+    if secs > 0.0 && parts.len() == 2u64 && far / secs > 16.7 { secs = secs * 60.0 }
+    .Some(Quantity { value: secs, size: secs, unit: 0u64, parts: 1u64, signed: false })
+}
+
+/// `10 GB 100 Mbps` with the word between them that is read.
+priv fn asked_for_time(q: str) -> Option<str> {
+    let all = units()
+    for i in 1u64..q.len() {
+        if q.byte(i - 1u64) != 32u8 || !digit_at(q, i) { continue }
+        if quantity(all, "data", q[0u64..i]) is .Some(_) { if quantity(all, "rate", q[i..]) is .Some(_) { return .Some("${q[0u64..i]}at ${q[i..]}") } }
+    }
+    .None
+}
+
+/// How long an amount of data takes at a rate, or a way at a speed, and how fast a way was: `5 GB at 100 Mbps`,
+/// `100 km at 50 km/h`, `10 km in 50 min`.
+priv fn over_time(query: str) -> Option<Answer> {
+    let q = plain_words(query)
+    for lead in ["how long does it take to download ", "how long to download ", "time to download ", "download ", "upload ", "copy "] { if q.len() > lead.len() && eq_ci(q[0u64..q.floor_char_boundary(lead.len())], lead) {
+        q = q[lead.len()..].trim()
+        q = asked_for_time(q) ?? q
+    } }
+    for run in [("half marathon ", "21.0975 km "), ("a half marathon ", "21.0975 km "), ("marathon ", "42.195 km "), ("a marathon ", "42.195 km ")] { if q.len() > run.0.len() && eq_ci(q[0u64..q.floor_char_boundary(run.0.len())], run.0) { q = "${run.1}${q[run.0.len()..]}" } }
+    if q.len() < 8u64 || q.len() > 80u64 || !digit_at(q, 0u64) { return .None }
+    // A 5k is a run, but 4k at 60 fps is a video.
+    if find_ci("fps", q, 0u64) is .Some(_) { return .None }
+    let first = q[0u64..find_ci(" ", q, 0u64) ?? 0u64].clone()
+    if first.len() > 1u64 && first.len() < 5u64 && ascii_lower(first.byte(first.len() - 1u64)) == 107u8 && is_amount(first[0u64..first.len() - 1u64]) { q = "${first[0u64..first.len() - 1u64]} km${q[first.len()..]}" }
+    for sep in [" at ", " @ ", " over ", " / "] {
+        let .Some(at) = find_ci(sep, q, 0u64) else { continue }
+        let all = units()
+        if burned(all, q[0u64..at], q[at + sep.len()..]) is .Some(a) { return .Some(a) }
+        for data in [true, false] {
+            let .Some(much) = quantity(all, if data { "data" } else { "length" }, q[0u64..at]) else { continue }
+            let .Some(speed) = quantity(all, if data { "rate" } else { "speed" }, q[at + sep.len()..]) else { continue }
+            // Speeds are counted in km/h.
+            let secs = much.value / speed.value * if data { 1.0 } else { 3.6 }
+            if !std.f64.is_finite(secs) || secs <= 0.0 || secs > 1.0e10 { return .None }
+            if secs < 10.0 {
+                let shown = rounded(secs, 100.0)
+                return .Some(Answer { text: "${format_value(shown)} ${if shown == 1.0 { "second" } else { "seconds" }}" })
+            }
+            return .Some(Answer { text: length_text(std.f64.round(secs).to_i64()), note: if data { "At ${format_value(brief(speed.value / 1000000.0))} MB/s" } else { "" } })
+        }
+        return .None
+    }
+    let .Some(at) = find_ci(" in ", q, 0u64) else { return .None }
+    let all = units()
+    if named(all, q[at + 4u64..].trim()).any(|i| all[i].family == "length") { return .None }
+    let way = quantity(all, "length", q[0u64..at])?
+    let time = quantity(all, "time", q[at + 4u64..]) ?? clocked(q[at + 4u64..].trim(), way.value)?
+    if way.value < 10.0 || time.value <= 0.0 { return .None }
+    let miles = all[way.unit].names[0] == "mi"
+    let each: f64 = if miles { 1609.344 } else { 1000.0 }
+    let speed = way.value / each / (time.value / 3600.0)
+    let pace = std.f64.round(time.value / (way.value / each)).to_i64()
+    if !std.f64.is_finite(speed) || speed > 1.0e6 { return .None }
+    .Some(Answer { text: "${format_value(rounded(speed, 1000.0))} ${if miles { "mph" } else { "km/h" }}", note: if pace >= 60 && pace < 3600 { "${pace / 60}:${two(pace % 60)} minutes per ${if miles { "mile" } else { "km" }}" } else { "" } })
+}
+
+/// The answer to what is typed so far when it ends with a sign that waits for more: 4 for `2+2*`. The answer would come
+/// and go with every sign otherwise.
+pub fn answer_so_far(query: str, m: Moment) -> Option<Answer> {
+    if query.len() > MAX_MATH { return .None }
+    let rest = plain_marks(query).trim_end()
+    let signs: u64 = 0
+    while ["+", "-", "*", "/", "^", "("].any(|c| rest.ends_with(c)) {
+        rest = rest[0u64..rest.len() - 1u64].trim_end()
+        signs += 1u64
+    }
+    // (2 + 3 is one sign short.
+    let open: u64 = 0
+    for i in 0..rest.len() { if rest.byte(i) == 40u8 { open += 1 } else if rest.byte(i) == 41u8 && open > 0u64 { open -= 1 } }
+    if signs + open == 0u64 || signs > 2u64 || open > 8u64 { return .None }
+    for _ in 0..open { rest.push(")") }
+    let a = answer(rest, m)?
+    .Some(Answer { note: "So far", ..a })
+}
+
+/// The answer to what is `typed`: a conversion, a number in another base, a day, a time, a share, or a sum.
+pub fn answer(typed: str, m: Moment) -> Option<Answer> {
+    if typed.len() > MAX_MATH { return .None }
+    let query = said_numbers(typed, m.style)
+    let c = convert_all(query)
+    if c is .Some(_) { return c }
+    let d = on_drawing(query)
+    if d is .Some(_) { return d }
+    if paper_size(query, true) is .Some(p) { return .Some(p) }
+    // All of these are about a number, and most of what is typed has none.
+    if has_digit(query) {
+        if cooked(query) is .Some(a) { return .Some(a) }
+        if printed_dots(query) is .Some(p) { return .Some(p) }
+        if picture_shape(query) is .Some(p) { return .Some(p) }
+        if slope(query) is .Some(p) { return .Some(p) }
+    }
+    let g = angle_in(query)
+    if g is .Some(_) { return g }
+    let t = over_time(query)
+    if t is .Some(_) { return t }
+    let b = ask_base(query)
+    if b is .Some(_) { return b }
+    // After an equal sign it is a sum, whatever it looks like.
+    if !query.trim_start().starts_with("=") {
+        let r = read(query)
+        if r.tokens.len() > 1u64 {
+            if ask_dates(mut r, m) is .Some(d) { return .Some(with_feast(query, move d, m)) }
+            let z = ask_zones(mut r, m)
+            if z is .Some(_) { return z }
+            let t = ask_shares(query)
+            if t is .Some(_) { return t }
+        }
+    }
+    let paid = money_sum(query)
+    if paid is .Some(_) { return paid }
+    if quick(query) is .Some(text) { return .Some(sum_answer(query, text)) }
+    let other = alone(query)
+    if other is .Some(_) { other } else { coded_answer(query) }
+}
+
+priv fn sum_answer(query: str, text: str) -> Answer {
+    let shown = grouped(text)
+    Answer { text: shown.clone(), note: angle_said(query, text), copy: if shown == text { "" } else { text.clone() } }
+}
+
+/// What can be said about what is `typed` that is no question, and may as well be a part of a name that is looked for: `march 3`,
+/// `90 min`, `log 100`. It comes after what has that name.
+pub fn aside(typed: str, m: Moment) -> Option<Answer> {
+    if typed.len() > MAX_MATH { return .None }
+    let query = said_numbers(typed, m.style)
+    let r = read(query)
+    if r.tokens.len() == 0u64 { return .None }
+    if duration_text(query) is .Some(said) { return .Some(Answer { text: said }) }
+    if tell_dates(mut r, m) is .Some(d) { return .Some(with_feast(query, move d, m)) }
+    let p = paper_size(query, false)
+    if p is .Some(_) { return p }
+    let z = tell_place(mut r, m)
+    if z is .Some(_) { return z }
+    r.at = 0
+    let s = tell_share(mut r)
+    if s is .Some(_) { return s }
+    let c = one_of_unit(query)
+    if c is .Some(_) { return c }
+    bare_call(query).map { move text => sum_answer(query, text) }
+}

@@ -1,0 +1,58 @@
+/// Words that have to fit: into a room, or beside larger ones.
+namespace bloodcast
+
+/// What the words after a title have above them. Letters have their middle about a third of their size over the line they stand
+/// on, and these are a point smaller: in the middle of the same row they would stand half a point higher.
+const NOTE_DROP: f32 = 0.7
+
+/// The words after a title, on the same line as that. An answer is so large that they stand at its middle, and printed lines have
+/// letters of the same size.
+fn note_style(item: ResultItem, font: ui.Font, ink: ui.Color, seen: f32) -> ui.Style {
+    ui.Style { font, color: .Some(ink), opacity: seen, pad: ui.Insets { top: if item.kind is .Calculator | .Printed { 0.0 } else { NOTE_DROP } } }
+}
+
+/// `text` cut to one line of at most `room` points, with an ellipsis when it was cut.
+fn fit(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let lo: u64 = 0
+    let hi = text.len()
+    while lo < hi {
+        let mid = (lo + hi + 1u64) / 2u64
+        if v.measure_text(head_of(text, mid), font) <= room { lo = mid } else { hi = mid - 1u64 }
+    }
+    head_of(text, lo)
+}
+
+/// Room for a title with `beside` after it: at least half, and all that those words don't need.
+fn title_room(mut v: ui.View<Msg>, beside: str, font: ui.Font, left: f32) -> f32 {
+    if beside.len() == 0u64 { left } else { std.f32.max(left / 2.0, left - v.measure_text(beside, font) - 12.0) }
+}
+
+/// `text` cut before its last `keep` bytes, which stay whole.
+fn fit_around(mut v: ui.View<Msg>, text: str, keep: u64, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let at = if text.len() > keep { text.floor_char_boundary(text.len() - keep) } else { text.len() }
+    let end = text[at..].clone()
+    let start = fit(mut v, text[0u64..at].clone(), font, room - v.measure_text(end, font))
+    "$start$end"
+}
+
+/// The name of a file, cut in its middle: names of screenshots and versions differ at the end.
+fn fit_name(mut v: ui.View<Msg>, name: str, font: ui.Font, room: f32) -> str { fit_around(mut v, name, 9u64, font, room) }
+
+/// A question, cut in the name that it is about: `Stop a very long na… (812) now?`
+fn fit_question(mut v: ui.View<Msg>, text: str, font: ui.Font, room: f32) -> str {
+    let parts = text.split(" (")
+    fit_around(mut v, text, if text.ends_with(") now?") { parts[parts.len() - 1u64].len() + 2u64 } else if text.ends_with(" now?") { 5u64 } else if text.ends_with(" to the Trash?") { 14u64 } else { 1u64 }, font, room)
+}
+
+/// The same for a path, whose last folder says the most.
+fn fit_path(mut v: ui.View<Msg>, path: str, font: ui.Font, room: f32) -> str {
+    let last = "/${file_name(path)}"
+    if v.measure_text(last, font) > room * 0.7 { fit_name(mut v, path, font, room) } else { fit_around(mut v, path, last.len(), font, room) }
+}
+
+/// Words in a box of whole points, or what stands beside them would blur on a 1x display.
+fn words(mut v: ui.View<Msg>, key: str, text: str, font: ui.Font, st: ui.StyleId) {
+    v.row(key, ui.Box { w: .Fixed { pt: std.f32.ceil(v.measure_text(text, font)) }, h: .Hug }) { mut v => v.text("text", text, st) }
+}

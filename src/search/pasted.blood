@@ -1,0 +1,59 @@
+/// What is typed or pasted into the search field. The field has one line, but a text that is kept or turned has all of its own.
+namespace bloodcast
+
+/// The most of a query that is used, in bytes.
+const MAX_QUERY: u64 = 20000
+/// Nobody looks for a name that is longer. A longer text is there to be turned, counted or kept.
+const MOST_SEARCHED: u64 = 1000
+
+/// The beginning of `text`, with at most so many bytes.
+fn begun_of(text: str, most: u64) -> str { text[0u64..text.floor_char_boundary(std.num.min<u64>(most, text.len()))].clone() }
+
+/// Typed or pasted text without what is too much.
+fn kept_of(text: str) -> str { begun_of(text, MAX_QUERY).replace("\r\n", "\n") }
+
+/// The same as a query, on one line.
+fn query_of(text: str) -> str { kept_of(text).replace("\n", " ") }
+
+/// The query as it was pasted, on as many lines.
+fn whole_query(s: State) -> str { if s.whole.len() == s.query.len() && s.whole.replace("\n", " ") == s.query { s.whole.clone() } else { s.query.clone() } }
+
+/// `asked` with those lines, unless it was put into English.
+fn whole_asked(s: State, asked: str) -> str { if asked == s.query.trim() { whole_query(s).trim() } else { asked.clone() } }
+
+fn is_too_long(typed: str) -> bool { typed.len() > MOST_SEARCHED }
+
+/// `text`, which the field has now, with the line breaks of `whole`, which stood there before. An edit is one piece in the middle.
+fn with_breaks(whole: str, text: str) -> str {
+    if !whole.contains("\n") { return text.clone() }
+    let was = whole.replace("\n", " ")
+    let most = std.num.min<u64>(was.len(), text.len())
+    let start: u64 = 0
+    while start < most && was.byte(start) == text.byte(start) { start += 1 }
+    start = text.floor_char_boundary(start)
+    let end: u64 = 0
+    while end < most - start && was.byte(was.len() - 1u64 - end) == text.byte(text.len() - 1u64 - end) { end += 1 }
+    while !text.is_char_boundary(text.len() - end) { end -= 1 }
+    "${whole[0u64..start]}${text[start..text.len() - end]}${whole[whole.len() - end..]}"
+}
+
+/// What is typed goes into the field.
+fn type_words(mut s: State, text: str) {
+    let before = s.query.clone()
+    s.whole = if secret_question(s) { "" } else { with_breaks(whole_query(s), kept_of(text)) }
+    s.query = if secret_question(s) { query_of(secret_edit(s, text)) } else { query_of(text) }
+    if !s.whole.contains("\n") { s.whole = "" }
+    note_given_up(mut s, before, s.query.clone())
+    s.marked = Marked {}
+    if s.query.len() == 0u64 { s.tried = .None }
+    restart(mut s)
+    if text.len() > MAX_QUERY { complain(mut s, "Too long. Only the beginning is used") }
+}
+
+/// What can be done with a text that is too long to be the name of anything.
+priv fn add_long(mut out: Vec<ResultItem>, s: State) {
+    let text = whole_query(s).trim()
+    if text_answer(text) is .Some(a) { out.push(answer_row(a, SUM_SCORE, "Answer")) }
+    if told_to_note(text) is .None { out.push(save_row(text, SCATTERED, "Results")) }
+    add_noted(mut out, s, text, MEANT)
+}

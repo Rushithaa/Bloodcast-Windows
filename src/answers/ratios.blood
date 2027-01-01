@@ -1,0 +1,163 @@
+/// The shape of a picture, and how steep something is: `1920x1080 to 1280`, `16:9 of 1920`, `slope 1:20`.
+namespace bloodcast
+
+/// The two numbers of `1920x1080`, `1920 × 1080` or `16:9`.
+priv fn two_sides(text: str, marks: str) -> Option<(f64, f64)> {
+    let t = plain_marks(text).trim()
+    for mark in marks.split("|") {
+        let parts = std.text.ascii_lower_str(t).split(mark)
+        if parts.len() != 2u64 { continue }
+        let a = side(parts[0u64].trim()) ?? continue
+        let b = side(parts[1u64].trim()) ?? continue
+        return .Some((a, b))
+    }
+    .None
+}
+
+/// A length without a unit, above nothing.
+priv fn side(text: str) -> Option<f64> {
+    let digits: u64 = 0
+    for i in 0..text.len() { if is_digit(text.byte(i)) { digits += 1 } else if text.byte(i) != 46u8 { return .None } }
+    if digits == 0u64 || text.len() > 9u64 { return .None }
+    let v = std.num.parse_f64(text) ?? return .None
+    if v > 0.0 { .Some(v) } else { .None }
+}
+
+/// `1920` and `1080` as `16:9`.
+priv fn shape_text(wide: f64, high: f64) -> str {
+    let a = wide
+    let b = high
+    if a != std.f64.trunc(a) || b != std.f64.trunc(b) { return "${format_value(rounded(a / b, 1000.0))}:1" }
+    while b > 0.0 {
+        let left = a - std.f64.trunc(a / b) * b
+        a = b
+        b = left
+    }
+    "${format_value(wide / a)}:${format_value(high / a)}"
+}
+
+priv fn sides_answer(wide: f64, high: f64, move note: str) -> Answer {
+    let w = format_value(std.f64.round(wide * 100.0) / 100.0)
+    let h = format_value(std.f64.round(high * 100.0) / 100.0)
+    Answer { text: "$w × $h", note, copy: "${w}x$h" }
+}
+
+/// Those that are written with a colon and mean a shape, where another pair may be a time.
+priv const SHAPES: str = "16:9|9:16|4:3|3:4|3:2|2:3|16:10|10:16|21:9|9:21|32:9|5:4|4:5|1:1|2:1|1:2|18:9|19:9|17:9"
+
+/// `text` without one of `words` in front of it or behind it.
+priv fn without_words(text: str, words: str) -> Option<str> {
+    let t = text.trim()
+    for w in words.split("|") {
+        if t.len() <= w.len() + 1u64 { continue }
+        if eq_ci(t[0u64..t.floor_char_boundary(w.len() + 1u64)], "$w ") { return .Some(t[w.len() + 1u64..].trim()) }
+        let from = t.len() - w.len() - 1u64
+        if t.is_char_boundary(from) && eq_ci(t[from..], " $w") { return .Some(t[0u64..from].trim()) }
+    }
+    .None
+}
+
+/// `ratio 1920:1080`, `1920x1080 to 1280`, `16:9 of 1920`
+pub fn picture_shape(query: str) -> Option<Answer> {
+    if query.len() > 60u64 { return .None }
+    let q = unasked(query)
+    if without_words(q, "the aspect ratio of|aspect ratio of|aspect ratio|ratio of|ratio|aspect") is .Some(rest) {
+        let (w, h) = two_sides(rest, "x|*|:|/|by|to")?
+        let text = shape_text(w, h)
+        let near = "${format_value(rounded(w / h, 1000.0))}:1"
+        return .Some(Answer { text: text.clone(), note: if near == text { "" } else { near } })
+    }
+    if screen(q) is .Some(a) { return .Some(a) }
+    for sep in [" scaled to ", " to ", " of ", " at ", " "] {
+        let from: u64 = 0
+        while find_ci(sep, q, from) is .Some(at) {
+            from = at + 1u64
+            let first = q[0u64..at].trim()
+            let then = q[at + sep.len()..].trim()
+            if sep == " at " && then.ends_with("%") {
+                let part = side(then[0u64..then.len() - 1u64].trim()) ?? continue
+                let (w, h) = two_sides(first, "x|*") ?? continue
+                return .Some(sides_answer(w * part / 100.0, h * part / 100.0, ""))
+            }
+            let high = without_words(then, "height|high|tall")
+            let one = side(high ?? without_words(then, "width|wide") ?? then) ?? continue
+            let shape: Option<(f64, f64)> = if sep == " to " || sep == " scaled to " { two_sides(first, "x|*") } else if sep == " of " || SHAPES.split("|").contains(first) { two_sides(first, ":") } else { .None }
+            let (w, h) = shape ?? continue
+            let wide = if high is .Some(_) { one * w / h } else { one }
+            let tall = if high is .Some(_) { one } else { one * h / w }
+            return .Some(sides_answer(wide, tall, if sep == " to " || sep == " scaled to " { shape_text(w, h) } else { "" }))
+        }
+    }
+    .None
+}
+
+/// `27 inch 16:9` as width and height, `27" 2560x1440 ppi`, and `4000x3000 megapixels`.
+priv fn screen(q: str) -> Option<Answer> {
+    let words = plain_marks(q).split(" ")
+    let n = words.len()
+    if n == 2u64 && among(words[1], "megapixels|megapixel|mp") {
+        let (w, h) = two_sides(words[0], "x|*")?
+        return .Some(Answer { text: "${format_value(rounded(w * h / 1000000.0, 100.0))} MP" })
+    }
+    let dense = n > 2u64 && among(words[n - 1u64], "ppi|dpi")
+    let last = if dense { n - 1u64 } else { n }
+    if last < 2u64 { return .None }
+    if !dense && !SHAPES.split("|").contains(words[last - 1u64]) { return .None }
+    let inches = joined_words(words, 0u64, last - 1u64)
+    if !inches.ends_with("\"") && !among(words[last - 2u64], "inch|inches|in") { return .None }
+    let across = quantity(units(), "length", inches)?
+    let (w, h) = two_sides(words[last - 1u64], if dense { "x|*" } else { ":" })?
+    let diagonal = std.f64.hypot(w, h)
+    let size = across.value / 0.0254
+    if dense { return .Some(Answer { text: "${hundredths(diagonal / size)} ppi" }) }
+    .Some(Answer { text: both_in(Sheet { wide: size * w / diagonal, high: size * h / diagonal }, 1.0, "in") })
+}
+
+/// How steep `text` is, as height by length: `1:20`, `5%`, `3°`, and once it is said to be a slope `4/12`, `1 in 20` and `5 cm / 1 m`.
+priv fn steepness(text: str, said: bool) -> Option<(f64, str)> {
+    let t = plain_marks(text).trim()
+    if two_sides(t, ":") is .Some(s) { return .Some((s.0 / s.1, ":")) }
+    if said {
+        for mark in ["/", " in ", " over "] {
+            let at = find_ci(mark, t, 0u64) ?? continue
+            let over = t[0u64..at].trim()
+            let under = t[at + mark.len()..].trim()
+            if side(over) is .Some(a) { if side(under) is .Some(b) { return .Some((a / b, "")) } }
+            let all = units()
+            if quantity(all, "length", over) is .Some(a) { if quantity(all, "length", under) is .Some(b) { if a.value > 0.0 && b.value > 0.0 { return .Some((a.value / b.value, "")) } } }
+        }
+    }
+    for (sign, mark) in [("%", "%"), ("percent", "%"), ("per cent", "%"), ("°", "°"), ("degrees", "°"), ("degree", "°"), ("deg", "°")] {
+        if t.len() <= sign.len() || !t.is_char_boundary(t.len() - sign.len()) || !eq_ci(t[t.len() - sign.len()..], sign) { continue }
+        let v = side(t[0u64..t.len() - sign.len()].trim().replace(",", ".")) ?? return .None
+        if mark == "%" { return .Some((v / 100.0, "%")) }
+        return if v < 90.0 { .Some((std.f64.sin(v * std.f64.PI / 180.0) / std.f64.cos(v * std.f64.PI / 180.0), "°")) } else { .None }
+    }
+    .None
+}
+
+/// `slope 1:20`, `5% slope in degrees`, `1:20 in %`
+pub fn slope(query: str) -> Option<Answer> {
+    if query.len() > 60u64 { return .None }
+    let q = unasked(query)
+    let into = ""
+    for sep in [" in ", " to ", " as "] { if find_ci(sep, q, 0u64) is .Some(at) {
+        let unit = q[at + sep.len()..].trim()
+        // 1 in 20
+        if digit_at(unit, 0u64) { continue }
+        into = if among(unit, "%|percent|percentage") || eq_ci(unit, "per cent") { "%" } else if among(unit, "°|deg|degree|degrees") { "°" } else if among(unit, "ratio") || eq_ci(unit, "a ratio") { ":" } else { return .None }
+        q = q[0u64..at].trim()
+        break
+    } }
+    let bare = without_words(q, "slope of|slope|gradient of|gradient|grade|incline|inclination|pitch|a|an")
+    if bare is .None && into.len() == 0u64 { return .None }
+    let named = bare is .Some(_)
+    let (rise, from) = steepness(without_words(bare ?? q, "slope of|slope|a|an") ?? bare ?? q, named)?
+    if from.len() > 0u64 && from == into { return .None }
+    let percent = "${format_value(std.f64.round(rise * 10000.0) / 100.0)}%"
+    let degrees = "${format_value(std.f64.round(std.f64.atan2(rise, 1.0) * 18000.0 / std.f64.PI) / 100.0)}°"
+    let ratio = if rise > 1.0 { "${format_value(rounded(rise, 1000.0))}:1" } else { "1:${format_value(rounded(1.0 / rise, 1000.0))}" }
+    let text = if into == "°" { degrees.clone() } else if into == ":" { ratio.clone() } else { percent.clone() }
+    let rest: Vec<str> = [t.0.clone() for t in [(percent, "%"), (degrees, "°"), (ratio, ":")] if t.0 != text && t.1 != from]
+    .Some(Answer { text, note: std.text.join(rest, " · ") })
+}

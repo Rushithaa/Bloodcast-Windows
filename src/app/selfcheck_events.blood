@@ -1,0 +1,57 @@
+/// The steps of the self-check with upcoming events, see src/views/events.blood. They are made up: no calendar is read.
+namespace bloodcast
+
+fn check_events(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        217 => {
+            update(mut s, .SetQuery(""))
+            update(mut s, .SetMode(.Events))
+            s.dirty = true
+        }
+        218 => {
+            expect(mut c, "events are off until they are turned on", !s.prefs.calendar && s.results.len() == 1u64 && s.results[0].action is .OpenPage(_))
+            save_palette(mut c, s, p, "129-events-off")
+            s.prefs.calendar = true
+            s.dirty = true
+        }
+        219 => {
+            expect(mut c, "then the view lists them by day", s.events.read && s.results.len() == 5u64 && s.results.any(|r| r.section == "Tomorrow") && s.results.all(|r| r.kind is .Event))
+            save_palette(mut c, s, p, "130-events")
+            s.sel = s.results.find_index(|r| r.payload == "video") ?? 0u64
+            update(mut s, .OpenActions)
+            s.dirty = true
+        }
+        220 => {
+            expect(mut c, "and one with a call can be joined", s.menu.open && s.menu.items.any(|m| m.label == "Join the Call"))
+            save_palette(mut c, s, p, "131-event-actions")
+            update(mut s, .CloseMenu)
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("next event"))
+            s.dirty = true
+        }
+        221 => {
+            expect(mut c, "the search says what comes next", s.results.len() > 0u64 && s.results[0].kind is .Event && s.results[0].title.starts_with("Design"))
+            save_palette(mut c, s, p, "132-next-event")
+            s.prefs.calendar = false
+            update(mut s, .SetQuery("dark mode on"))
+            s.dirty = true
+        }
+        222 => {
+            expect(mut c, "what is to be on is turned on, and not the other way round", s.results.len() > 0u64 && s.results[0].title == "Turn Dark Mode On" && !s.results.any(|r| r.title == "Toggle Dark Mode"))
+            save_palette(mut c, s, p, "133-turned-on")
+            update(mut s, .SetQuery("a4 size"))
+            s.dirty = true
+        }
+        223 => {
+            expect(mut c, "a sheet of paper has its size", s.results.len() > 0u64 && s.results[0].title == "210 × 297 mm")
+            save_palette(mut c, s, p, "134-paper")
+            update(mut s, .SetQuery("remove 19% from 119"))
+            s.dirty = true
+        }
+        _ => {
+            expect(mut c, "a share that can be a discount or a tax has both answers, and each says which it is", s.results.len() > 1u64 && s.results[0].title == "96.39" && s.results[1].title == "100")
+            save_palette(mut c, s, p, "139-two-answers")
+            update(mut s, .SetQuery(""))
+        }
+    }
+}

@@ -1,0 +1,16 @@
+[test]
+row {typed}
+  go ask {typed}
+
+[test ask]
+let at {value}
+when more
+  let at {more}
+end
+fetch {at|raw}
+answer-header Link
+failed 422 {refusal.message}
+each items
+  row {name}
+end
+more {header.link.next}

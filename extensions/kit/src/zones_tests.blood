@@ -1,0 +1,63 @@
+namespace kit
+
+priv fn zone_head(mut b: std.bytes.Bytes, times: u32) {
+    b.push_str("TZif2")
+    for _ in 0u64..15u64 { b.push_byte(0) }
+    for n in [0u32, 0u32, 0u32, times, if times > 0u32 { 2u32 } else { 1u32 }, if times > 0u32 { 9u32 } else { 4u32 }] { b.push_u32_be(n) }
+}
+
+/// A small file of its own: two changes, and the rule for the years after.
+priv fn made(rule: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    zone_head(mut b, 0)
+    b.push_bytes([0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 85u8, 84u8, 67u8, 0u8])
+    zone_head(mut b, 2)
+    // The last Sundays of March and October 2025, at 01:00 UTC.
+    b.push_u64_be(1743296400)
+    b.push_u64_be(1761440400)
+    b.push_bytes([1u8, 0u8])
+    b.push_u32_be(3600)
+    b.push_bytes([0u8, 0u8])
+    b.push_u32_be(7200)
+    b.push_bytes([1u8, 4u8])
+    b.push_str("CET\0CEST\0\n$rule\n")
+    std.bytes.Bytes.into_vec(b)
+}
+
+test "a zone knows its changes, those that are written down and those of all years to come" {
+    let .Some(z) = read_zone("Europe/Berlin", made("CET-1CEST,M3.5.0,M10.5.0/3").view_of()) else { assert false; return }
+    // July and December 2025, July 2040.
+    assert z.offset(1751328000) == 7200 && z.short_name(1751328000) == "CEST" && z.offset(1764547200) == 3600 && z.short_name(1764547200) == "CET" && z.offset(2224886400) == 7200
+    assert z.offset(1743296399) == 3600 && z.offset(1743296400) == 7200 && z.offset(100) == 3600
+    // 29 March 2026, 01:00 UTC, by the rule alone.
+    assert z.next_change(1770000000) == .Some(1774746000) && z.offset(1774745999) == 3600 && z.offset(1774746000) == 7200
+    // Noon there in winter and in summer; half past two does not exist on that day, and comes twice in October.
+    assert z.seconds_of(2026, 1, 5, 43200) == 1767610800 && z.seconds_of(2026, 7, 5, 43200) == 1783245600
+    assert z.seconds_of(2026, 3, 29, 9000) == 1774747800 && z.seconds_of(2026, 10, 25, 9000) == 1792888200
+}
+
+test "zones in the south, with half hours, without summer and with odd rules" {
+    let .Some(south) = read_zone("Australia/Sydney", made("AEST-10AEDT,M10.1.0,M4.1.0/3").view_of()) else { assert false; return }
+    assert south.offset(1767225600) == 39600 && south.offset(1782864000) == 36000 && south.short_name(1767225600) == "AEDT"
+    let .Some(flat) = read_zone("Asia/Kolkata", made("IST-5:30").view_of()) else { assert false; return }
+    assert flat.offset(1900000000) == 19800 && flat.next_change(1900000000) is .None
+    let .Some(odd) = read_zone("America/Nuuk", made("<-02>2<-01>,M3.5.0/-1,M10.5.0/0").view_of()) else { assert false; return }
+    assert odd.offset(1900000000) == -7200 && odd.short_name(1900000000) == "GMT-2" && odd.short_name(1909000000) == "GMT-1"
+    assert offset_words(19800) == "+5:30" && offset_words(-34200) == "-9:30" && offset_words(0) == "" && offset_words(20700) == "+5:45"
+}
+
+test "a zone that is none is not read, and no name leads out of the folder" {
+    let good = made("CET-1CEST,M3.5.0,M10.5.0/3")
+    for n in 0u64..good.len() { let _ = read_zone("x", good.view_of()[0u64..n]) }
+    for i in 0u64..good.len() {
+        let bad = good.clone()
+        bad[i] = 255u8
+        if read_zone("x", bad.view_of()) is .Some(z) { let _ = z.offset(1767225600) }
+    }
+    assert read_zone("x", std.bytes.of_str("nonsense").view_of()) is .None
+    provide { std.sys.MemFs } {
+        for name in ["", "/etc/passwd", "../../etc/passwd", "Europe/../../x", "No/Where"] { assert zone_called(name) is .None }
+        assert zone_called("UTC") is .Some(_) && zone_names().len() == 0u64
+    }
+    assert Zone {}.offset(5) == 0 && Zone {}.short_name(5) == "UTC"
+}

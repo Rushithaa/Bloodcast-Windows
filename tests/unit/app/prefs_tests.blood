@@ -1,0 +1,387 @@
+namespace bloodcast
+
+test "hotkeys parse in any order and case" {
+    assert parse_hotkey("option+space") is .Some(a) && a == Hotkey {}
+    assert parse_hotkey(" Shift + CMD + k ") is .Some(b) && b == Hotkey { code: 40u32, cmd: true, shift: true, opt: false }
+    assert parse_hotkey("ctrl+0") is .Some(c) && c.code == 29u32 && c.ctrl
+    assert parse_hotkey("f5") is .Some(d) && d.code == 96u32
+}
+
+test "hotkeys that would steal plain typing are refused" {
+    for bad in ["", "k", "shift+k", "left", "shift+down", "space", "cmd", "cmd+", "cmd+k+j", "cmd+f13", "cmd+banana"] {
+        assert parse_hotkey(bad) is .None
+    }
+}
+
+test "settings are created once and read back" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let bad: Vec<str> = []
+        assert load_prefs(Prefs {}, mut bad).hotkey == this_os().pick("option+space", "alt+space")
+        std.sys.write_text("${tester()}/settings.txt", "# hotkey = f1\nHotkey= cmd+k \n")?
+        assert load_prefs(Prefs {}, mut bad).hotkey == "cmd+k" && bad.len() == 0u64
+    }
+}
+
+test "every setting has a default, and nonsense keeps it" {
+    let bad: Vec<str> = []
+    let p = parse_prefs(default_settings(this_os()), mut bad)
+    assert bad.len() == 0u64 && p.clipboard && p.commands && p.snippets && p.panes && p.system && p.clip_hours == 0
+    let q = parse_prefs("clipboard = OFF\nclipboard_hours=24\nsnippets = maybe\nsystem_settings = no\nhotkey = banana\n", mut bad)
+    assert !q.clipboard && q.clip_hours == 24 && q.snippets && !q.panes && q.hotkey == "option+space"
+    assert bad.len() == 2u64
+    for hours in ["-1", "99999999999999999999", "soon"] {
+        let more: Vec<str> = []
+        assert parse_prefs("clipboard_hours = $hours", mut more).clip_hours == 0 && more.len() == 1u64
+    }
+}
+
+test "changing a setting keeps the rest of the file" {
+    let text = "# mine\nhotkey = cmd+k\r\n\n# clipboard = off\nother = 1\n"
+    let out = with_setting(text, "clipboard", "off")
+    assert out.starts_with("# mine\nhotkey = cmd+k") && out.ends_with("other = 1\nclipboard = off\n")
+    assert out.contains("# clipboard = off\n")
+    let twice = with_setting(out, "Clipboard", "on")
+    assert setting(twice, "clipboard") == "on" && setting(twice, "hotkey") == "cmd+k" && !twice.ends_with("clipboard = off\n")
+}
+
+test "a settings file that is not text is reported and never overwritten" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8, 0x00u8, 0x41u8]
+        for name in ["settings.txt", "commands.tsv", "habits.tsv", "favorites.txt"] { std.sys.Fs.write("${tester()}/$name", junk)? }
+        let bad: Vec<str> = []
+        assert load_prefs(Prefs {}, mut bad).hotkey == DEFAULT_HOTKEY
+        assert load_commands(mut bad).len() == 0u64
+        assert load_habits(mut bad).len() == 0u64 && load_favorites(mut bad).len() == 0u64
+        assert bad.len() == 4u64 && bad[0].starts_with("settings.txt")
+        assert !save_settings([("clipboard", "off")])
+        assert !save_habits([Habit { key: "app:a", heat: 1.0, at: 1 }], ["app:a"])
+        for name in ["settings.txt", "commands.tsv", "habits.tsv", "favorites.txt"] {
+            assert (std.sys.Fs.read("${tester()}/$name")?).len() == 4u64
+        }
+    }
+}
+
+test "settings stay a link when they are changed" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        std.sys.write_text("/home/tester/shared.txt", "hotkey = cmd+k\n")?
+        std.sys.Fs.symlink("/home/tester/shared.txt", "${tester()}/settings.txt")?
+        assert save_settings([("clipboard", "off")])
+        assert (std.sys.Fs.stat("${tester()}/settings.txt")?).kind is .Symlink
+        assert std.sys.Fs.read_text("/home/tester/shared.txt")? == "hotkey = cmd+k\nclipboard = off\n"
+    }
+}
+
+test "settings can be saved to a file that does not exist yet" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        assert save_settings([("hotkey", "cmd+j")])
+        let bad: Vec<str> = []
+        assert load_prefs(Prefs {}, mut bad).hotkey == "cmd+j" && bad.len() == 0u64
+    }
+}
+
+test "what could not be saved goes along with the next change" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2 * QUIET_NS })
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8]
+        std.sys.Fs.write("${tester()}/settings.txt", junk)?
+        let s = State {}
+        s.changed = [("clipboard", "off"), ("bubbles", "2")]
+        save_changes(mut s)
+        assert s.changed.len() == 0u64 && s.saving.left.len() == 2u64 && s.pane.note_bad && !may_rest(s)
+        std.sys.Fs.write("${tester()}/settings.txt", std.bytes.of_str("hotkey = cmd+j\n"))?
+        s.changed = [("bubbles", "4")]
+        save_changes(mut s)
+        let bad: Vec<str> = []
+        let p = load_prefs(Prefs {}, mut bad)
+        assert s.saving.left.len() == 0u64 && may_rest(s) && !p.clipboard && p.bubbles == first_drops(4u64) && p.hotkey == "cmd+j"
+    }
+}
+
+test "a failed write while the settings window is closed makes a notice" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2 * QUIET_NS })
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8]
+        std.sys.Fs.write("${tester()}/settings.txt", junk)?
+        std.sys.Fs.write("${tester()}/bindings.tsv", junk)?
+        let s = State {}
+        s.changed = [("clipboard", "off")]
+        save_changes(mut s)
+        assert s.notice.contains("settings.txt") && s.status_bad
+        s.changed = [("web", "kagi")]
+        s.binding_edits = [BindingEdit { target: "view:files", part: .Alias, value: "ff" }]
+        save_changes(mut s)
+        assert s.notice.contains("bindings.tsv") && s.status_bad
+    }
+}
+
+test "a shortcut that could not be saved goes along with the next change" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8]
+        std.sys.Fs.write("${tester()}/bindings.tsv", junk)?
+        let s = State {}
+        s.binding_edits = [BindingEdit { target: "view:files", part: .Alias, value: "ff" }]
+        save_changes(mut s)
+        assert s.binding_edits.len() == 0u64 && s.pane.note_bad && !may_rest(s)
+        std.sys.Fs.write("${tester()}/bindings.tsv", std.bytes.of_str(""))?
+        save_changes(mut s)
+        assert may_rest(s) && std.sys.Fs.read_text("${tester()}/bindings.tsv")?.contains("ff")
+    }
+}
+
+test "recorded keys become shortcuts, or say what is missing" {
+    assert chord_of(4u32, 32) == Chord.Good("option+space")
+    assert chord_of(13u32, 107) == Chord.Good("ctrl+option+cmd+k")
+    assert chord_of(0u32, 0xF708) == Chord.Good("f5")
+    assert chord_of(2u32, 107) == Chord.NeedsModifier && chord_of(0u32, 53) == Chord.NeedsModifier
+    assert chord_of(1u32, 9) == Chord.Unusable && chord_of(1u32, 0xF700) == Chord.Good("cmd+up") && chord_of(1u32, 233) == Chord.Unusable
+    for mods in 1..16u32 {
+        for key in [32i32, 48i32, 57i32, 97i32, 122i32, 0xF704i32, 0xF70Fi32] {
+            if chord_of(mods, key) is .Good(text) { assert parse_hotkey(text) is .Some(_) }
+        }
+    }
+}
+
+test "shortcuts are drawn as keycaps" {
+    assert std.text.join(hotkey_caps("shift+cmd+k"), " ") == "⇧ ⌘ K"
+    assert std.text.join(hotkey_caps("option+space"), " ") == "⌥ Space"
+    assert std.text.join(hotkey_caps("ctrl+f12"), " ") == "⌃ F12"
+    // By hand, the key may stand first.
+    assert std.text.join(hotkey_caps("k+cmd"), " ") == "⌘ K"
+    assert hotkey_letter("k+cmd") == 107u8
+    assert std.text.join(hotkey_caps("f5+cmd"), " ") == "⌘ F5"
+    assert hotkey_letter("cmd+K") == 107u8 && hotkey_letter("option+space") == 0u8 && hotkey_letter("f5") == 0u8
+}
+
+test "names in the settings file are read in any case, and a wrong one says what fits" {
+    let bad: Vec<str> = []
+    let p = parse_prefs("web = Kagi\nfiles_in = MAC\nfiles_by = Bloodcast\n", mut bad)
+    assert p.web == "kagi" && p.files_in == "mac" && p.own_files && bad.len() == 0u64
+    let q = parse_prefs("web = altavista\nhotkey = banana\n", mut bad)
+    assert q.web == "google" && bad.len() == 2u64 && bad[0].contains("option+space")
+    for e in ENGINES { assert bad[1].contains(e.0) }
+    assert !parse_prefs("files_by = finder\n", mut bad).own_files && bad[2].contains("bloodcast")
+}
+
+test "the place of the palette is two whole numbers" {
+    let bad: Vec<str> = []
+    let p = parse_prefs("position = 120  -40\n", mut bad)
+    assert p.moved == Away { right: 120, down: -40 } && bad.len() == 0u64
+    for wrong in ["12", "1 2 3", "a b", "99999 0"] {
+        let q = parse_prefs("position = $wrong\n", mut bad)
+        assert q.moved == Away {}
+    }
+    assert bad.len() == 4u64
+}
+
+test "changing one setting keeps comments, unknown names and what was edited by hand meanwhile" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let bad: Vec<str> = []
+        let _ = load_prefs(Prefs {}, mut bad)
+        std.sys.write_text("${tester()}/settings.txt", "# mine\nfuture = 7\nweb = bing\nclipboard = on")?
+        assert save_settings([("clipboard", "off")])
+        assert std.sys.Fs.read_text("${tester()}/settings.txt")? == "# mine\nfuture = 7\nweb = bing\nclipboard = off"
+        assert save_settings([("web", "kagi"), ("opening", "shown"), ("setup", "1"), ("setup", "2")])
+        assert std.sys.Fs.read_text("${tester()}/settings.txt")? == "# mine\nfuture = 7\nweb = kagi\nclipboard = off\nopening = shown\nsetup = 2\n"
+    }
+}
+
+test "changing a setting keeps the line ends and the mark that an editor made" {
+    let text = "\u{FEFF}hotkey = cmd+k\r\n# mine\r\nclipboard = on"
+    let one = with_setting(with_setting(text, "clipboard", "off"), "hotkey", "f5")
+    assert one == "\u{FEFF}hotkey = f5\r\n# mine\r\nclipboard = off"
+    assert with_setting(one, "web", "kagi") == "$one\r\nweb = kagi\r\n" && with_setting("", "web", "kagi") == "web = kagi\n"
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        assert write_own("settings.txt", text)
+        assert save_settings([("clipboard", "off")]) && save_settings([("hotkey", "f5")])
+        assert std.sys.Fs.read_text("${tester()}/settings.txt")? == one
+        let bad: Vec<str> = []
+        let p = load_prefs(Prefs {}, mut bad)
+        assert p.hotkey == "f5" && !p.clipboard && bad.len() == 0u64
+    }
+}
+
+test "every switch is read back the way it was set" {
+    let all: Vec<Switch> = [.Clipboard, .Commands, .Snippets, .Panes, .Shortcuts, .System, .Paste, .MenuBar, .Updates, .Currency, .Calendar, .Images, .Files, .ReadScreenshots, .Offers]
+    for w in all {
+        for (word, on) in [("on", true), ("Yes", true), ("off", false), ("FALSE", false)] {
+            let bad: Vec<str> = []
+            assert parse_prefs("${w.name()} = $word\n", mut bad).is_on(w) == on && bad.len() == 0u64
+        }
+    }
+}
+
+test "the four arrow shortcuts register on their own physical keys" {
+    for (name, code) in [("left", 123u32), ("right", 124u32), ("down", 125u32), ("up", 126u32)] {
+        assert parse_hotkey("ctrl+shift+cmd+$name") is .Some(hk) && hk.code == code
+    }
+    assert chord_of(0u32, 0xF702) == Chord.NeedsModifier
+    assert chord_of(2u32, 0xF701) == Chord.NeedsModifier
+}
+
+test "shortcuts work with every keyboard" {
+    // Greek, Hebrew, Arabic, Hindi, Thai, Korean and Japanese on the K key, and digits in Arabic, French and Czech.
+    for ch in [0x03BAi32, 0x05DC, 0x0646, 0x0915, 0x0E32, 0x314F, 0x306E] { assert shortcut_char(40, ch) == 107 }
+    for ch in [0x0661i32, 38, 43, 49] { assert shortcut_char(18, ch) == 49 }
+    // A Latin layout that has its letters elsewhere keeps them, and so do letters on the row of digits.
+    assert shortcut_char(12, 97) == 97 && shortcut_char(40, 0xE7) == 0xE7 && shortcut_char(18, 97) == 97 && shortcut_char(126, 0xF700) == 0xF700
+}
+
+test "Cyrillic shortcuts follow Mac key positions without changing typed text" {
+    let e = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 0x043B, b: 40, t_ns: 7u64 }
+    assert palette_event(.Mac, e).a == 107
+    assert palette_event(.Linux, e).a == 0x043B
+    e.kind = ui.engine.EV_KEY_UP
+    assert palette_event(.Mac, e).a == 107
+    e.kind = ui.engine.EV_KEY
+    for (code, ch, want) in [(12i32, 0x0439i32, 113i32), (13, 0x0446, 119), (35, 0x0437, 112), (43, 0x0431, 44), (47, 0x044E, 46), (1, 0x0456, 115)] {
+        e.b = code
+        e.a = ch
+        assert palette_event(.Mac, e).a == want
+    }
+    e.mods = 8u32
+    e.b = 8
+    e.a = 0x0441
+    assert palette_event(.Mac, e).a == 99
+    for mods in [0u32, 2u32, 4u32] {
+        e.mods = mods
+        assert palette_event(.Mac, e).a == 0x0441
+    }
+    e.mods = 1u32
+    e.a = 97
+    assert palette_event(.Mac, e).a == 97
+    e.kind = ui.engine.EV_COMMIT
+    e.a = 0x0441
+    assert palette_event(.Mac, e).a == 0x0441
+}
+
+test "a shortcut is what the key types while Cmd is held" {
+    let v = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 1u32, a: 107, b: 9, t_ns: 7u64 }
+    assert asks_layout(.Mac, v) && palette_event(.Mac, with_cmd(v, 118u64)).a == 118 && palette_event(.Mac, with_cmd(v, 0u64)).a == 107
+    // A French 1 stays a 1, and a Russian letter that Cmd leaves alone goes by its place.
+    assert palette_event(.Mac, with_cmd(ui.engine.HostEvent { a: 38, b: 18, ..v }, 38u64)).a == 49
+    assert palette_event(.Mac, with_cmd(ui.engine.HostEvent { a: 0x043B, b: 40, ..v }, 0x043Bu64)).a == 107
+    for a in [9i32, 13, 27, 32, 127, 0xF700] { assert !asks_layout(.Mac, ui.engine.HostEvent { a, ..v }) }
+    assert !asks_layout(.Linux, v) && !asks_layout(.Mac, ui.engine.HostEvent { mods: 8u32, ..v }) && !asks_layout(.Mac, ui.engine.HostEvent { kind: ui.engine.EV_TEXT, ..v })
+}
+
+test "the bar was a switch once, and what it can not be keeps what it is" {
+    let bad: Vec<str> = []
+    assert parse_prefs("search_bar = on\n", mut bad).bar == "list" && parse_prefs("search_bar = Bubbles\nbubbles = 6\n", mut bad).bubbles == DROPS.to_vec()
+    assert bad.len() == 0u64
+    for text in ["search_bar = pill\n", "bubbles = 0\n", "bubbles = 7\n", "bubbles = -1\n", "bubbles = many\n", "bubbles = files, nonsense\n"] {
+        let bad: Vec<str> = []
+        let p = parse_prefs(text, mut bad)
+        assert p.bar == "off" && p.bubbles == first_drops(3u64) && bad.len() == 1u64
+    }
+}
+
+test "the bubbles are views by name, in the order they are written, each once" {
+    let bad: Vec<str> = []
+    assert parse_prefs("bubbles = emoji, Files, emoji\n", mut bad).bubbles == [Mode.Emoji, Mode.Files].to_vec() && bad.len() == 0u64
+    for m in DROPS { assert parse_prefs("bubbles = ${drop_name(m)}\n", mut bad).bubbles == [m].to_vec() }
+    // It was a number once: so many of the first ones.
+    assert parse_prefs("bubbles = 2\n", mut bad).bubbles == [Mode.Clipboard, Mode.Files].to_vec() && bad.len() == 0u64
+    assert parse_prefs("bubbles = 1\n", mut bad).bubbles == [Mode.Clipboard].to_vec() && bad.len() == 0u64
+}
+
+test "a line that does nothing is told" {
+    let bad: Vec<str> = []
+    assert parse_prefs("glass = 60\nclipboard_hour = 24\nGlass = 20\nclipboard off\n# x\n", mut bad).glass == 60
+    assert bad == ["settings.txt: line 2 sets “clipboard_hour”, which is not a setting", "settings.txt: glass is there twice, and the first one counts", "settings.txt: line 4 is not name = value"]
+    bad.clear()
+    for os in [Os.Mac, Os.Linux] { let _ = parse_prefs(default_settings(os), mut bad) }
+    let _ = parse_prefs("hotkey = f1\nskin_tone = 2\nposition = 1 2\nopening = shown\nsetup = 1\ntrial = learned", mut bad)
+    assert bad.len() == 0u64
+}
+
+test "folders are understood with commas between them, and what is no folder is told" {
+    let bad: Vec<str> = []
+    assert parse_prefs("files_skip = ~/Work, ~/Old:/Volumes/A, B, /x", mut bad).leave_out == ["~/Work", "~/Old", "/Volumes/A, B", "/x"] && bad.len() == 0u64
+    assert parse_prefs("files_skip = Developer:~/Work", mut bad).leave_out == ["~/Work"] && bad.len() == 1u64
+    let slash: Vec<str> = []
+    assert parse_prefs("files_skip = ~/Work/:/Volumes/Old//\n", mut slash).leave_out == ["~/Work", "/Volumes/Old"] && slash.len() == 0u64
+    let home: Vec<str> = []
+    assert parse_prefs("files_skip = ~/\n", mut home).leave_out.len() == 0u64 && home.len() == 1u64
+}
+
+test "a settings file that can't be read, or a word it does not know, deletes no kept copy" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        let was = Prefs { keep_copies: "pinned", glass: 60, skip: ["Bank"] }
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8, 0x00u8]
+        std.sys.Fs.write("${tester()}/settings.txt", junk)?
+        let bad: Vec<str> = []
+        let p = load_prefs(was, mut bad)
+        assert p.doubt && p.keep_copies == "pinned" && p.glass == 60 && p.skip == ["Bank"].to_vec()
+        std.sys.write_text("${tester()}/settings.txt", "clipboard_keep = al\n")?
+        assert load_prefs(was, mut bad).keep_copies == "pinned"
+        // At a start nothing is known from before.
+        let s = State {}
+        s.prefs = load_prefs(Prefs {}, mut bad)
+        assert s.prefs.doubt && s.prefs.keep_copies == "no"
+        std.sys.write_text("${tester()}/copies", "kept")?
+        poll_kept(mut s, 1, false)
+        assert s.kept.step is .Unknown
+        // Another setting does not settle it. This one does.
+        put_line(mut s, "glass", "30")
+        assert s.prefs.doubt
+        put_line(mut s, "clipboard_keep", "all")
+        assert !s.prefs.doubt
+    }
+}
+
+test "a failed settings save is tried again while Bloodcast stays open" {
+    provide { ui.WindowHost, Native, std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2 * QUIET_NS })
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8]
+        std.sys.Fs.write("${tester()}/settings.txt", junk)?
+        let s = State { headless: true }
+        s.changed = [("clipboard", "off")]
+        save_changes(mut s)
+        assert s.saving.left.len() == 1u64 && !may_rest(s)
+        std.sys.Fs.remove("${tester()}/settings.txt")?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 29 * 1000000000 })
+        let sh = ui.Window.open(100.0, 100.0, "probe", ui.tokens.Theme.Dark, ui.SurfaceMode.Headless {})
+        let w: ui.Scene<Msg> = ui.Scene.open<Msg>(512u64, WIN_W, WIN_H)
+        let p = PaletteWindow { sh, w, ev: std.buf.filled<ui.engine.HostEvent>(32u64, no_event()), pinned: false }
+        let t = Turns { forced: "", expired_at: 0, used_at: 0, read_at: 0, finder: files_by(s.prefs) }
+        turn_save(mut s, mut p, mut t)
+        assert s.saving.left.len() == 1u64
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 2 * 1000000000 })
+        turn_save(mut s, mut p, mut t)
+        assert s.saving.left.len() == 0u64 && (std.sys.Fs.read_text("${tester()}/settings.txt") ?? "").contains("clipboard = off")
+        p.sh.close()
+    }
+}
+
+
+test "the apps whose copies are never kept follow the system on a shared settings file" {
+    let mac = names_of(default_skip(.Mac))
+    let linux = names_of(default_skip(.Linux))
+    assert skip_for(.Linux, mac.clone()) == linux && skip_for(.Mac, linux.clone()) == mac
+    let extra = mac.clone()
+    extra.push("Mail")
+    let moved = skip_for(.Linux, extra)
+    assert moved.contains("KeePassXC") && moved.contains("Mail") && !moved.contains("Keychain Access")
+    let bad: Vec<str> = []
+    let other = if this_os() is .Mac { default_skip(.Linux) } else { default_skip(.Mac) }
+    assert parse_prefs("clipboard_skip = $other\n", mut bad).skip == names_of(default_skip(this_os())) && bad.len() == 0u64
+    assert skip_for(.Mac, []) == [] && skip_for(.Linux, ["Mail"].to_vec()) == ["Mail"]
+}

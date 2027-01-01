@@ -1,0 +1,150 @@
+/// Telling that a newer version is out. Every few hours Bloodcast asks GitHub for the number of the latest
+/// release. Besides `currency.blood`, which is off at first, `changelog.blood`, which asks when the notes are opened, and
+/// extensions (market.blood, talk.blood), nothing else goes online. It downloads nothing: getting the new version is up
+/// to the user, on the releases page.
+namespace bloodcast
+
+pub const RELEASES_URL: str = "https://github.com/ChloeVPin/Bloodcast/releases"
+const LATEST_URL: str = "https://api.github.com/repos/ChloeVPin/Bloodcast/releases/latest"
+/// How long to wait before asking again, in seconds: after an answer, and after none came.
+pub const ASK_EVERY_S: i64 = 14400
+pub const ASK_AGAIN_S: i64 = 3600
+
+pub struct News {
+    /// This version, or `""` outside an app bundle.
+    pub own: str = ""
+    /// The latest one GitHub told of.
+    pub latest: str = ""
+    pub asking: bool = false
+    /// The last time no usable answer came.
+    pub failed: bool = false
+    /// When to ask next, in seconds since 1970.
+    pub ask_at: i64 = 0
+}
+
+/// `v0.1.10` or `0.1.10` as numbers. Anything else, whatever GitHub may answer, is no version.
+pub fn parse_version(text: str) -> Option<(u64, u64, u64)> {
+    let parts = (std.text.strip_prefix(text, "v") ?? text).split(".")
+    if parts.len() != 3u64 { return .None }
+    let out: Vec<u64> = []
+    for p in parts {
+        if p.len() == 0u64 || p.len() > 6u64 { return .None }
+        let n: u64 = 0
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if b < 48u8 || b > 57u8 { return .None }
+            n = n * 10u64 + (b - 48u8).to_u64()
+        }
+        out.push(n)
+    }
+    .Some((out[0], out[1], out[2]))
+}
+
+/// Whether `found` comes after `own`. An unknown version is never newer.
+pub fn is_newer(found: str, own: str) -> bool {
+    let .Some(a) = parse_version(found) else { return false }
+    let .Some(b) = parse_version(own) else { return false }
+    if a.0 != b.0 { return a.0 > b.0 }
+    if a.1 != b.1 { return a.1 > b.1 }
+    a.2 > b.2
+}
+
+/// The newer version to tell about, or `""`.
+pub fn newer_version(s: State) -> str {
+    if s.prefs.updates && is_newer(s.news.latest, s.news.own) { s.news.latest.clone() } else { "" }
+}
+
+/// What tells in the habits whether the notes about this version were read.
+priv fn notes_key(s: State) -> str { if s.news.own.len() > 0u64 { "news:${s.news.own}" } else { "" } }
+
+/// How long the empty search offers them, in seconds.
+priv const NEW_FOR_S: i64 = 259200
+
+/// Remember when this version was started first. Whoever has never used another one has read nothing about it to miss.
+pub fn greet(mut s: State) {
+    let key = notes_key(s)
+    if key.len() == 0u64 || s.habits.any(|h| h.key == key) { return }
+    s.habits.push(Habit { key, heat: if s.habits.len() == 0u64 { 1.0 } else { 0.001 }, at: s.now })
+    s.habits_dirty = true
+}
+
+/// Whether this version is new here, and the notes about it were not opened yet.
+pub fn has_news(s: State) -> bool {
+    let key = notes_key(s)
+    key.len() > 0u64 && s.habits.any(|h| h.key == key && h.heat < 0.5 && s.now - h.at < NEW_FOR_S)
+}
+
+/// The row that opens the notes about this version, on Linux in the browser, or `None` where it has no number.
+pub fn notes_row(s: State) -> Option<ResultItem> {
+    if s.news.own.len() == 0u64 { return .None }
+    .Some(ResultItem { kind: .Command, title: "What’s New in ${s.news.own}", payload: "note", action: .ShowLog, key: notes_key(s), section: "Commands" })
+}
+
+/// Tells in the habits that macOS let Bloodcast paste, or since when it does not any more.
+priv const PASTING_KEY: str = "news:pasting"
+
+/// macOS forgets with every new version what it had allowed. `allowed` is what it says now.
+pub fn note_pasting(mut s: State, allowed: bool) {
+    if s.habits.find_index(|h| h.key == PASTING_KEY) is .Some(i) {
+        if (s.habits[i].heat > 0.5) == allowed { return }
+        s.habits.retain(|h| h.key != PASTING_KEY)
+    } else if !allowed && !has_news(s) { return }
+    s.habits.push(Habit { key: PASTING_KEY, heat: if allowed { 1.0 } else { 0.001 }, at: s.now })
+    s.habits_dirty = true
+}
+
+/// The row that turns pasting on again, for some days after macOS forgot it.
+pub fn pasting_row(s: State) -> Option<ResultItem> {
+    if !s.prefs.paste || !s.habits.any(|h| h.key == PASTING_KEY && h.heat < 0.5 && s.now - h.at < NEW_FOR_S) { return .None }
+    .Some(ResultItem { kind: .Command, title: "Turn On Pasting", payload: "lock", action: .AllowPaste, key: PASTING_KEY, section: "Commands" })
+}
+
+/// The row that does what the button in the footer does, for the keyboard.
+pub fn update_row(s: State) -> Option<ResultItem> {
+    let newer = newer_version(s)
+    if newer.len() == 0u64 { return .None }
+    .Some(ResultItem { kind: .Command, title: "Update available", note: newer, payload: "external-link", action: .Open(RELEASES_URL), section: "Commands" })
+}
+
+/// Whether to ask now. A clock that was set back must not put it off for longer than that.
+pub fn time_to_ask(s: State, now: i64) -> bool {
+    s.prefs.updates && s.news.own.len() > 0u64 && !s.news.asking && (now >= s.news.ask_at || s.news.ask_at - now > ASK_EVERY_S)
+}
+
+/// Take GitHub's answer, `""` when none came. Only the numbers of a version are kept.
+pub fn heard_latest(mut s: State, answer: str, now: i64) {
+    s.news.asking = false
+    s.dirty = true
+    if parse_version(answer) is .Some(n) {
+        s.news.latest = "${n.0}.${n.1}.${n.2}"
+        s.news.failed = false
+        s.news.ask_at = now + ASK_EVERY_S
+    } else {
+        s.news.failed = true
+        s.news.ask_at = now + ASK_AGAIN_S
+    }
+}
+
+/// What Settings says about it.
+pub fn news_line(s: State) -> str {
+    let newer = newer_version(s)
+    if newer.len() > 0u64 { return "Bloodcast $newer is out" }
+    if !s.prefs.updates { return "New versions" }
+    if s.news.asking { return "Checking…" }
+    if s.news.failed { return "Could not reach GitHub. Trying again within the hour" }
+    if s.news.latest.len() > 0u64 { "You have the latest version" } else { "New versions" }
+}
+
+/// Ask when it is time, and take the answer when it is there.
+fn poll_news(mut s: State, now: i64) needs { Native } {
+    // The self-check never goes online.
+    if s.sandbox { return }
+    if s.news.asking {
+        let bytes = Vec.filled<u8>(32u64, 0u8)
+        let n = Native.latest(mut bytes)
+        if n >= 0 { heard_latest(mut s, std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "", now) }
+    } else if time_to_ask(s, now) {
+        s.news.asking = true
+        Native.ask_latest(LATEST_URL)
+    }
+}

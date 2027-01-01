@@ -1,0 +1,167 @@
+# Started by hand on main. Builds the version that package.blood names, runs it on four kinds of Mac and two of Linux,
+# records on GitHub which commit it came from, and drafts a release. Nothing is public until a person publishes the
+# draft, which also makes the tag. After that the Homebrew tap updates itself.
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency: release
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the version, which must be new
+        id: version
+        run: |
+          VERSION=$(sed -n 's/^ *version: "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' package.blood)
+          [ -n "$VERSION" ] || { echo "package.blood has no version of three numbers"; exit 1; }
+          TAGS=$(git ls-remote --tags origin "v$VERSION")
+          [ -z "$TAGS" ] || { echo "$VERSION is already published"; exit 1; }
+          ./scripts/release-notes.sh "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - name: Get Blood
+        run: ./scripts/get-blood.sh "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood check
+      # Most commits are not checked when they are pushed, so everything is checked here.
+      - run: blood lint --dead
+      - run: python3 -B scripts/sizes.py
+      - run: blood test
+      - run: cd extensions && blood check && blood test
+      - run: python3 -B scripts/texts.py check
+      - run: ./tests/native/run.sh
+      - name: Build and pack the app for each kind of Mac
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir out
+          ./scripts/release-notes.sh "$VERSION" > out/notes.md
+          for KIND in arm64:apple-silicon x86_64:intel; do
+            ARCH=${KIND%:*} ZIP="out/Bloodcast-$VERSION-${KIND#*:}.zip" APP="$RUNNER_TEMP/${KIND%:*}/Bloodcast.app"
+            ./scripts/make-app.sh "$ARCH"
+            # Extended attributes would become extra files in the zip, which break the signature for some unpackers.
+            ditto -c -k --norsrc --noextattr --keepParent dist/Bloodcast.app "$ZIP"
+            unzip -q "$ZIP" -d "$RUNNER_TEMP/$ARCH"
+            codesign --verify --strict "$APP"
+            plutil -extract CFBundleShortVersionString raw "$APP/Contents/Info.plist" | grep -Fx "$VERSION"
+            lipo -archs "$APP/Contents/MacOS/bloodcast" | grep -Fx "$ARCH"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: out
+          if-no-files-found: error
+          retention-days: 7
+
+  run:
+    needs: build
+    permissions: {}
+    # The app itself, on each kind of Mac it is for. It works on made-up data and reports what it finds.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel, macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+      - name: Run the self-check
+        run: |
+          case $(uname -m) in arm64) unzip -q Bloodcast-*-apple-silicon.zip ;; *) unzip -q Bloodcast-*-intel.zip ;; esac
+          codesign --verify --strict Bloodcast.app
+          mkdir home frames
+          echo "$(sw_vers -productVersion) on $(uname -m)"
+          HOME=$PWD/home CFFIXED_USER_HOME=$PWD/home BLOODCAST_VERIFY_DIR=$PWD/frames \
+            perl -e 'alarm 300; exec @ARGV' Bloodcast.app/Contents/MacOS/bloodcast
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: frames-${{ matrix.os }}
+          path: frames
+          retention-days: 7
+
+  linux:
+    needs: build
+    permissions:
+      contents: read
+    uses: ./.github/workflows/portable.yml
+
+  # The README and the guide show this version. If this fails, put the pictures that it leaves into docs/ and start again.
+  pictures:
+    needs: run
+    runs-on: macos-26
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: frames-macos-26
+          path: frames
+      - run: ./scripts/make-pictures.sh frames pictures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: pictures
+          path: pictures
+          retention-days: 7
+
+  # Only this job may write, and it runs nothing from the repository.
+  draft:
+    needs: [build, run, linux, pictures]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: linux
+      # A .deb, an .rpm and a .tar.gz for each of the two.
+      - run: |
+          find linux -type f -name "bloodcast-*-linux-*" -exec mv -t out {} +
+          [ "$(find out -name "*-linux-*" | wc -l)" = 6 ]
+          [ "$(find out -name "*.zip" | wc -l)" = 2 ]
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            out/*.zip
+            out/*-linux-*
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          # An older draft of the same version makes way. A published one stays, and the last command fails.
+          if [ "$(gh release view "v$VERSION" --json isDraft --jq .isDraft)" = true ]; then
+            gh release delete "v$VERSION" --yes
+          fi
+          gh release create "v$VERSION" out/*.zip out/*-linux-* --draft --target "$GITHUB_SHA" \
+            --title "Bloodcast $VERSION" --notes-file out/notes.md

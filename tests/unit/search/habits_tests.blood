@@ -1,0 +1,94 @@
+namespace bloodcast
+
+test "heat halves every two weeks" {
+    let habits: Vec<Habit> = []
+    note_use(mut habits, "app:a", 0)
+    note_use(mut habits, "app:a", 0)
+    assert heat_of(habits, "app:a", 0) == 2.0
+    assert heat_of(habits, "app:a", 1209600) == 1.0
+    assert heat_of(habits, "app:b", 0) == 0.0
+    assert habits.len() == 1u64
+}
+
+test "habits stay under their limit, and the most used stay" {
+    let now: i64 = 1800000000
+    let habits: Vec<Habit> = []
+    for _ in 0..10u64 { note_use(mut habits, "hot", now) }
+    for i in 0..500u64 { note_use(mut habits, "key $i", now) }
+    assert habits.len() == 400u64 && heat_of(habits, "hot", now) > 9.9
+    let text = ""
+    for i in 0..600u64 { text.push("key $i\t1\t$now\n") }
+    assert parse_habits(text).len() == 400u64
+}
+
+test "habits survive a save and skip damaged lines" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let habits: Vec<Habit> = []
+        note_use(mut habits, "app:/Applications/My App.app", 1700000000)
+        std.sys.Fs.make_dir_all(tester())?
+        assert save_habits(habits, ["app:x", "sys:Sleep"])
+        let bad: Vec<str> = []
+        let back = load_habits(mut bad)
+        assert back.len() == 1u64 && back[0u64].key == "app:/Applications/My App.app"
+        assert back[0u64].at == 1700000000 && back[0u64].heat == 1.0
+        let favs = load_favorites(mut bad)
+        assert favs.len() == 2u64 && favs[1u64] == "sys:Sleep"
+    }
+    assert parse_habits("junk\na\tx\t5\n\t1\t5\nok\t1.5\t9\n").len() == 1u64
+}
+
+test "habits are not said saved when the favorites could not be written" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        std.sys.Fs.write("${tester()}/favorites.txt", [0xFFu8, 0xFEu8])?
+        assert !save_habits([Habit { key: "app:a", heat: 1.0, at: 1 }], ["app:a"])
+    }
+}
+
+test "impossible times and heats cannot crash or stick" {
+    let now: i64 = 1800000000
+    let lowest = Habit { key: "a", heat: 1.0, at: -9223372036854775808 }
+    assert lowest.heat_at(now) == 0.0 && lowest.heat_at(9223372036854775807) == 0.0
+    assert parse_habits("a\t1\t-9223372036854775808\nb\t1e300\t5\nc\t-1\t5\nd\tnan\t5\n").len() == 0u64
+    let habits = parse_habits("future\t2\t9223372036854775807\n")
+    settle_habits(mut habits, now)
+    assert habits[0].at == now && habits[0].heat_at(now + 1209600) == 1.0
+}
+
+test "favorites ignore repeats and Windows line ends" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        std.sys.write_text("${tester()}/favorites.txt", "app:a\r\napp:b\r\napp:a\r\n\r\n")?
+        let bad: Vec<str> = []
+        assert load_favorites(mut bad) == ["app:a", "app:b"]
+    }
+}
+
+test "no habit lifts the start of a longer name over an exact name" {
+    // Exact names of system actions start 30 lower, and views 5 higher.
+    assert score("sleep", "Sleep") - 30 > score("sleep", "Sleeps") + 5 + habit_points(1000.0)
+}
+
+test "of two things used a lot, the one used more has more points" {
+    assert habit_points(20.0) > habit_points(8.0) + 5 && habit_points(1.0) > 14 && habit_points(0.0) == 0
+}
+
+test "what did not work is no habit" {
+    let s = State { now: 1000 }
+    note_use(mut s.habits, "sys:Keep Awake", 1000)
+    run_item(mut s, "sys:Keep Awake", .Carry(.KeepAwake(0)))
+    run_item(mut s, "sys:Pick Color", .Carry(.PickColor))
+    not_used(mut s)
+    not_used(mut s)
+    assert heat_of(s.habits, "sys:Pick Color", 1000) == 0.0 && heat_of(s.habits, "sys:Keep Awake", 1000) > 1.9
+}
+
+test "what did not work is no habit, and keeps the search open" {
+    let s = State { now: 1800000000, used: "app:a" }
+    note_use(mut s.habits, "app:a", s.now)
+    finish(mut s, false, "It is gone")
+    assert heat_of(s.habits, "app:a", s.now) == 0.0 && !s.want_hide && s.status == "It is gone" && s.status_bad
+}

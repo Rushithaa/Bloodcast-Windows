@@ -1,0 +1,161 @@
+namespace bloodcast
+
+/// The words `query` with one row under them.
+priv fn named_row(query: str, title: str, kind: Kind) -> State {
+    State { query: query.clone(), results: [ResultItem { key: "it", title: title.clone(), kind, payload: "" }] }
+}
+
+/// What is painted of the ending: where it begins and ends, and its words.
+priv fn painted(s: State) -> Option<(f32, f32, str)> {
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let decl = w.slab.v.decl
+    if decl.paint_texts.len() == 0u64 { return .None }
+    let at = decl.paint_texts[0u64]
+    let from = at.byte_off.to_u64()
+    .Some((at.x, at.x + at.w, std.text.from_utf8_lossy(decl.bytes[from..from + at.byte_len.to_u64()])))
+}
+
+test "a name is finished when it begins with what is typed" {
+    for (typed, title, rest) in [("saf", "Safari", "ari"), ("SAF", "Safari", "ari"), ("safari", "Safari Technology Preview", " Technology Preview"), ("system ", "System Settings", "Settings")] {
+        assert rest_of_name(typed, title) == rest
+    }
+    for (typed, title) in [("tech", "Safari Technology Preview"), ("saf ", "Safari"), (" saf", "Safari"), ("", "Safari"), ("safari", "Safari"), ("safaris", "Safari")] {
+        assert rest_of_name(typed, title) == ""
+    }
+}
+
+test "accents and marks that nobody sees do not stand in the way" {
+    for typed in ["cafe", "café", "cafe\u{301}"] {
+        assert rest_of_name(typed, "Café Noir") == " Noir" && rest_of_name(typed, "Cafe\u{301} Noir") == " Noir"
+    }
+    assert rest_of_name("wh", "\u{200E}WhatsApp") == "atsApp" && rest_of_name("whatsapp", "WhatsApp\u{200E}") == ""
+}
+
+test "only what has a name is finished" {
+    for kind in [Kind.App, .Command, .System, .Setting, .Snippet, .File, .Bookmark, .Project, .Window, .MenuItem, .Process, .Note] {
+        assert ending(named_row("no", "Notes", kind)) == "tes"
+    }
+    for kind in [Kind.Calculator, .Currency, .Clipboard, .Fallback, .Printed, .Emoji, .Meaning, .Timer] {
+        assert ending(named_row("no", "Notes", kind)) == ""
+    }
+}
+
+test "nothing is finished while something else has the keys" {
+    let put: [fn(mut State); 9] = [
+        |mut s| s.composing = true, |mut s| s.caret_inside = true, |mut s| s.pointer.moved = true, |mut s| s.menu.open = true
+        |mut s| s.setup.on = true, |mut s| s.mode = .Emoji, |mut s| s.mode = .Screenshots, |mut s| s.tongue.right = true, |mut s| s.results = []
+    ]
+    for how in put {
+        let s = named_row("no", "Notes", .App)
+        assert ending(s) == "tes"
+        how(mut s)
+        assert ending(s) == ""
+    }
+}
+
+test "words from right to left are not finished" {
+    assert ending(named_row("של", "שלום", .App)) == "" && ending(named_row("ab", "abשלום", .App)) == ""
+}
+
+test "the ending goes with the keys through the list and not with the pointer" {
+    let s = State { os: .Mac, apps: [AppEntry { name: "Safari", path: "/Applications/Safari.app" }, AppEntry { name: "Safari Technology Preview", path: "/Applications/Preview.app" }] }
+    update(mut s, .SetQuery("saf"))
+    assert ending(s) == "ari"
+    update(mut s, .Move(1))
+    assert ending(s) == "ari Technology Preview"
+    s.pointer.moved = true
+    assert ending(s) == ""
+    update(mut s, .Move(-1))
+    assert ending(s) == "ari"
+}
+
+test "no letter moves while a name is typed" {
+    let ends: Vec<f32> = []
+    for typed in ["S", "Sa", "Saf"] {
+        let .Some(shown) = painted(named_row(typed, "Safari", .App)) else { assert false }
+        assert "$typed${shown.2}" == "Safari"
+        // The letter stands where it will stand in the field.
+        let whole = letters_of("Safari")
+        assert std.f32.abs(shown.0 - (TITLE_X - INSET + LEAD_OUT) - whole[typed.len()].1) < 0.5
+        ends.push(shown.0)
+    }
+    assert ends[0u64] < ends[1u64] && ends[1u64] < ends[2u64]
+}
+
+test "the ending stays inside the field" {
+    let long = "no${" long name".repeat(30u64)}"
+    let s = named_row("no", long, .App)
+    let .Some(alone) = painted(s) else { assert false }
+    assert alone.2.ends_with("…") && alone.1 <= WIN_W - INSET
+    // With the button that narrows the search there is less room.
+    s.narrow.shown = true
+    let .Some(beside) = painted(s) else { assert false }
+    assert beside.2.ends_with("…") && beside.1 < alone.1 - 30.0
+    assert painted(named_row("m".repeat(41u64), "${"m".repeat(41u64)}ore", .App)) is .None
+}
+
+test "an ending is typed like any other text" {
+    let s = State { os: .Mac, apps: [AppEntry { name: "Safari", path: "/Applications/Safari.app" }] }
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, on_msg)
+    w.input_with(mut s, ui.Input.Commit { text: "saf" }, draw, on_msg)
+    let field = w.rect_of(search_id()) ?? ui.Rect.zero()
+    assert s.query == "saf" && ending(s) == "ari" && field.w > 0.0
+    let right = ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: ui.engine.HOST_KEY_RIGHT, ..no_event() }
+    // Held down, or with another key, it only moves the cursor.
+    for mods in [ui.engine.MOD_REPEAT, 1u32, 2u32, 4u32, 8u32] { assert !takes_ending(mut w, mut s, ui.engine.HostEvent { mods, ..right }) }
+    w.input_with(mut s, ui.Input.Key { key: .Left, mods: ui.Mods {} }, draw, on_msg)
+    assert !takes_ending(mut w, mut s, right) && s.caret_inside && ending(s) == "" && s.query == "saf"
+    w.input_with(mut s, ui.Input.Key { key: .Right, mods: ui.Mods {} }, draw, on_msg)
+    assert takes_ending(mut w, mut s, right) && !takes_ending(mut w, mut s, right)
+    assert s.query == "safari" && ending(s) == "" && s.results[s.sel].title == "Safari"
+    // The two arrows are still heard once each.
+    s.results = [ResultItem { key: "a", title: "A", kind: .App, payload: "" }, ResultItem { key: "b", title: "B", kind: .App, payload: "" }, ResultItem { key: "c", title: "C", kind: .App, payload: "" }]
+    w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw, on_msg)
+    assert s.sel == 1u64
+    w.input_with(mut s, ui.Input.Key { key: .Up, mods: ui.Mods {} }, draw, on_msg)
+    assert s.sel == 0u64
+}
+
+test "the mouse takes the ending away at once, and only once" {
+    let s = named_row("saf", "Safari", .App)
+    point_at(mut s, 100.0, 100.0, .Some(0u64))
+    s.dirty = false
+    point_at(mut s, 120.0, 100.0, .Some(0u64))
+    assert s.dirty && ending(s) == ""
+    s.dirty = false
+    point_at(mut s, 140.0, 100.0, .None)
+    assert !s.dirty
+}
+
+test "taking the name of a row keeps that row" {
+    let s = State { os: .Mac, home: "/Users/me", apps: [AppEntry { name: "Notes", path: "/Applications/Notes.app" }] }
+    s.commands = [CommandEntry { name: "Notes", kind: "url", value: "https://example.com" }]
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, on_msg)
+    w.input_with(mut s, ui.Input.Commit { text: "not" }, draw, on_msg)
+    assert s.results.len() > 1u64 && s.results[1].title == "Notes"
+    w.input_with(mut s, ui.Input.Key { key: .Down, mods: ui.Mods {} }, draw, on_msg)
+    let held = s.results[s.sel].key.clone()
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    assert held != s.results[0].key && takes_ending(mut w, mut s, ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: ui.engine.HOST_KEY_RIGHT, ..no_event() })
+    assert s.query == "notes" && s.sel > 0u64 && s.results[s.sel].key == held
+}
+
+test "Right types nothing that had no room to be seen" {
+    let typed = "m".repeat(40u64)
+    let s = named_row(typed, "${typed}ore", .App)
+    s.narrow.shown = true
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    // How wide a letter is depends on the measure of the test.
+    let shown = w.slab.v.decl.paint_texts.len() > 0u64
+    assert takes_ending(mut w, mut s, ui.engine.HostEvent { kind: ui.engine.EV_KEY, a: ui.engine.HOST_KEY_RIGHT, ..no_event() }) == shown
+}

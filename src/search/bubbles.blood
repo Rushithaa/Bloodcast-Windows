@@ -1,0 +1,118 @@
+/// Some views as bubbles beside the bar, for those who chose that in Settings. They take their room from the bar, so that all
+/// of it is as wide as the window. As soon as there is something to show they melt into the bar, and then it unfolds.
+/// `native/mac/glass.m` lays their glass where it is here.
+namespace bloodcast
+
+priv const BUBBLE_GAP: f32 = 8.0
+/// From one bubble to the next.
+const BUBBLE_STEP: f32 = HEADER_H + BUBBLE_GAP
+/// The part of the way in which they melt. Then all of it is one bar.
+const MELT: f32 = 0.36
+/// Longer than `UNFOLD`, as it is two steps.
+const MELT_AND_UNFOLD: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.40, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.36, bounce: 0.0 } }
+/// How far they melt together on the way, for the glass, see `necks_of`.
+priv const NECK: f32 = 26.0
+
+fn melted_id() -> ui.Id { ui.key("root").child("melted") }
+
+fn wants_bubbles(s: State) -> bool { wants_bar(s) && s.prefs.bar == "bubbles" }
+
+fn bubbles_of(s: State) -> u64 { if wants_bubbles(s) { s.prefs.bubbles.len() } else { 0u64 } }
+
+/// How wide the bar is beside its bubbles.
+fn bar_w(s: State) -> f32 { WIN_W - bubbles_of(s).to_f32() * BUBBLE_STEP }
+
+/// What the field leaves free for them. Once something is typed it has all of its room at once, and what stands at its end is at
+/// its place.
+fn beside_bar(s: State) -> f32 { if is_bar(s) { WIN_W - bar_w(s) } else { 0.0 } }
+
+/// Where bubble `i` begins and how wide it is. It melts by growing toward the bar: once it reaches the middle of what is before
+/// it, no dent is left between them.
+fn bubble_box(s: State, i: u64, melted: f32) -> (f32, f32) {
+    let by = BUBBLE_STEP * melted
+    (bar_w(s) + i.to_f32() * BUBBLE_STEP + BUBBLE_GAP - by, HEADER_H + by)
+}
+
+/// The bubble at `x`, while they are there.
+fn bubble_at(s: State, x: f32) -> Option<u64> {
+    if !is_bar(s) { return .None }
+    for i in 0..bubbles_of(s) {
+        let b = bubble_box(s, i, 0.0)
+        if x >= b.0 && x < b.0 + b.1 { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether something of a bubble can be seen at `x`. While they melt a click there does nothing any more: it neither opens a view
+/// in place of what was just typed, nor drags the window.
+fn on_bubble(s: State, w: ui.Scene<Msg>, x: f32) -> bool {
+    if bubble_at(s, x) is .Some(_) { return true }
+    let melted = melted_now(w)
+    if melted >= 1.0 { return false }
+    for i in 0..bubbles_of(s) {
+        let b = bubble_box(s, i, melted)
+        if x >= b.0 && x < b.0 + b.1 { return true }
+    }
+    false
+}
+
+fn melted_now(w: ui.Scene<Msg>) -> f32 { (w.rect_of(melted_id()) ?? ui.Rect { w: OPENED_W, ..ui.Rect.zero() }).w / OPENED_W }
+
+/// For `sync_glass`: how wide the bar is, how far its glass and that of the bubbles melt into each other, and where each bubble
+/// begins and how wide it is. None of them is there once they are one bar.
+fn necks_of(s: State, w: ui.Scene<Msg>) -> Vec<f32> {
+    let melted = melted_now(w)
+    if bubbles_of(s) == 0u64 || melted >= 1.0 { return [WIN_W, 0.0] }
+    let out: Vec<f32> = [bar_w(s), NECK * std.f32.min(1.0, melted * 3.0)]
+    for i in 0..bubbles_of(s) {
+        let b = bubble_box(s, i, melted)
+        out.push(b.0)
+        out.push(b.1)
+    }
+    out
+}
+
+fn bubble_art(m: Mode) -> ArtSpec { ArtSpec { size: 24.0, ..glyph(m.symbol(), 20.0, INK_SOFT) } }
+
+fn draw_bubbles(s: State, mut v: ui.View<Msg>, melted: f32) {
+    v.spacer("melted", .Fixed { pt: OPENED_W * melted }, .Fixed { pt: 0.0 })
+    let n = bubbles_of(s)
+    // Its sign goes at once, or it would stand on the bar for a moment.
+    let left = 1.0 - melted * 3.0
+    if n == 0u64 || left <= 0.0 { return }
+    let base = ground(s)
+    let clear = ui.Color.clear()
+    let sign = v.style(ui.Style { opacity: left })
+    let press = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(wash(base, 0.024, 0.05)), pressed_bg: .Some(press_ink(base)), color: .Some(clear), radius: HEADER_H / 2.0, opacity: left })
+    v.row("bubbles", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, gap: BUBBLE_GAP, justify: .End }) { mut v =>
+        for i in 0..n {
+            v.stack("bubble_$i", ui.Box { w: .Fixed { pt: HEADER_H }, h: .Fill }) { mut v =>
+                v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v => icon(mut v, s, "ic", bubble_art(s.prefs.bubbles[i]), sign) }
+                if is_bar(s) { v.button_box("press", s.tongue.say(s.prefs.bubbles[i].title()), .Fill, .Fill, press, .SetMode(s.prefs.bubbles[i])) }
+            }
+        }
+    }
+}
+
+/// What stands in the empty field: the name of the bubble under the pointer, and in a bar that is too short for the rest only a word.
+fn bar_hint(s: State, mut v: ui.View<Msg>, font: ui.Font) -> str {
+    let hint = said_field_hint(s)
+    if bubbles_of(s) == 0u64 || !is_bar(s) { return hint }
+    for i in 0..bubbles_of(s) {
+        if v.is_hovered(ui.key("root").child("bubbles").child("bubble_$i").child("press")) { return s.tongue.say(s.prefs.bubbles[i].title()) }
+    }
+    if v.measure_text(hint, font) <= bar_w(s) - TITLE_X - INSET { hint } else { s.tongue.say("Search") }
+}
+
+/// What shows on a held bubble, and on everything else that can be pressed. A control with a hover wash uses the next stronger shade.
+fn press_ink(base: Ground) -> ui.Color { wash(base, 0.060, 0.10) }
+
+/// Where the round button of `more_button` is pressed: the whole end of the row or tile, though only the circle shows it.
+fn more_press(mut v: ui.View<Msg>, s: State, w: f32, end: f32, unseen: ui.StyleId, circle: ui.StyleId) {
+    v.row("more", ui.Box { w: .Fixed { pt: w }, h: .Fill, align: .Center, style: unseen }) { mut v =>
+        v.on_click(.OpenActions)
+        v.describe(0u8, s.tongue.say("Actions"))
+        v.spacer("before", .Fixed { pt: w - MORE_D - end }, .Fixed { pt: MORE_D })
+        v.rect("circle", ui.Box { w: .Fixed { pt: MORE_D }, h: .Fixed { pt: MORE_D }, style: circle })
+    }
+}

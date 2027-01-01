@@ -1,0 +1,151 @@
+/// What the search field says: its hint while it is empty, and in the same ink the rest of the selected name behind what is
+/// typed.
+namespace bloodcast
+
+/// Where the words of the field begin in its row, after the sign of the view.
+priv const FIELD_X: f32 = TITLE_X - INSET + LEAD_OUT
+/// The height of the field, as `draw` has it.
+priv const SEARCH_FIELD_H: f32 = 26.0
+/// The cursor at the end of the field needs this much.
+priv const SEARCH_CARET_W: f32 = 1.5
+/// A name that has to be cut to less than this says nothing.
+priv const LEAST_ENDING: f32 = 40.0
+/// Nobody types more of a name than this, in bytes, and behind longer words there is no room for the rest.
+priv const LONGEST_START: u64 = 40
+
+/// What the empty search field says.
+pub fn field_hint(s: State) -> str {
+    if s.mode is .Market && s.market.review is .Some(_) { return "Extensions" }
+    if is_asking(s) { return asking_hint(s) }
+    if is_showing(s) { return s.showing.shell.name.clone() }
+    if extension_page(s) { return s.extending.view.page.title.clone() }
+    if is_reading(s) { return "What’s New" }
+    if s.mode is .Use { return use_hint(s) }
+    if s.mode is .Screenshots && (s.look.no_reader || !s.prefs.read_screenshots) { return "Find screenshots by name or day" }
+    if s.mode is .Menus && s.front_app.len() > 0u64 { "Find a menu item of ${s.front_app}" } else if s.mode is .Extension { extension_hint(s) } else if looks_inside(s) { "Look Inside Files" } else { s.mode.hint() }
+}
+
+/// The same in the user's language. An extension and a command of the user's speak for themselves.
+pub fn said_field_hint(s: State) -> str {
+    let hint = field_hint(s)
+    if !is_asking(s) && (is_extending(s) || is_showing(s)) { hint } else { s.tongue.say(hint) }
+}
+
+/// What comes after `typed` in `title`, or `""` when it does not begin with that. Capitals and accents do not count, and
+/// neither do marks that nobody sees.
+pub fn rest_of_name(typed: str, title: str) -> str {
+    let end = met_until(typed, title, 0u64)
+    if end == 0u64 { return "" }
+    let rest = title[end..].clone()
+    if plain(rest).trim().len() == 0u64 { "" } else { rest }
+}
+
+/// Where `typed` ends in `title` when it begins at `from`, or `from` when something else stands there.
+pub fn met_until(typed: str, title: str, from: u64) -> u64 {
+    let want = plain(typed)
+    let met: u64 = 0
+    let at = from
+    while met < want.len() {
+        if at >= title.len() { return from }
+        let next = std.text.next_grapheme(title, at)
+        let letter = plain(title[at..next].clone())
+        if letter.len() > want.len() - met { return from }
+        for i in 0..letter.len() { if ascii_lower(letter.byte(i)) != ascii_lower(want.byte(met + i)) { return from } }
+        met += letter.len()
+        at = next
+    }
+    at
+}
+
+/// The rest of the selected name, while the cursor is behind what is typed. Return does what it says either way. A row that
+/// only the pointer lies on is not finished, or the field would change with every move of the hand.
+pub fn ending(s: State) -> str {
+    if s.query.len() == 0u64 || s.query.len() > LONGEST_START || s.composing || s.caret_inside || s.pointer.moved || s.setup.on || s.menu.open || is_busy(s) { return "" }
+    // Among pictures the arrows go sideways. A window that is turned round moves its field by the typed words alone.
+    if is_grid(s) || s.tongue.right || is_typing_line(s) { return "" }
+    let .Some(item) = s.results.get_view(s.sel) else { return "" }
+    // An answer or a copy has no name that one would type, and a search elsewhere is about what is typed.
+    if item.kind is .Calculator | .Currency | .Clipboard | .Fallback | .Printed | .Emoji | .Meaning | .Timer { return "" }
+    let rest = rest_of_name(s.query, said_title(s, item))
+    if is_rtl(s.query) || is_rtl(rest) { "" } else { rest }
+}
+
+/// How much of the row is taken after the field: what goes on in the view, and the button that narrows it.
+priv fn beside_words(mut v: ui.View<Msg>, s: State) -> f32 {
+    let out: f32 = 0.0
+    let hint = said_view_hint(s)
+    if s.waits.slow { out += 10.0 + RING_D } else if hint.len() > 0u64 { out += 10.0 + v.measure_text(hint, ui.Font.sized(12.0, TYPE_NOTE)) }
+    if has_filter(s) { out += 10.0 + filter_w(mut v, s) }
+    out
+}
+
+/// Paints it on the row of the field, before anything else is in there. It is no control and VoiceOver does not see it: the
+/// selected row is read out already.
+fn draw_ending(mut v: ui.View<Msg>, s: State, font: ui.Font, ink: ui.Color) {
+    let rest = ending(s)
+    if rest.len() == 0u64 { return }
+    let wide = v.measure_text(rest, font)
+    // Not where the typed words end, but where these letters stand in the whole name: the letter before them decides how
+    // close they are, and nothing moves when they are typed.
+    let x = v.measure_text("${s.query}$rest", font) - wide
+    let room = WIN_W - (INSET - LEAD_OUT) - INSET - FIELD_X - beside_words(mut v, s) - x - SEARCH_CARET_W
+    if room <= 0.0 || (wide > room && room < LEAST_ENDING) { return }
+    let _ = v.paint_text(fit(mut v, rest, font, room), ui.PaintText { at: ui.Rect.new(FIELD_X + x, 0.0, room, SEARCH_FIELD_H), color: ink, font, pin_y: .Center })
+}
+
+/// Note what only the scene knows: whether an input method is at work, and whether the cursor is somewhere else than at the
+/// end of the words or marks some of them.
+fn mind_caret(w: ui.Scene<Msg>, mut s: State) {
+    let composing = w.eph.preedit is .Some(_)
+    if secret_question(s) { s.extending.view.caret = if w.eph.caret is .Some(c) { c.at.to_u64() / 3u64 } else { std.text.char_count(s.query) } }
+    let marks = if w.eph.selection is .Some(m) { m.field == search_id() && m.anchor != m.head } else { false }
+    let before = if w.eph.caret is .Some(c) { c.field == search_id() && c.at.to_u64() < s.query.len() } else { false }
+    let inside = marks || before
+    if composing == s.composing && inside == s.caret_inside { return }
+    s.composing = composing
+    s.caret_inside = inside
+    s.dirty = true
+}
+
+/// Right types the rest of the name when the cursor is at the end, where this key does nothing else. Held down it only
+/// goes there: `mods` tells that too.
+fn takes_ending(mut w: ui.Scene<Msg>, mut s: State, e: ui.engine.HostEvent) -> bool {
+    if e.kind != ui.engine.EV_KEY || e.a != ui.engine.HOST_KEY_RIGHT || e.mods != 0u32 { return false }
+    // An event just before this one may have moved the cursor.
+    mind_caret(w, mut s)
+    let rest = ending(s)
+    if rest.len() == 0u64 { return false }
+    // Nobody saw it when there was no room. Nothing else is painted like that.
+    if (if w.staged { w.draft.decl.paint_texts.len() } else { w.slab.v.decl.paint_texts.len() }) == 0u64 { return false }
+    let held = s.results.get_cloned(s.sel)
+    w.input_with(mut s, ui.Input.Commit { text: rest }, draw, on_msg)
+    // It was the name of this one, and another can stand above it now.
+    if held is .Some(item) { let _ = follow(mut s, item) }
+    s.dirty = true
+    true
+}
+
+/// Paint that. The ring that says that something is on its way comes in softly, and nothing else moves for it.
+fn draw_view_hint(s: State, mut v: ui.View<Msg>, font: ui.Font, ink: ui.Color) {
+    let come = std.f32.max(0.0, std.f32.min(1.0, v.spring("waits_${s.shows}", if s.waits.slow { 1.0 } else { 0.0 }, ui.motion.SWIFT)))
+    if s.waits.slow {
+        ring(mut v, "ring", 0.0, 0.0, ink, come)
+        return
+    }
+    let hint = said_view_hint(s)
+    if hint.len() > 0u64 { v.text("hint", fit(mut v, hint, font, WORD_ROOM), v.style(ui.Style { font, color: .Some(ink) })) }
+}
+
+/// The same in the user's language, or else where in a long list one is.
+fn said_view_hint(s: State) -> str {
+    let hint = view_hint(s)
+    if hint.len() > 0u64 { s.tongue.say(hint) } else { scrolled_place(s) }
+}
+
+/// What goes on in a view, beside the search field.
+pub fn view_hint(s: State) -> str {
+    if s.mode is .Clipboard && s.paused { return "Paused" }
+    if s.mode is .Emoji && s.emoji.no_font { return "No font for emoji" }
+    if s.mode is .Screenshots && s.look.unread > 0u64 { return if s.look.slow { "Getting ready to read text" } else { "Reading text, ${s.look.unread} left" } }
+    ""
+}

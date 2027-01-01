@@ -1,0 +1,28 @@
+/// ⌘ or Ctrl held down for a moment tells which number runs which result.
+namespace bloodcast
+
+/// Longer than anybody holds it for a shortcut that they know.
+priv const HELD_NS: u64 = 350000000
+
+@derive(Copy)
+pub struct Numbers {
+    /// When it went down, or 0.
+    pub since: u64 = 0
+    /// It was for a shortcut, and tells nothing until it is let go.
+    pub spent: bool = false
+    pub tells: bool = false
+}
+
+/// Note that the key is down or not, and whether any other was pressed since the last time.
+fn mind_held(mut s: State, down: bool, pressed: bool, now: u64) {
+    let was = s.waits.numbers
+    let is = if !down { Numbers {} } else if was.spent || pressed { Numbers { since: now, spent: true } } else if was.since == 0u64 { Numbers { since: now } } else { Numbers { tells: was.tells || now - was.since >= HELD_NS, ..was } }
+    s.waits.numbers = is
+    if is.tells != was.tells { s.dirty = true }
+}
+
+/// Whether that has to be looked at again soon.
+pub fn minds_held(s: State) -> bool { s.waits.numbers.since > 0u64 && !s.waits.numbers.spent && !s.waits.numbers.tells }
+
+/// The keys that run row `i`, while they are told.
+fn number_keys(s: State, i: u64) -> Vec<str> { if s.waits.numbers.tells && i < 9u64 && !s.menu.open && !is_grid(s) { s.os.keys("⌘${i + 1u64}") } else { [] } }

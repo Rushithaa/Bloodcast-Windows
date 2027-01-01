@@ -1,0 +1,392 @@
+/// Texts that take something from the user before they are used: a link, a snippet or a command with places to fill
+/// in, and a copy that needs a name to become a snippet. The palette asks one question after another.
+namespace bloodcast
+
+/// What becomes of a text once it is filled in.
+@derive(Copy, Eq, Show)
+pub enum Then {
+    Open
+    Paste
+    Copy
+    Run
+    /// Keep it as a snippet or as a link, under the name that was asked for.
+    Save
+    SaveLink
+    SaveCommand
+    MakeScript
+    /// Keep it as a note, or add it to the one in the file that `text` names.
+    SaveNote
+    /// Give the file at `text` another name, or put it or a copy of it into another folder.
+    Rename
+    MoveTo
+    CopyTo
+    /// Keep the answers as settings of an extension.
+    SetUp
+    /// Let an extension contact what it asked for (permits.blood).
+    Permit
+}
+
+@derive(Eq)
+pub struct Template {
+    pub name: str = ""
+    pub text: str = ""
+    pub into: Into = .Link
+    pub then: Then = .Open
+    /// What the user has said so far, by the key of its question.
+    pub answers: Vec<(str, str)> = []
+    /// For a command: what becomes of what it prints, and whether to ask before it runs.
+    pub printed: Printed = .Dropped
+    pub confirm: bool = false
+    /// For a script: what it asks for, which goes behind `text` instead of into it.
+    pub asks: Vec<ScriptAsk> = []
+}
+
+/// The questions that a template waits for. The one to ask now has as many before it as there are answers.
+@derive(Eq)
+pub struct Asking {
+    pub what: Template = Template {}
+    pub questions: Vec<Question> = []
+    /// What stood at the questions that Shift+Tab went back from, by their keys.
+    pub left: Vec<(str, str)> = []
+    /// What stands in the field at first.
+    pub start: str = ""
+    /// It is about the settings of an extension that were opened to look at them: what it may use stands below.
+    pub shows: bool = false
+    /// How often it used that, once it is read (used.blood).
+    pub used: Option<Vec<Used>> = Option.None
+}
+
+pub fn is_asking(s: State) -> bool { s.asking.questions.len() > 0u64 }
+
+/// The question on screen. Only while there is one.
+fn question(s: State) -> Question { s.asking.questions[s.asking.what.answers.len()].clone() }
+
+priv fn is_last(s: State) -> bool { s.asking.what.answers.len() + 1u64 == s.asking.questions.len() }
+
+/// What to do with `t` now: ask, look something up and go on, or do it.
+pub fn begin(t: Template, snippets: Vec<SnippetEntry>, home: str) -> Action {
+    let questions = questions_of(pieces_of(t.text, snippets))
+    if questions.len() > 0u64 { .Ask(Asking { what: t.clone(), questions }) } else { conclude(t, snippets, home) }
+}
+
+/// What to do with `t` when all its questions are answered.
+pub fn conclude(t: Template, snippets: Vec<SnippetEntry>, home: str) -> Action {
+    if t.then is .Save { return .SaveSnippet { name: told(t, "name"), text: if t.text.len() > 0u64 { t.text.clone() } else { told(t, "text") } } }
+    if t.then is .SaveLink { return .SaveLink { name: told(t, "name"), link: if t.text.len() > 0u64 { t.text.clone() } else { told(t, "address") } } }
+    if t.then is .SaveCommand { return .SaveCommand { name: told(t, "name"), line: t.text.clone() } }
+    if t.then is .SaveNote { return .SaveNote { text: told(t, "text"), to: t.text.clone(), stay: true } }
+    if t.then is .Rename { return filing_of(t.then, t.text, told(t, "name")) }
+    if t.then is .MoveTo | .CopyTo { return filing_of(t.then, t.text, told(t, "folder")) }
+    if t.asks.len() > 0u64 { return .RunShell(Shell { name: t.name.clone(), command: with_answers(t.text, t.asks, t.answers), users: true, printed: t.printed }) }
+    if t.then is .MakeScript { return .MakeScript(told(t, "name")) }
+    let pieces = pieces_of(t.text, snippets)
+    if needs_now(pieces) { return .Fill(t.clone()) }
+    use_filled(t, fill_in(pieces, Given { answers: t.answers.clone() }, t.into).text, home)
+}
+
+/// Do with `text` what `t` is for.
+pub fn use_filled(t: Template, text: str, home: str) -> Action {
+    match t.then {
+        .Open => .Open(open_target(text, home))
+        .Paste => .Paste(text.clone())
+        .Copy => .Copy(if t.into is .Link | .Path { open_target(text, home) } else { text.clone() })
+        .Run => .RunShell(Shell { name: t.name.clone(), command: text.clone(), users: true, printed: t.printed })
+        .Save | .SaveLink | .SaveCommand | .MakeScript | .SaveNote | .Rename | .MoveTo | .CopyTo | .SetUp | .Permit => .None
+    }
+}
+
+/// The answer to the question called `key`.
+priv fn told(t: Template, key: str) -> str { if t.answers.find_index(|a| a.0 == key) is .Some(at) { t.answers[at].1.clone() } else { "" } }
+
+/// The template of a line of `commands.tsv`.
+pub fn command_template(c: CommandEntry) -> Template {
+    let confirm = c.has("confirm")
+    if c.kind == "shell" { return Template { name: c.name.clone(), text: c.value.clone(), into: .Shell, then: .Run, printed: if c.has("show") { .Shown } else if c.has("copy") { .Copied } else if c.has("tell") { .Told } else { .Dropped }, confirm } }
+    let path = c.value.starts_with("/") || c.value.starts_with("~")
+    Template { name: c.name.clone(), text: c.value.clone(), into: if path { .Path } else { .Link }, then: .Open, confirm }
+}
+
+/// Ask for a name for `text`, to keep it as a snippet. What was copied is pasted as it is, even with {date} in it.
+pub fn ask_name(text: str) -> Action {
+    .Ask(Asking { what: Template { name: "Save as Snippet", text: as_written(text), into: .Text, then: .Save }, questions: [Question { key: "name", name: "name" }] })
+}
+
+/// Ask for a new snippet's name and text.
+pub fn ask_snippet() -> Action {
+    .Ask(Asking { what: Template { name: "New Snippet", into: .Text, then: .Save }, questions: [Question { key: "name", name: "name" }, Question { key: "text", name: "text" }] })
+}
+
+/// Ask for a new script's name.
+pub fn ask_script() -> Action { .Ask(Asking { what: Template { name: "New Script", then: .MakeScript }, questions: [Question { key: "name", name: "name" }] }) }
+
+/// Ask for a new link's name, and for its address unless it is `link`.
+pub fn ask_link(link: str) -> Action {
+    let questions: Vec<Question> = [Question { key: "name", name: "name" }]
+    if link.len() == 0u64 { questions.push(Question { key: "address", name: "address" }) }
+    .Ask(Asking { what: Template { name: if link.len() == 0u64 { "New Link" } else { "Save as Link" }, text: as_written(link), then: .SaveLink }, questions })
+}
+
+/// Offer to begin what `typed` asks for by its name: `new snippet hello`.
+pub fn add_begun(mut out: Vec<ResultItem>, s: State, typed: str, score: i64) {
+    let words = said_words(typed)
+    let lead = led_by(words, 0u64, "create a new|make a new|add a new|create new|create a|make a|add a|take a|write a|create|make|new")
+    if lead == 0u64 || words.len() <= lead { return }
+    let begun = match words[lead].lower() {
+        "snippet" if s.prefs.snippets => ask_snippet()
+        "link" | "quicklink" if s.prefs.commands => ask_link("")
+        "script" if s.prefs.commands => ask_script()
+        "note" if s.prefs.notes => ask_note("", "")
+        _ => return
+    }
+    if begun is .Ask(a) {
+        let name = std.text.join([words[i].clone() for i in lead + 1u64..words.len()], " ")
+        // Without a name, "new link" finds New Link itself. With text behind it a note is saved at once.
+        if name.len() == 0u64 && out.any(|r| r.title == a.what.name) || name.len() > 0u64 && eq_ci(words[lead], "note") { return }
+        out.push(ResultItem { kind: .Command, title: a.what.name.clone(), note: name.clone(), payload: "note", action: .Ask(Asking { start: name, ..a.clone() }), score })
+    }
+}
+
+/// The same action, but copying what it would paste, open or run. `None` when there is nothing to copy.
+pub fn copying(act: Action) -> Action {
+    match act {
+        .PastePicture(id) | .CopyPicture(id) => .CopyPicture(id)
+        .PasteFile(paths) | .CopyFile(paths) => .CopyFile(paths.clone())
+        .PasteStyled { style, text } | .CopyStyled { style, text } => .CopyStyled { style, text: text.clone() }
+        .Paste(text) | .Copy(text) => .Copy(text.clone())
+        .Fill(t) => .Fill(Template { name: t.name.clone(), text: t.text.clone(), into: t.into, then: .Copy, answers: t.answers.clone() })
+        .Ask(a) => if a.what.then is .Paste | .Copy { .Ask(Asking { what: Template { name: a.what.name.clone(), text: a.what.text.clone(), into: a.what.into, then: .Copy }, questions: a.questions.clone() }) } else { .None }
+        _ => .None
+    }
+}
+
+/// Whether `act` ends with pasting.
+pub fn pastes_with(act: Action) -> bool {
+    match act {
+        .Paste(_) | .PastePicture(_) | .PasteStyled { .. } => true
+        .Fill(t) => t.then is .Paste
+        .Ask(a) => a.what.then is .Paste
+        _ => false
+    }
+}
+
+/// What to say after the choice called `label` copied something.
+pub fn copied_note(label: str) -> str {
+    let what = std.text.strip_prefix(label, "Copy ") ?? ""
+    if what == "" || what == "As" { "Copied" } else if what == "All" { "Everything copied" } else { "$what copied" }
+}
+
+/// What the row with `answer` does: go to the next question, or after the last one what all of this is for.
+pub fn answered(s: State, answer: str) -> Action {
+    if is_extending(s) || !is_last(s) { return .Answer(answer.clone()) }
+    let t = s.asking.what.clone()
+    t.answers.push((question(s).key, answer.clone()))
+    conclude(t, s.snippets, s.home)
+}
+
+/// Take `answer` and go to the next question. Returns what stood there when Shift+Tab went back from it.
+pub fn take_answer(mut s: State, answer: str) -> Option<str> {
+    if !is_asking(s) || is_last(s) { return .None }
+    let key = question(s).key
+    s.asking.what.answers.push((key, answer.clone()))
+    begin_long(mut s, .None)
+    let next = question(s).key
+    let at = s.asking.left.find_index(|a| a.0 == next)?
+    let said = s.asking.left[at].1.clone()
+    s.asking.left.retain(|a| a.0 != next)
+    put_back(mut s, said)
+    .Some(said)
+}
+
+/// Put what was said at the question on screen into its field.
+priv fn put_back(mut s: State, said: str) {
+    let q = question(s)
+    if asks_long(s) {
+        begin_long(mut s, .Some(said.clone()))
+        s.query = ""
+        return
+    }
+    // A choice is made from the list, which this would narrow.
+    s.query = if q.choices.len() > 0u64 || said == "\0" || q.otherwise == .Some(said.clone()) { "" } else { said.clone() }
+}
+
+/// Go back to the question before, with what was typed there. Returns what the answer was, or `None` at the first one.
+pub fn ask_again(mut s: State) -> Option<str> {
+    let n = s.asking.what.answers.len()
+    if n == 0u64 { return .None }
+    let said = s.asking.what.answers[n - 1u64].1.clone()
+    s.asking.what.answers.truncate(n - 1u64)
+    put_back(mut s, said)
+    .Some(said)
+}
+
+/// Tab where it must not lead to another view: it goes through notes, and through questions as in a form. What a command
+/// prints has nothing to go through. Returns false elsewhere, for a folder that it can go into or out of, and where there
+/// is one question and nothing typed, so that nothing is lost.
+pub fn tab_stays(mut s: State, back: bool) -> bool {
+    if back && can_go_back(s) && !(is_asking(s) && s.asking.what.answers.len() > 0u64) {
+        update(mut s, .Back)
+        return true
+    }
+    if is_reading(s) { log_next(mut s, back) }
+    if is_reading(s) || is_showing(s) { return true }
+    if !is_asking(s) || (asks_path(s) && (is_walking(s) || walked_to(s, back) is .Some(_))) { return false }
+    if !is_extending(s) && s.asking.questions.len() == 1u64 && s.query.len() == 0u64 { return false }
+    if back {
+        if s.asking.what.answers.len() == 0u64 { return true }
+        let q = question(s)
+        let stands = if asks_long(s) { s.extending.view.long.text.clone() } else if q.choices.len() == 0u64 { s.query.clone() } else if s.results.get_cloned(s.sel) is .Some(r) { r.title } else { "" }
+        if stands.len() > 0u64 { s.asking.left.push((q.key, stands)) }
+        update(mut s, .Back)
+    } else if !is_last(s) { update(mut s, .ActivateSelected) }
+    true
+}
+
+/// `name` as the files can hold it.
+priv fn fitting(s: State, name: str) -> str { if s.asking.what.then is .Save { file_name_of(name) } else { command_name_of(name) } }
+
+/// `name` as that of a new snippet or link, with a number when another one has it.
+priv fn free_name(s: State, name: str) -> str {
+    let base = fitting(s, name)
+    let out = base.clone()
+    let n: u64 = 2
+    while (if s.asking.what.then is .Save { s.snippets.find_index(|x| same_alias(x.name, out)) } else if s.asking.what.then is .MakeScript { s.scripts.find_index(|x| same_alias(x.name, out)) } else { s.commands.find_index(|x| same_alias(x.name, out)) }) is .Some(_) {
+        out = "$base $n"
+        n += 1u64
+    }
+    out
+}
+
+/// The answers to choose from, for what is typed.
+pub fn asking_rows(s: State, typed: str) -> Vec<ResultItem> {
+    let out = answers_for(s, typed)
+    if is_extending(s) && s.query.len() == 0u64 { if setup_link(question(s), asking_section(s)) is .Some(r) { out.push(r) } }
+    if is_setting_up(s) && (s.query.len() == 0u64 || question(s).key.len() == 0u64) { add_permissions(mut out, s) }
+    if s.asking.what.confirm && is_last(s) { for r in mut out { r.confirm = true } }
+    out
+}
+
+/// What stands above the answers: what there is to know about the question, or how far one is.
+priv fn asking_section(s: State) -> str {
+    let name = s.asking.what.name.clone()
+    let about = question(s).about
+    if about.len() > 0u64 { about } else if s.asking.questions.len() == 1u64 { name } else { "$name, ${s.tongue.say("${s.asking.what.answers.len() + 1u64} of ${s.asking.questions.len()}")}" }
+}
+
+priv fn answers_for(s: State, typed: str) -> Vec<ResultItem> {
+    if s.asking.what.then is .Rename { return rename_rows(s, typed) }
+    if asks_folder(s) { return folder_answers(s, typed) }
+    if asks_file(s) { return file_answers(s, typed) }
+    let out: Vec<ResultItem> = []
+    let q = question(s)
+    let name = s.asking.what.name.clone()
+    let section = asking_section(s)
+    // Its permissions stand there on their own, to look at.
+    if is_setting_up(s) && q.key.len() == 0u64 { return out }
+    if q.kind == "account" { return account_rows(s, section) }
+    if asks_app(s) { return app_answers(s, typed, section) }
+    if asks_long(s) { return long_answer(s, section) }
+    if asks_permit(s) { return permit_rows(s, section) }
+    if q.kind == "secret" && s.query.len() == 0u64 && q.otherwise == .Some("") { return secret_answers(q, section) }
+    if q.kind == "secret" {
+        let value = if s.query.len() == 0u64 { q.otherwise.clone() ?? "" } else { s.query.clone() }
+        if value.len() > 0u64 { out.push(ResultItem { kind: .Fallback, title: q.name.clone(), payload: "lock", action: .Answer(value), section }) }
+        return out
+    }
+    if q.kind == "site" && typed.len() > 0u64 && !valid_site(typed) { return out }
+    if s.asking.what.then is .Save | .SaveLink | .SaveCommand | .MakeScript | .SaveNote {
+        let icon = what_symbol(s)
+        if typed.len() == 0u64 {
+            // A long text is not for one line.
+            if q.key == "text" { out.push(ResultItem { kind: .Fallback, title: if s.asking.what.then is .SaveNote && s.asking.what.text.len() > 0u64 { "Open it in your text editor" } else { "Write it in your text editor" }, payload: icon, action: .Answer(""), section }) }
+            return out
+        }
+        if q.key == "name" {
+            let free = free_name(s, typed)
+            out.push(ResultItem { kind: .Fallback, title: if s.asking.what.then is .MakeScript { "Create “$free”" } else if is_last(s) { "Save as “$free”" } else { free.clone() }, note: if free == fitting(s, typed) { "" } else { "“${fitting(s, typed)}” is there already" }, payload: icon, action: .Answer(free), section })
+        } else if q.key == "text" || own_address(typed).bad.len() == 0u64 {
+            out.push(ResultItem { kind: .Fallback, title: one_line(typed, 200u64), payload: icon, action: .Answer(if q.key == "text" { whole_query(s).trim() } else { typed.clone() }), section })
+        }
+        return out
+    }
+    if q.choices.len() > 0u64 {
+        for c in q.choices {
+            if typed.len() > 0u64 && !has_words(plain(typed), c) { continue }
+            let usual = q.otherwise == .Some(c.clone())
+            out.push(ResultItem { kind: .Fallback, title: c.clone(), note: if usual { "Default" } else { "" }, payload: if usual { "choice-default" } else { "choice" }, action: .Answer(c.clone()), section: section.clone(), order: out.len() })
+        }
+        // What is chosen without choosing comes first.
+        if typed.len() == 0u64 { if out.find_index(|r| r.note.len() > 0u64) is .Some(at) { out[at].score = 1 } }
+        if typed.len() == 0u64 && q.otherwise == .Some("") { out.push(ResultItem { kind: .Fallback, title: "Leave it empty", payload: "choice", action: .Answer(""), section, order: out.len() }) }
+        return out
+    }
+    if typed.len() > 0u64 {
+        // A search says what it looks for. What goes into a text speaks for itself.
+        let title = if s.asking.what.then is .Open && s.asking.questions.len() == 1u64 { if name.starts_with("Search ") { "Search ${name[7u64..]} for “$typed”" } else { "$name: $typed" } } else { typed.clone() }
+        out.push(ResultItem { kind: .Fallback, title, payload: what_symbol(s), action: .Answer(if s.asking.what.into is .Text { whole_query(s).trim() } else { typed.clone() }), section })
+    } else if q.otherwise is .Some(d) {
+        out.push(ResultItem { kind: .Fallback, title: if d.len() == 0u64 { "Leave it empty" } else { d.clone() }, note: if d.len() == 0u64 { "" } else { "Default" }, payload: what_symbol(s), action: .Answer(d.clone()), section })
+    }
+    out
+}
+
+/// What the question is called, or `""` when there is nothing to call it.
+priv fn asked_for(s: State) -> str {
+    let q = question(s)
+    if q.name == "query" { "" } else { q.name }
+}
+
+/// What the empty search field says while asking.
+pub fn asking_hint(s: State) -> str {
+    let what = asked_for(s)
+    let out = s.asking.what.name.clone()
+    if what.len() > 0u64 { out.push(": $what") }
+    if s.asking.questions.len() > 1u64 { out.push(" (${s.tongue.say("${s.asking.what.answers.len() + 1u64} of ${s.asking.questions.len()}")})") }
+    "$out"
+}
+
+/// What to do while nothing is typed.
+pub fn asking_help(s: State) -> str {
+    if s.asking.what.then is .Rename { return "Change the name, then press ${s.os.enter()}" }
+    if asks_folder(s) { return "Type the name of a folder, or a path such as ~/Documents/" }
+    if s.asking.what.then is .SaveNote { return if s.asking.what.text.len() == 0u64 { "Type the note, then press ${s.os.enter()}" } else { "Type what to add, then press ${s.os.enter()}" } }
+    if s.asking.what.then is .Save | .SaveLink | .SaveCommand | .MakeScript {
+        if question(s).key == "address" { return "Type a web address or a path. {query} in it asks each time" }
+        return "Type a name for the ${match s.asking.what.then { .Save => "snippet", .SaveLink => "link", .MakeScript => "script", _ => "command" }}, then press ${s.os.enter()}"
+    }
+    if is_extending(s) { return if question(s).about.len() > 0u64 { question(s).about } else { question(s).name } }
+    if s.asking.what.asks.len() > 0u64 { return "Type what to give this script, then press ${s.os.enter()}" }
+    let into = match s.asking.what.then { .Open => "link", .Run => "command", _ => "snippet" }
+    "Type what to put into this $into, then press ${s.os.enter()}"
+}
+
+/// Why what is typed can't be an answer, or `""`.
+pub fn asking_problem(s: State) -> str { if is_asking(s) && s.asking.what.then is .Rename { name_problem(s, s.query) } else if is_asking(s) && s.asking.what.then is .SaveLink && question(s).key == "address" { own_address(s.query).bad } else { "" } }
+
+/// Whether `item` is there to be read, as what an extension may use is.
+pub fn only_tells(s: State, item: ResultItem) -> bool { is_setting_up(s) && item.action is .None }
+
+/// Whether each row says itself what Return does there. Then nothing repeats it, and there is nothing more to do with one.
+pub fn decides(s: State) -> bool { s.market.review is .Some(_) || asks_permit(s) || account_question(s) }
+
+/// What Return does with `answer`.
+pub fn answer_label(s: State, answer: Action) -> str {
+    if is_setting_up(s) && answer is .None { return "" }
+    if answer is .Open(_) { return "Open" }
+    if account_question(s) { return account_label(answer) }
+    if asks_file(s) && answer is .Answer(a) && a.starts_with("\0") { return "Open" }
+    if !is_last(s) { return "Next" }
+    match s.asking.what.then {
+        .Open => if question(s).name == "query" || question(s).name.len() == 0u64 { "Search" } else { "Open" }
+        .Paste => paste_label(s)
+        .Copy => "Copy"
+        .Run => "Run"
+        .Save | .SaveLink | .SaveCommand => if answer == Action.Answer("") { "Open Editor" } else { "Save" }
+        .SaveNote => if answer == Action.Answer("") { "Open Editor" } else if s.asking.what.text.len() == 0u64 { "Save" } else { "Add" }
+        .MakeScript => "Open Editor"
+        .Rename => "Rename"
+        .MoveTo => "Move"
+        .CopyTo => "Copy"
+        .SetUp => "Save"
+        .Permit => permit_label(answer)
+    }
+}

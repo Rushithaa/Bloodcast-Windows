@@ -1,0 +1,94 @@
+/// All Apps: every app as a large icon with its name, the favorites first.
+namespace bloodcast
+
+/// macOS keeps every icon in this size, so none is made smaller here.
+pub const APP_ICON: f32 = 64.0
+priv const NAME_H: f32 = 14.0
+/// How wide a line of a name can be.
+priv const NAME_ROOM: f32 = 78.0
+
+pub fn app_art(item: ResultItem) -> ArtSpec { ArtSpec { kind: .File, name: item.payload.clone(), size: APP_ICON } }
+
+/// The apps by name with the favorites before them, or those that fit what is typed, or what comes near when none does.
+pub fn list_apps(mut out: Vec<ResultItem>, s: State, mut f: Search) {
+    add_apps(mut out, s, f, true)
+    if out.len() == 0u64 && f.q.len() > 0u64 {
+        f.guess = true
+        add_apps(mut out, s, f, true)
+    }
+    out.retain(|r| !s.hidden.contains(r.key))
+    if f.q.len() > 0u64 {
+        if !f.guess { drop_scattered(mut out, false) }
+        for r in mut out { r.section = if f.guess { "Did you mean" } else { "Results" } }
+        return
+    }
+    let first: Vec<ResultItem> = []
+    for key in s.favorites {
+        let .Some(i) = out.find_index(|r| r.key == key) else { continue }
+        // Its number tells it from the same app among all, see `same_item`.
+        first.push(ResultItem { section: "Favorites", source: 1u64, score: s.favorites.len().to_i64() - first.len().to_i64(), ..out[i].clone() })
+    }
+    drop_far(mut out, s)
+    for r in first { out.push(r.clone()) }
+}
+
+/// Where a name can go on in a second line: after a space or a hyphen, and between two signs of Chinese or Japanese.
+pub fn breaks_of(name: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let before = false
+    for i in 0..name.len() {
+        if !name.is_char_boundary(i) { continue }
+        // Those begin like this in UTF-8.
+        let sign = name.byte(i) >= 0xE3u8 && name.byte(i) <= 0xE9u8
+        if i > 0u64 && (name.byte(i - 1u64) == 32u8 || name.byte(i - 1u64) == 45u8 || before && sign) { out.push(i) }
+        before = sign
+    }
+    out
+}
+
+/// A name in one or two lines. The second is `""` where one is enough.
+fn name_lines(mut v: ui.View<Msg>, name: str, font: ui.Font) -> (str, str) {
+    if v.measure_text(name, font) <= NAME_ROOM { return (name.clone(), "") }
+    let cut: u64 = 0
+    for at in breaks_of(name) { if v.measure_text(name[0u64..at].trim(), font) <= NAME_ROOM { cut = at } }
+    if cut == 0u64 { return (fit(mut v, name, font, NAME_ROOM), "") }
+    (name[0u64..cut].trim().clone(), fit(mut v, name[cut..].trim(), font, NAME_ROOM))
+}
+
+/// One line of the grid, which starts at result `i`.
+fn draw_app_line(s: State, mut v: ui.View<Msg>, i: u64, quiet: f32) {
+    let g = s.mode.grid()
+    let base = ground(s)
+    let more = s.more_contrast
+    let tile_st = v.style(tile_face(s, quiet))
+    let on_st = v.style(tile_face(s, 1.0))
+    let font = ui.Font.aligned(11.0, TYPE_TITLE, ui.TextAlign.Center)
+    let name_st = v.style(ui.Style { font, color: .Some(if more { ink_of(base, 0.92, 1.0) } else { ink_of(base, 0.72, 0.80) }) })
+    let name_on_st = v.style(ui.Style { font, color: .Some(if more { ink_of(base, 1.0, 1.0) } else { ink_of(base, 1.0, 0.92) }) })
+    let place_st = v.style(ui.Style { font, color: .Some(if more { ink_of(base, 0.72, 0.80) } else { ink_of(base, 0.45, 0.55) }) })
+    let plate_st = v.style(ui.Style { bg: .Some(wash(base, 0.10, 0.05)), radius: 12.0, corners: .Squircle })
+    let dot_st = v.style(ui.Style { bg: .Some(ink_of(base, 0.45, 0.55)), radius: 1.5 })
+    v.row_ix(200000u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: g.h - ROW_GAP }, gap: g.gap }) { mut v =>
+        for k in i..i + g.across {
+            if k >= s.results.len() || (k > i && s.results[k].col == 0u64) { break }
+            let item = s.results[k]
+            let on = k == s.sel
+            v.col_ix(k, ui.Box { w: .Fixed { pt: g.w }, h: .Fill, align: .Center, pad: ui.Insets { top: 4.0 }, style: if on { on_st } else { tile_st } }) { mut v =>
+                v.on_click(.Activate(k))
+                v.describe(if on { ui.SELECTED } else { 0u8 }, item.title)
+                v.col("pic", ui.Box { w: .Fixed { pt: APP_ICON }, h: .Fixed { pt: APP_ICON }, align: .Center, justify: .Center }) { mut v =>
+                    let art = app_art(item)
+                    // An icon that comes in a moment has its place kept.
+                    if s.art.find(art) == ui.ImageId.none() { v.rect("plate", ui.Box { w: .Fixed { pt: 52.0 }, h: .Fixed { pt: 52.0 }, style: plate_st }) } else { icon(mut v, s, "ic", art, ui.StyleId.none()) }
+                }
+                v.col("runs", ui.Box { w: .Fill, h: .Fixed { pt: 5.0 }, align: .Center }) { mut v => if item.running { v.rect("dot", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 3.0 }, style: dot_st }) } }
+                // Of two apps with one name, the folder tells which is which.
+                let shared = item.note.len() > 0u64
+                let (one, two) = if shared { (fit(mut v, item.title, font, NAME_ROOM), fit(mut v, item.note, font, NAME_ROOM)) } else { name_lines(mut v, item.title, font) }
+                let st = if on { name_on_st } else { name_st }
+                v.text_box("name", one, .Fill, .Fixed { pt: NAME_H }, st)
+                if two.len() > 0u64 { v.text_box("more", two, .Fill, .Fixed { pt: NAME_H }, if shared { place_st } else { st }) }
+            }
+        }
+    }
+}

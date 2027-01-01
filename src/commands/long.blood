@@ -1,0 +1,114 @@
+/// A long text that an extension asks for: a note, what was changed, a wish. It is written in the place of the list, with the lines of the
+/// editor in Settings (settings/editor.blood). Return begins a new line there, so Cmd+Return hands it over.
+namespace bloodcast
+
+/// What it is written in: the letters of the sheet beside a list.
+fn long_font() -> ui.Font { ui.Font.sized(13.0, TYPE_TEXT) }
+
+/// The sheet that it is written on.
+const LONG_W: f32 = WIN_W - 2.0 * EDGE
+const LONG_H: f32 = LIST_H - FOOTER_H
+/// So far in the lines stand below the rows of a list.
+priv const LONG_IN: f32 = INSET - EDGE - TEXT_X
+
+/// What was typed last, by the name of its question.
+pub struct Draft {
+    pub name: str = ""
+    pub text: str = ""
+}
+
+pub fn asks_long(s: State) -> bool { is_extending(s) && is_asking(s) && question(s).kind == "long" }
+
+/// The field that has the keyboard.
+fn typing_id(s: State) -> ui.Id { if asks_long(s) && !s.menu.open { main_id().child("long").child("sheet").child("words_place").child("words").child("field") } else { search_id() } }
+
+/// Which question of what this is, with what stood there at first: what was typed for it comes back only for the same.
+priv fn draft_name(s: State) -> str {
+    let p = extension_place(s)
+    let what = if s.extending.view.doing is .Some(a) { a.value.clone() } else { "" }
+    let q = question(s)
+    "${p.extension}\0${p.command}\0$what\0${q.key}\0${q.otherwise ?? ""}"
+}
+
+/// Put `said` into the sheet of a question that has come up, or what was typed there before it was left, or what it starts with.
+fn begin_long(mut s: State, said: Option<str>) {
+    if !asks_long(s) { return }
+    let q = question(s)
+    let kept = if s.delivery.draft.name == draft_name(s) { s.delivery.draft.text.clone() } else { q.otherwise ?? "" }
+    let e = Editor { path: "long", title: q.name, w: LONG_W - 2.0 * LONG_IN, h: LONG_H, wraps: true, letters: s.extending.view.long.letters.clone() }
+    e.fill((said ?? kept).replace("\r\n", "\n"))
+    e.take(.Ends { right: true, more: false }, 0.0)
+    e.soft = false
+    s.extending.view.long = e
+}
+
+/// Do in it what the user did.
+fn take_long(mut s: State, msg: EditorMsg, cell: f32) {
+    if !asks_long(s) { return }
+    let old = s.extending.view.long.text.clone()
+    s.extending.view.long.take(msg.clone(), cell)
+    s.dirty = true
+    if s.extending.view.long.text == old { return }
+    s.delivery.draft = Draft { name: draft_name(s), text: s.extending.view.long.text.clone() }
+    rebuild(mut s)
+}
+
+/// The one answer that there is.
+fn long_answer(s: State, section: str) -> Vec<ResultItem> {
+    let q = question(s)
+    let text = s.extending.view.long.text.clone()
+    if text.trim().len() == 0u64 && q.otherwise is .None { return [] }
+    [ResultItem { kind: .Fallback, title: q.name, payload: what_symbol(s), action: .Answer(text), section: section.clone() }]
+}
+
+/// Cmd+Return, where Return begins a new line.
+fn hands_over(mut s: State) -> bool {
+    if !asks_long(s) { return false }
+    activate_at(mut s, 0u64)
+    true
+}
+
+/// The clipboard, and marking beyond the edge.
+fn long_turn(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, std.sys.Clock } {
+    if !asks_long(s) { return }
+    // Before it is drawn, for the lines are broken by it.
+    if !s.extending.view.long.measured {
+        let widths: Vec<(str, f32)> = [(l.clone(), sh.measure_text(l, 13.0, TYPE_TEXT, "")) for l in s.extending.view.long.unknown()]
+        s.extending.view.long.learn(widths)
+        s.dirty = true
+    }
+    let (copy, paste) = (std.mem.replace(mut s.extending.view.long.copy, ""), s.extending.view.long.paste)
+    s.extending.view.long.paste = false
+    // The self-check leaves the clipboard alone.
+    if copy.len() > 0u64 && !s.sandbox { let _ = sh.clipboard_write(copy) }
+    if paste && !s.sandbox { if sh.clipboard_read() is .Some(text) { take_long(mut s, .Pasted(text), 0.0) } }
+    let now = std.sys.Clock.now()
+    if !s.extending.view.long.drags() { return }
+    s.dirty = true
+    if now >= s.extending.view.long.drags_at + DRAG_NS {
+        s.extending.view.long.drags_at = now
+        s.extending.view.long.drag_on()
+    }
+}
+
+fn long_hints(s: State) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if s.results.get_view(0u64) is .Some(item) { out.push(("⌘↩", primary_label(s, item))) }
+    if s.asking.what.answers.len() > 0u64 { out.push(("⇧⇥", "Go Back")) }
+    out
+}
+
+fn draw_long(mut v: ui.View<Msg>, s: State, view_st: ui.StyleId) {
+    let e = s.extending.view.long
+    let (soft, at) = (v.spring("long_top", e.top, ui.motion.LEAD), e.top)
+    let top = if e.soft { soft } else { at }
+    let k = inks_of(s)
+    let t = Tones { ink: k.title, ..tones(s) }
+    let caret = ui.Color.from_rgb(if s.pane.accent > 0u32 { s.pane.accent } else { INK_CARET }, 1.0)
+    v.col("long", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(EDGE, 0.0), style: view_st }) { mut v =>
+        v.stack("sheet", ui.Box { w: .Fixed { pt: LONG_W }, h: .Fixed { pt: LONG_H }, pad: ui.Insets { left: LONG_IN, right: LONG_IN }, style: v.style(ui.Style { bg: .Some(wash(k.base, 0.018, 0.035)), radius: FLOAT_RADIUS, corners: .Squircle, clip_children: true }) }) { mut v =>
+            draw_lines(mut v, s, e, t, caret, 0.0, top)
+            if e.most_top() > 0.0 { bar(mut v, t, e, false, top, 0.0, 0.0) }
+        }
+    }
+}

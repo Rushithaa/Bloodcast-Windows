@@ -1,0 +1,32 @@
+namespace bloodcast
+
+/// What the search of a Mac offers for `typed` after `w` was turned off in Settings, or with all on.
+priv fn offered_without(typed: str, w: Option<Switch>, hidden: str) -> Vec<str> {
+    let s = State { now: 1798747200, home: "/Users/you" }
+    s.system = builtin_system(.Mac, Desk { tools: TOOLS.clone() })
+    s.settings = settings_panes(.Mac)
+    s.notes.all = [make_note("Shopping\nmilk", "Shopping.md", 1)]
+    if w is .Some(off) { update(mut s, .Pane(.Flip(off))) }
+    if hidden.len() > 0u64 { s.hidden = [hidden.clone()] }
+    update(mut s, .SetQuery(typed.clone()))
+    [r.title.clone() for r in s.results]
+}
+
+test "without system actions in the search, none is offered however it is asked for" {
+    for (typed, title) in [
+        ("lock", "Lock Screen"), ("mute", "Mute"), ("volume 50", "Set Volume to 50%"), ("volume up by 20", "Volume Up"), ("wifi off", "Turn Wi-Fi Off"), ("dark mode on", "Turn Dark Mode On")
+        ("keep awake for 2 hours", "Keep Awake for 2 Hours"), ("move window to the left", "Left Half")
+    ] {
+        assert "$typed ${offered_without(typed, .None, "").contains(title)}" == "$typed true"
+        assert "$typed ${offered_without(typed, .Some(.System), "").contains(title)}" == "$typed false"
+    }
+    // One that was hidden stays away as well.
+    for (typed, title, key) in [("dark mode on", "Turn Dark Mode On", "sys:Toggle Dark Mode"), ("move window to the left", "Left Half", "sys:Left Half")] { assert !offered_without(typed, .None, key).contains(title) }
+}
+
+test "without notes in the search, nothing that is typed becomes one" {
+    for (typed, title) in [("note buy milk", "Save “buy milk” as a Note"), ("add bread to shopping", "Add “bread” to “Shopping”")] {
+        assert "$typed ${offered_without(typed, .None, "").contains(title)}" == "$typed true"
+        assert "$typed ${offered_without(typed, .Some(.Notes), "").contains(title)}" == "$typed false"
+    }
+}

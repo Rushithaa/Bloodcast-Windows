@@ -1,0 +1,37 @@
+namespace kit
+
+priv fn at_noon() -> Ask { Ask { facts: [("now", "${day_start(2026, 12, 29) + 43200}"), ("zone", "3600")] } }
+
+test "numbers have their signs, and say no more than they have to" {
+    assert thousands(0) == "0" && thousands(999) == "999" && thousands(1000) == "1,000" && thousands(-1234567) == "-1,234,567"
+    assert plural(1, "star", "") == "1 star" && plural(1200, "star", "") == "1,200 stars" && plural(0, "reply", "replies") == "0 replies"
+    assert decimal(3.5, 2u64) == "3.5" && decimal(1200.0, 2u64) == "1,200" && decimal(0.126, 2u64) == "0.13" && decimal(-0.001, 2u64) == "0" && decimal(-2.05, 2u64) == "-2.05" && decimal(1.999, 1u64) == "2"
+    assert short(999) == "999" && short(1000) == "1K" && short(12449) == "12.4K" && short(999999) == "1M" && short(3400000) == "3.4M"
+    assert size(0) == "0 bytes" && size(1) == "1 byte" && size(1400000) == "1.4 MB" && size(999999) == "1 MB" && size(23456) == "23 KB" && size(5000000000) == "5 GB"
+}
+
+test "a long text ends between letters, also those with more than one byte" {
+    assert clipped("a\n b\tc", 10u64) == "a b c" && clipped("äöü abc", 3u64) == "äöü…" && clipped("abc", 3u64) == "abc" && clipped("", 3u64) == ""
+}
+
+test "days are counted right, also before 1970 and in leap years" {
+    let days: Vec<(i64, i64, i64, i64)> = [(1970, 1, 1, 0), (2000, 2, 29, 951782400), (2026, 12, 29, 1798502400), (1969, 12, 31, -86400), (1900, 3, 1, -2203891200)]
+    for (y, m, d, s) in days {
+        assert day_start(y, m, d) == s && civil(s) == (y, m, d) && civil(s + 86399) == (y, m, d)
+    }
+}
+
+test "a time is read as sites write it" {
+    let noon = day_start(2026, 12, 29) + 43200
+    for t in ["2026-12-29T12:00:00Z", "2026-12-29T12:00:00.123Z", "2026-12-29 12:00:00", "2026-12-29T13:00:00+01:00", "2026-12-29T07:00:00-0500", "2026-12-29T12:00Z", "Tue, 29 Dec 2026 12:00:00 GMT", "Tue, 29 Dec 2026 13:00:00 +0100", "29 Dec 2026 12:00:00 +0000"] { assert time_of(t) == .Some(noon) }
+    assert time_of("2026-12-29") == .Some(noon - 43200)
+    for t in ["", "soon", "2026-13-01", "12/29/2026", "2026-1-1", "äöüäöüäöü", "Tue, 29 Foo 2026 12:00:00 GMT"] { assert time_of(t) is .None }
+}
+
+test "how long ago it was is said as a person would" {
+    let a = at_noon()
+    let n = now(a)
+    assert ago(a, n - 5) == "just now" && ago(a, n - 60) == "1 minute ago" && ago(a, n - 7300) == "2 hours ago" && ago(a, n - 86400) == "yesterday" && ago(a, n - 3 * 86400) == "3 days ago"
+    assert ago(a, n + 90) == "in 1 minute" && ago(a, n + 86400) == "tomorrow" && ago(a, n + 5 * 86400) == "in 5 days" && ago(a, n - 40 * 86400) == "19 Nov 2026"
+    assert ago_of(a, "2026-12-29T11:00:00Z") == "1 hour ago" && ago_of(a, "odd") == "" && clock(n, zone(a)) == "13:00" && date(n, 0) == "29 Dec 2026"
+}

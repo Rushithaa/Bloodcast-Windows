@@ -1,0 +1,931 @@
+/// The settings window: its state, its update function and what it says. Every change applies at once and
+/// goes to `~/.bloodcast/settings.txt`.
+///
+/// The window is made of the controls macOS has for this, in `native/mac/settings_mac.m`, so it looks, reads aloud
+/// and takes keys like any other. Everything it shows comes from `form` as text, and what is clicked or typed
+/// comes back as a key and a value, which `pane_event` turns into a message.
+namespace bloodcast
+
+pub const REPO_URL: str = "https://github.com/ChloeVPin/Bloodcast"
+pub const GUIDE_URL: str = "$REPO_URL/blob/main/docs/guide.md"
+
+@derive(Copy, Eq, Show)
+pub enum Page {
+    General
+    Appearance
+    Clipboard
+    Files
+    Search
+    Shortcuts
+    About
+}
+
+pub const PAGE_COUNT: u64 = 7
+
+pub fn page_at(i: u64) -> Page {
+    match i {
+        1 => .Appearance
+        2 => .Clipboard
+        3 => .Files
+        4 => .Search
+        5 => .Shortcuts
+        6 => .About
+        _ => .General
+    }
+}
+
+pub fn Page.index(p: Page) -> u64 {
+    match p {
+        .General => 0
+        .Appearance => 1
+        .Clipboard => 2
+        .Files => 3
+        .Search => 4
+        .Shortcuts => 5
+        .About => 6
+    }
+}
+
+pub fn Page.label(p: Page) -> str {
+    match p {
+        .General => "General"
+        .Appearance => "Appearance"
+        .Clipboard => "Clipboard"
+        .Files => "Files"
+        .Search => "Search"
+        .Shortcuts => "Shortcuts"
+        .About => "About"
+    }
+}
+
+/// What destroys something is asked about first, see `asking_row`.
+@derive(Copy, Eq)
+pub enum Danger {
+    /// Turning the history off, which forgets the pinned copies too.
+    DropPins
+    /// The same for the pinned images, when images are not kept any more.
+    DropImages
+    /// Adding an app whose copies are never kept, which deletes its pinned copies too.
+    DropSkipped
+    ClearHistory
+    ResetRanking
+    UndoImport
+    ResetSettings
+}
+
+/// The button that does it, and the one that is chosen while it asks.
+fn Danger.key(d: Danger) -> str { match d { .DropPins => "switch:clipboard", .DropImages => "switch:clipboard_images", .DropSkipped => "skip_anyway", .ClearHistory => "clear", .ResetRanking => "reset", .UndoImport => "import_undo", .ResetSettings => "defaults" } }
+pub const KEEP_IT: str = "cancel"
+
+/// What the settings window shows and asks the main loop for.
+pub struct Pane {
+    pub open: bool = false
+    /// The main loop should open the window, or bring it to the front.
+    pub show: bool = false
+    pub close: bool = false
+    /// Esc closes it, and leads back to the search that it came out of.
+    pub leave: bool = false
+    /// Whether it came out of the search.
+    pub came: bool = false
+    /// It is shown again after What's New, and `came` stays as it was.
+    pub back: bool = false
+    /// It is turning into the search.
+    pub turns: bool = false
+    /// The same for putting it away among the others, where the desktop has a way to do that. On a Mac AppKit sees to it.
+    pub fold: bool = false
+    pub folds: bool = false
+    pub page: Page = .General
+    /// The next key press becomes the shortcut.
+    pub recording: bool = false
+    /// A recorded shortcut to try out.
+    pub try_hotkey: str = ""
+    /// What it is for: a target of the Shortcuts page, or `""` for Bloodcast itself.
+    pub record_for: str = ""
+    /// What the large keys on General say, after what they said before, and how often that has changed.
+    pub keys: Vec<str> = []
+    pub keys_turn: u64 = 0
+    /// The row of the Shortcuts page that shows a place for an alias, though it has none: the one that is changed. After
+    /// new keys it does until a time, in case an alias is wanted too, or as long as the keyboard is there.
+    pub opened: str = ""
+    pub open_until: i64 = 0
+    /// What is typed in the sidebar, which looks through every page.
+    pub find: str = ""
+    /// What the Shortcuts page is narrowed to: typed words, and one of `SHOWN`.
+    pub find_target: str = ""
+    pub shown: u64 = 0
+    /// What had an alias or a shortcut when the page was last opened or narrowed. It leads the table, and stays
+    /// put: a row that jumped to the top once it got a shortcut would leave another one under the pointer.
+    pub led: Vec<str> = []
+    /// The pages before and after this one, as Back and Forward go through them.
+    pub past: Vec<Page> = []
+    pub future: Vec<Page> = []
+    pub want_login: Option<bool> = Option.None
+    /// The main loop should ask macOS to allow pasting.
+    pub want_paste: bool = false
+    /// The keyboard layouts that are on in macOS, each with the name it shows.
+    pub input_sources: Vec<(str, str)> = []
+    /// See `bloodcast_login_item`.
+    pub login: u64 = 0
+    /// macOS keeps Bloodcast from reading the clipboard.
+    pub denied: bool = false
+    /// Nor to the calendar, though it is turned on. Then whoever turned it on was not asked yet, or said no.
+    pub no_calendar: bool = false
+    /// macOS should ask for it now.
+    pub want_calendar: bool = false
+    /// It is asking, and nobody has answered yet.
+    pub asks_calendar: bool = false
+    /// Whether a Linux desktop has no place for the icon.
+    pub no_tray: bool = false
+    /// Where macOS lets Bloodcast press Cmd+V: 0 nowhere, 1 in some apps, 2 in all.
+    pub rights: u64 = 0
+    /// The user was sent to System Settings to allow it. True when they find Bloodcast behind its + button.
+    pub asked: Option<bool> = Option.None
+    pub sure: Option<Danger> = Option.None
+    /// The app that `sure` asks about when it is `DropSkipped`.
+    pub sure_app: str = ""
+    /// Counted each time a note is set, so that the same one is read aloud again.
+    pub note_turn: u64 = 0
+    /// What can be taken back, and what was, see changes.blood. They outlast the window.
+    pub done: Vec<PastChange> = []
+    pub undone: Vec<PastChange> = []
+    /// When settings.txt was written last, as far as the window has seen.
+    pub file_at: i64 = 0
+    pub action: Action = .None
+    pub version: str = ""
+    /// The user wants to choose an app whose copies are not kept.
+    pub want_app: bool = false
+    pub want_folder: bool = false
+    pub importing: Importing = .{}
+    /// The result of the last change.
+    pub note: str = ""
+    pub note_bad: bool = false
+    /// On Linux Bloodcast draws this window itself. The desktop says whether it is light.
+    pub light: bool = false
+    /// The same for the words of the search on a Mac, which change only once they have faded.
+    pub words_light: Option<bool> = .None
+    /// The color that the user chose for the system, or 0 for none. Ask `accent_of`.
+    pub accent: u32 = 0
+    /// Another window has the keyboard. Nothing in this one is colored then, as on a Mac.
+    pub behind: bool = false
+    pub touch: Touch = Touch {}
+    /// What has the keyboard in this window.
+    pub focus: ui.Id = ui.Id.none()
+    /// How far the table of shortcuts is scrolled, as rows out of sight are not drawn.
+    pub scroll: f32 = 0.0
+    /// The file that is edited in the window, see `editor.blood`.
+    pub editor: Editor = Editor {}
+    /// The icons in that table. A window can only show the ones it uploaded itself.
+    pub art: Shelf = Shelf {}
+}
+
+@derive(Eq)
+pub enum PaneMsg {
+    Go(Page)
+    Back
+    Forward
+    /// Go to one of `pane_stops`.
+    Walk(u64)
+    /// Look through every page.
+    FindSetting(str)
+    Close
+    /// Close it, or go back to the search that it came out of.
+    Leave
+    /// Record a shortcut for a target, or for Bloodcast itself when that is empty.
+    Record(str)
+    StopRecording
+    /// Take away the shortcut that is being recorded anew.
+    ClearShortcut
+    /// Type an alias for what a shortcut is being recorded for.
+    ToAlias
+    Recorded(Chord)
+    Login(bool)
+    Flip(Switch)
+    /// Go on with the clipboard history after a pause.
+    Resume
+    /// Ask for the latest version now.
+    CheckNow
+    /// Show the opening and the setup again.
+    Replay
+    KeepHours(i64)
+    /// A line of the settings file and what it is to say.
+    Set { name: str, value: str }
+    InputSource(str)
+    SearchWith(str)
+    /// How much shows through the glass, and whether the settings window is light, on Linux.
+    SeeThrough(i64)
+    Appear(str)
+    OpenAs(str)
+    /// Put a view beside the bar, or take it away.
+    Bubble(str)
+    Undo
+    Redo
+    Speak(str)
+    ChooseApp
+    SkipApp(str)
+    KeepApp(str)
+    /// The same for a folder whose files are never shown.
+    ChooseFolder
+    LeaveOut(str)
+    LookAgain(str)
+    /// Show what was hidden from the search, by its key.
+    ShowAgain(str)
+    Dangerous(Danger)
+    /// Look for something to give an alias or a shortcut.
+    Find(str)
+    Show(u64)
+    /// Another window took the keyboard while a shortcut was recorded.
+    LostKeyboard
+    /// Put the window away among the others.
+    Fold
+    SetAlias { target: str, text: str }
+    Import(ImportMsg)
+    Do(Action)
+    /// The pointer or a key did something in a window that Bloodcast draws itself, but chose nothing yet.
+    Touch(TouchMsg)
+    /// The same in the editor. `cell` is how far one letter goes there, or 0.
+    Write { msg: EditorMsg, cell: f32 }
+}
+
+/// The button that opens the commands in the editor.
+const EDIT_BUTTON: str = "edit_commands"
+
+pub fn pane_note(mut s: State, text: str, bad: bool) {
+    s.pane.note = text.clone()
+    s.pane.note_bad = bad
+    if text.len() > 0u64 { s.pane.note_turn += 1u64 }
+}
+
+/// Whether asking for opening at login (or not) did not stick.
+pub fn login_refused(on: bool, got: u64) -> bool { if on { got == 0u64 } else { got == 1u64 || got == 2u64 } }
+
+/// Drop the bindings that were emptied, and have those in use lead the table.
+pub fn settle_bindings(mut s: State) {
+    drop_empty_bindings(mut s)
+    s.pane.led = [b.target.clone() for b in s.bindings]
+}
+
+/// What is left of the window once it closed: the page it was on, and what the main loop has yet to do.
+pub fn leave_pane(mut s: State) {
+    end_alias(mut s)
+    s.pane = Pane { page: s.pane.page, want_login: s.pane.want_login, try_hotkey: s.pane.try_hotkey.clone(), record_for: s.pane.record_for.clone(), action: s.pane.action.clone(), done: s.pane.done.clone(), undone: s.pane.undone.clone() }
+    drop_empty_bindings(mut s)
+}
+
+/// Apply one message from the settings window. Pure, like `update`.
+pub fn update_pane(mut s: State, move msg: PaneMsg) {
+    if msg is .Touch(t) {
+        if t is .TypeAlias { target, text: _ } && target != s.pane.touch.alias_of { end_alias(mut s) }
+        if t is .EndAlias { end_alias(mut s) }
+        touch(mut s.pane.touch, t.clone())
+        return
+    }
+    if msg is .Write { msg: what, cell } {
+        let open = s.pane.editor.open()
+        if what is .Open(_) {
+            end_alias(mut s)
+            s.pane.recording = false
+            s.pane.sure = .None
+            s.pane.opened = ""
+            pane_note(mut s, "", false)
+        }
+        s.pane.editor.take(what.clone(), cell)
+        turn_to_editor(mut s, open)
+        return
+    }
+    if (msg is .Close | .Leave | .Fold) && s.pane.editor.open() {
+        // What is not saved yet comes first.
+        if msg is .Fold { s.pane.fold = true } else { s.pane.editor.take(.Leave { window: true }, 0.0) }
+        turn_to_editor(mut s, true)
+        return
+    }
+    // Esc answers a question before it leaves the window.
+    let asked = s.pane.sure
+    if asked is .Some(_) && msg is .Leave { return update_pane(mut s, .StopRecording) }
+    // Doing anything else ends the typing of an alias. When it could not be had, that is still said.
+    let typed = s.pane.touch.alias_of.len() > 0u64
+    end_alias(mut s)
+    let why = if typed && s.pane.note_bad { s.pane.note.clone() } else { "" }
+    // A menu goes back into its button with what was chosen in it.
+    let left = s.pane.touch.popup.clone()
+    if left.sel < left.choices.len() && left.now < left.choices.len() && pane_event(s, left.key, left.choices[left.sel].0) == .Some(msg.clone()) { left.now = left.sel }
+    s.pane.touch = Touch { left }
+    let (page, was, steps) = (s.pane.page, settings_lines(s.prefs), msg is .Undo | .Redo)
+    let last = msg is .Login(_) | .ShowAgain(_) || msg == .Import(.Run) || (asked is .Some(what) && what != .ResetSettings && msg == .Dangerous(what))
+    apply_pane(mut s, move msg)
+    settle_sure(mut s)
+    if last { end_steps(mut s) } else if !steps { note_step(mut s, page, was) }
+    // The keyboard goes to the answer that changes nothing, and in the end back to the button that asked.
+    if s.pane.sure is .Some(_) { s.pane.touch.seek = control_id(s, KEEP_IT) } else if asked is .Some(what) { s.pane.touch.seek = control_id(s, what.key()) }
+    if why.len() > 0u64 && s.pane.note.len() == 0u64 { pane_note(mut s, why, true) }
+}
+
+/// The words of the editor have the keyboard once it opens, and in the end the button that opened it.
+pub fn turn_to_editor(mut s: State, was: bool) {
+    let open = s.pane.editor.open()
+    if open != was { s.pane.touch = Touch { seek: if open { editor_id() } else { control_id(s, EDIT_BUTTON) } } }
+}
+
+/// The alias that is being typed counts now, if there is one.
+pub fn end_alias(mut s: State) {
+    let (target, text) = (s.pane.touch.alias_of.clone(), s.pane.touch.alias.clone())
+    s.pane.touch.alias_of = ""
+    s.pane.touch.alias = ""
+    if target.len() > 0u64 { apply_pane(mut s, .SetAlias { target, text }) }
+}
+
+/// What is on the large keys at the top of General, with a tab between two of them.
+pub fn large_key_words(s: State) -> str {
+    if s.pane.recording && s.pane.record_for.len() == 0u64 { return "Type a Shortcut" }
+    let caps = std.text.join(s.os.caps(s.prefs.hotkey), "\t")
+    if caps.len() == 0u64 { "Record" } else { caps }
+}
+
+/// Keeps what they said, as they turn from one into the other.
+pub fn follow_keys(mut s: State) {
+    let now = large_key_words(s)
+    let n = s.pane.keys.len()
+    if n > 0u64 {
+        if s.pane.keys[n - 1u64] == now { return }
+        s.pane.keys_turn += 1
+    }
+    s.pane.keys.push(now)
+    // More than two turns are never under way.
+    if s.pane.keys.len() > 3u64 { s.pane.keys = s.pane.keys[1u64..4u64].to_vec() }
+}
+
+/// Open the window on a page. Only pages that it showed are a way back.
+pub fn open_page(mut s: State, p: Page) {
+    if !s.pane.open { s.pane.page = p }
+    update(mut s, .Pane(.Go(p)))
+    s.pane.show = true
+}
+
+/// Go to a page, which Back leads away from again.
+fn turn_to(mut s: State, p: Page) {
+    pane_to(mut s.pane, p)
+    settle_bindings(mut s)
+}
+
+/// Give `target` an alias, unless another one has it.
+priv fn set_alias(mut s: State, target: str, text: str) {
+    let alias = alias_of(text)
+    if alias_owner(s, alias, target) is .Some(i) {
+        let owner = target_name(s, s.bindings[i].target)
+        pane_note(mut s, "“$alias” already finds $owner. Choose another alias", true)
+        return
+    }
+    set_binding(mut s, target, .Alias, alias)
+    rebuild(mut s)
+}
+
+/// The opposite of `pane_back`.
+priv fn pane_forward(mut s: State) {
+    let n = s.pane.future.len()
+    if n == 0u64 { return }
+    let to = s.pane.future[n - 1u64]
+    s.pane.future.truncate(n - 1u64)
+    pane_remember(mut s.pane)
+    s.pane.page = to
+    s.pane.find = ""
+    settle_bindings(mut s)
+}
+
+/// Add an app whose copies are never kept, asking first when a pinned copy came from it.
+fn skip_app(mut s: State, name: str, sure: Option<Danger>) {
+    let app = skip_name(name)
+    if s.prefs.skip.contains(app) || pinned_from(s, app) == 0u64 || (sure is .Some(.DropSkipped) && s.pane.sure_app == app) {
+        s.pane.sure_app = ""
+        put_name(mut s, "clipboard_skip", s.prefs.skip.clone(), app, ", ")
+    } else {
+        s.pane.sure = .Some(.DropSkipped)
+        s.pane.sure_app = app
+    }
+}
+
+/// Do what destroys something, once `sure` says that it was asked about.
+priv fn destroy(mut s: State, what: Danger, sure: Option<Danger>) {
+    if sure != .Some(what) {
+        s.pane.sure = .Some(what)
+        return
+    }
+    match what {
+        // The switch itself does that, see `.Flip`.
+        .DropPins | .DropImages | .DropSkipped => {}
+        .ClearHistory => {
+            clear_copies(mut s)
+            pane_note(mut s, "History cleared", false)
+        }
+        .ResetRanking => {
+            s.habits.clear()
+            s.habits_dirty = true
+            pane_note(mut s, "Past use forgotten", false)
+        }
+        .UndoImport => s.pane.importing.want_undo = true,
+        .ResetSettings => {
+            restore_defaults(mut s)
+            pane_note(mut s, "Back to the defaults. ${s.os.press("⌘Z")} undoes it", false)
+        }
+    }
+    rebuild(mut s)
+}
+
+priv fn apply_pane(mut s: State, move msg: PaneMsg) {
+    let sure = s.pane.sure
+    s.pane.sure = .None
+    // The place for an alias stays open for the row that is changed, see `Pane.opened`.
+    if !(msg is .SetAlias { .. }) { s.pane.opened = "" }
+    if msg is .Recorded(_) {
+        // The key may also have pressed the button that has the keyboard focus.
+        s.pane.recording = true
+    } else {
+        s.pane.recording = false
+        pane_note(mut s, "", false)
+    }
+    match move msg {
+        .Go(p) => {
+            s.pane.find = ""
+            turn_to(mut s, p)
+        }
+        .Back => {
+            pane_back(mut s.pane)
+            settle_bindings(mut s)
+        }
+        .Walk(i) => {
+            walk_to(mut s, i)
+            settle_bindings(mut s)
+        }
+        .Forward => pane_forward(mut s),
+        .FindSetting(text) => s.pane.find = text,
+        .Close => s.pane.close = true,
+        .Leave => {
+            s.pane.close = true
+            s.pane.leave = true
+        }
+        .Fold => s.pane.fold = true,
+        .Record(target) => {
+            s.pane.recording = true
+            s.pane.record_for = target.clone()
+            s.pane.opened = target
+            s.pane.open_until = 0
+        }
+        .ToAlias => {
+            s.pane.opened = s.pane.record_for.clone()
+            s.pane.open_until = 0
+            s.pane.touch.seek = alias_id(s, s.pane.opened)
+        }
+        .StopRecording => {}
+        .LostKeyboard => pane_note(mut s, "Another app came forward, so nothing changed. If it uses that shortcut, change it there, then record again", true)
+        .ClearShortcut => if s.pane.record_for.len() > 0u64 {
+            let target = s.pane.record_for.clone()
+            set_binding(mut s, target, .Shortcut, "")
+        }
+        .Recorded(chord) => match chord {
+            .Good(text) => {
+                s.pane.recording = false
+                s.pane.try_hotkey = text.clone()
+                s.pane.opened = s.pane.record_for.clone()
+                s.pane.open_until = s.now + 5
+            }
+            .NeedsModifier => pane_note(mut s, s.os.pick("Hold ⌘, ⌥ or ⌃ with it", "Hold Ctrl, Alt or Super with it"), true)
+            .Unusable => pane_note(mut s, "Use a letter, a digit, an arrow, Space or F1 to F12", true)
+        }
+        .Login(on) => s.pane.want_login = .Some(on),
+        .Flip(w) if (s.pane.open || s.setup.on) && pins_lost(s, w) != .None && pins_lost(s, w) != sure => s.pane.sure = pins_lost(s, w),
+        .Flip(w) => {
+            // The paste switch shows whether pasting works, so it can be off while the setting is on.
+            let on = if w is .Paste { !pastes(s) } else { !s.prefs.is_on(w) }
+            if w is .Paste {
+                s.pane.asked = .None
+                s.pane.want_paste = on && s.pane.rights == 0u64
+            }
+            put_line(mut s, w.name(), if on { "on" } else { "off" })
+        }
+        .Resume => s.paused = false,
+        .CheckNow => s.news.ask_at = 0,
+        .Replay => {
+            if s.setup.waits { first_setup(mut s) } else { begin_setup(mut s, true) }
+            s.pane.close = true
+        }
+        .KeepHours(n) => put_line(mut s, "clipboard_hours", "$n"),
+        .Set { name, value } => put_line(mut s, name, value),
+        .InputSource(source) => put_line(mut s, "input_source", source),
+        .SearchWith(engine) => put_line(mut s, "web", engine),
+        .SeeThrough(n) => put_line(mut s, "glass", "$n"),
+        .Appear(how) => put_line(mut s, "appearance", how),
+        .OpenAs(how) => put_line(mut s, "search_bar", how),
+        .Bubble(name) => put_bubble(mut s, name),
+        .Speak(code) => put_line(mut s, "language", code),
+        .Undo => undo_change(mut s, false),
+        .Redo => undo_change(mut s, true),
+        .ChooseApp => s.pane.want_app = true,
+        .SkipApp(name) => skip_app(mut s, name, sure),
+        .KeepApp(name) => put_line(mut s, "clipboard_skip", std.text.join([n.clone() for n in s.prefs.skip if n != name], ", ")),
+        .ChooseFolder => s.pane.want_folder = true,
+        .LeaveOut(path) => put_folder(mut s, left_name(path, s.home)),
+        .LookAgain(name) => put_line(mut s, "files_skip", std.text.join([n.clone() for n in s.prefs.leave_out if n != name], ":")),
+        .ShowAgain(key) => bring_back(mut s, key),
+        .Dangerous(what) => destroy(mut s, what, sure),
+        .Find(text) => {
+            s.pane.find_target = text
+            settle_bindings(mut s)
+        }
+        .Show(n) => {
+            s.pane.shown = n
+            settle_bindings(mut s)
+        }
+        .SetAlias { target, text } => set_alias(mut s, target, text),
+        .Import(m) => {
+            // What was chosen is shown on the Search page.
+            if m is .Read(_) {
+                s.pane.find = ""
+                pane_to(mut s.pane, .Search)
+            }
+            update_import(mut s.pane.importing, move m)
+        }
+        .Do(act) => s.pane.action = act,
+        .Touch(_) | .Write { .. } => {}
+    }
+}
+
+/// Something to click, choose or type in at the end of a row. The key says what it does, see `pane_event`.
+@derive(Eq)
+pub enum Control {
+    Toggle { key: str, on: bool }
+    Push { key: str, label: str, danger: bool }
+    /// One of several, as pairs of a value and its words.
+    Choose { key: str, value: str, choices: Vec<(str, str)> }
+    /// Any of several side by side, each with a key, a sign, its words and whether it is on. Only a Mac has it so far.
+    Tick { key: str, choices: Vec<(str, str, str, bool)> }
+    /// A button that opens a menu of what it can add, the first `split` of them above a line.
+    Add { key: str, label: str, choices: Vec<(str, str)>, split: u64 }
+    /// A slider from 0 to 100. Only a window that Bloodcast draws itself has one.
+    Slide { key: str, value: i64 }
+    /// A field for a passphrase, which shows only how long it is. A Mac asks in a sheet instead.
+    Secret { key: str, value: str }
+    /// A shortcut that a click records anew. `""` is the one that opens Bloodcast.
+    Keys { target: str, caps: str }
+}
+
+/// One setting: its name, what is not obvious about it, and its controls.
+pub struct FormRow {
+    pub key: str
+    pub title: str
+    pub sub: str = ""
+    pub bad: bool = false
+    pub controls: Vec<Control> = []
+    /// Other words that people look for it by.
+    pub also: str = ""
+}
+
+/// Rows on one surface, with a heading above and a remark below when they need one.
+pub struct FormGroup {
+    pub title: str = ""
+    pub foot: str = ""
+    /// What the page is most about. It stands large above the rest.
+    pub lead: bool = false
+    /// The picture above its rows, see stage.blood.
+    pub stage: Option<Scene> = Option.None
+    /// What stands at the end of its heading.
+    pub more: Vec<Control> = []
+    pub rows: Vec<FormRow>
+}
+
+/// `groups` in the user's language.
+pub fn said_groups(s: State, groups: Vec<FormGroup>) -> Vec<FormGroup> {
+    let t = s.tongue
+    if t.code.len() == 0u64 { return groups.clone() }
+    [FormGroup { title: said_heading(s, g.title), foot: t.say(g.foot), more: [said_control(t, c) for c in g.more], rows: [FormRow { title: t.say(r.title), sub: t.say(r.sub), controls: [said_control(t, c) for c in r.controls], ..r.clone() } for r in g.rows], ..g.clone() } for g in groups]
+}
+
+priv fn said_control(t: Tongue, c: Control) -> Control {
+    match c {
+        .Push { key, label, danger } => .Push { key: key.clone(), label: t.say(label), danger }
+        .Tick { key, choices } => .Tick { key: key.clone(), choices: [(x.0.clone(), x.1.clone(), t.say(x.2), x.3) for x in choices] }
+        // A language goes by its own name, so that whoever speaks it finds it.
+        .Choose { key, value, choices } => .Choose { key: key.clone(), value: value.clone(), choices: if key == "language" { [(x.0.clone(), if x.0 == "auto" { t.say(x.1) } else { x.1.clone() }) for x in choices] } else { said_choices(t, choices) } }
+        .Add { key, label, choices, split } => .Add { key: key.clone(), label: t.say(label), choices: said_choices(t, choices), split }
+        _ => c.clone()
+    }
+}
+
+priv fn said_choices(t: Tongue, choices: Vec<(str, str)>) -> Vec<(str, str)> { [(c.0.clone(), t.say(c.1)) for c in choices] }
+
+/// Put rows under a heading, the one that is there or a new one.
+priv fn add_found(mut out: Vec<FormGroup>, title: str, more: Vec<Control>, move rows: Vec<FormRow>) {
+    if rows.len() == 0u64 { return }
+    if out.find_index(|g| g.title == title) is .Some(i) { for r in rows { out[i].rows.push(r.clone()) } } else { out.push(FormGroup { title: title.clone(), more: more.clone(), rows }) }
+}
+
+/// The settings that fit what is typed in the sidebar, under the names of their pages and of the groups there.
+pub fn found_settings(s: State) -> Vec<FormGroup> {
+    let words = [plain(w) for w in s.pane.find.trim().split(" ") if w.len() > 0u64]
+    let out: Vec<FormGroup> = []
+    for i in 0..PAGE_COUNT {
+        let p = page_at(i)
+        let groups: Vec<FormGroup> = if p is .Shortcuts { [FormGroup { rows: [FormRow { key: "all_shortcuts", title: "Shortcuts", sub: "For apps, commands, views, snippets and system actions", also: "hotkey keyboard aliases", controls: [button("page:$i", "Show")] }] }] } else { page_groups(s, p) }
+        for g in groups {
+            let rows: Vec<FormRow> = []
+            for r in g.rows {
+                let text = plain("${p.label()} ${g.title} ${r.title} ${r.sub} ${r.also} ${said_page(s, p.label())} ${s.tongue.say(g.title)} ${s.tongue.say(r.title)} ${s.tongue.say(r.sub)}")
+                // A question stays where it was asked, whatever it says.
+                let asks = r.controls.any(|c| c is .Push { key, .. } && key == KEEP_IT)
+                if asks || (r.title.len() > 0u64 && words.all(|w| find_ci(w, text, 0u64) is .Some(_))) { rows.push(r.clone()) }
+            }
+            // An app to remove says nothing without the words above it.
+            add_found(mut out, if g.title.len() > 0u64 { "${p.label()} › ${g.title}" } else { p.label() }, g.more, rows)
+        }
+    }
+    out
+}
+
+/// What the Shortcuts page can be narrowed to.
+pub const SHOWN: [str; 6] = ["Everything", "In use", "Apps", "Commands and views", "Snippets", "System"]
+
+/// A row of the Shortcuts page.
+pub struct BindingRow {
+    pub target: str
+    pub name: str
+    /// What kind of thing it is, or what is wrong with it.
+    pub about: str
+    pub bad: bool = false
+    /// The path of what has an icon of its own, or the name of a symbol.
+    pub icon: str = ""
+}
+
+/// The name of a page. `Search` is a button elsewhere.
+pub fn said_page(s: State, label: str) -> str { if label == "Search" { s.tongue.meant(label, "page") } else { s.tongue.say(label) } }
+
+/// The heading of a group, which begins with the name of its page where the search in Settings found it.
+priv fn said_heading(s: State, title: str) -> str {
+    let parts = title.split(" › ")
+    if parts.len() == 2u64 { "${said_page(s, parts[0])} › ${s.tongue.say(parts[1])}" } else { said_page(s, title) }
+}
+
+/// `kind_name` in the user's language.
+pub fn said_kind(s: State, item: ResultItem) -> str {
+    let name = kind_name(item)
+    if name == "Shortcut" { s.tongue.meant(name, "app") } else { s.tongue.say(name) }
+}
+
+pub fn kind_name(item: ResultItem) -> str {
+    if is_script(item) || is_extension(item) { return item.note.clone() }
+    match item.kind {
+        .App => if item.note.len() > 0u64 { item.note.clone() } else { "App" }
+        .Snippet => "Snippet"
+        .Note => "Note"
+        .System => if item.note.len() > 0u64 { item.note.clone() } else { "System action" }
+        .Setting => "System Settings"
+        .File => item.note.clone()
+        .Window | .Bookmark | .Event | .Project | .Process | .Extended | .Market => item.note.clone()
+        .Timer => "Timer"
+        .Calculator | .Currency | .Clipboard | .Fallback | .Printed | .Meaning | .Emoji | .MenuItem => ""
+        .Command => match item.action {
+            .Go(_) => "View"
+            .Ask(a) => if a.what.then is .Open && !(a.what.into is .Path) { "Link" } else { "Command" }
+            .Fill(t) => if t.then is .Open && !(t.into is .Path) { "Link" } else { "Command" }
+            .Open(what) => if what.starts_with("/") { "Command" } else { "Link" }
+            .RunShell(sh) => if runs_shortcut(sh) { "Shortcut" } else { "Command" }
+            _ => "Command"
+        }
+    }
+}
+
+/// Settings draws no emoji.
+fn setting_icon(item: ResultItem) -> str { if is_script(item) && !item.payload.starts_with("/") { "terminal" } else { item.payload.clone() } }
+
+priv fn is_shown(shown: u64, item: ResultItem) -> bool {
+    match shown {
+        2 => item.kind is .App
+        3 => item.kind is .Command
+        4 => item.kind is .Snippet
+        5 => item.kind is .System | .Setting
+        _ => true
+    }
+}
+
+/// What the page lists: what is in use first, then everything else that can have an alias or a shortcut.
+pub fn binding_rows(s: State) -> Vec<BindingRow> {
+    let out: Vec<BindingRow> = []
+    let all = targets(s, s.pane.find_target)
+    let typed = s.pane.find_target.trim().len() > 0u64
+    let shown = s.pane.shown
+    for target in s.pane.led {
+        if all.find_index(|r| r.key == target) is .Some(i) {
+            if is_shown(shown, all[i]) { out.push(BindingRow { target: target.clone(), name: said_title(s, all[i]), about: said_kind(s, all[i]), icon: setting_icon(all[i]) }) }
+        } else if !typed && shown < 2u64 {
+            out.push(BindingRow { target: target.clone(), name: target_name(s, target), about: "Not there any more", bad: true })
+        }
+    }
+    for item in all {
+        // Reading the files again can bring some that were not in use when the page was opened.
+        if shown == 1u64 && s.bindings.find_index(|b| b.target == item.key && (b.alias.len() > 0u64 || b.shortcut.len() > 0u64)) is .None { continue }
+        if !is_shown(shown, item) || s.pane.led.contains(item.key) { continue }
+        out.push(BindingRow { target: item.key.clone(), name: said_title(s, item), about: said_kind(s, item), icon: setting_icon(item) })
+    }
+    for i in 0..out.len() {
+        let target = out[i].target.clone()
+        if s.bindings.find_index(|b| b.target == target && (b.refused || b.kept)) is .Some(at) {
+            out[i].about = if s.bindings[at].kept { "Another app keeps this shortcut" } else if s.by_hand { "This desktop lets no app have shortcuts" } else { s.os.pick("macOS refused this shortcut", "Your desktop refused this shortcut") }
+            out[i].bad = true
+        }
+        if s.pane.recording && s.pane.record_for == target {
+            out[i].about = if shortcut_of(s, target).len() > 0u64 { "Esc cancels, Delete removes it" } else { "Esc cancels" }
+            out[i].bad = false
+        }
+    }
+    out
+}
+
+/// One line of fields for the window. No field can break the line.
+priv fn put(mut out: str, fields: Vec<str>) {
+    for i in 0..fields.len() {
+        if i > 0u64 { out.push("\t") }
+        out.push(fields[i].replace("\t", " ").replace("\n", " "))
+    }
+    out.push("\n")
+}
+
+priv fn flag(on: bool) -> str { if on { "1" } else { "0" } }
+
+priv fn page_symbol(p: Page) -> str {
+    match p {
+        .General => "gearshape.fill"
+        .Appearance => "circle.lefthalf.filled"
+        .Clipboard => "clipboard.fill"
+        .Files => "folder.fill"
+        .Search => "magnifyingglass"
+        .Shortcuts => "command"
+        .About => "bolt.fill"
+    }
+}
+
+priv fn put_control(mut out: str, s: State, c: Control) {
+    match c {
+        .Toggle { key, on } => put(mut out, ["C", "switch", key.clone(), flag(on)])
+        .Push { key, label, danger } => put(mut out, ["C", "push", key.clone(), label.clone(), flag(danger), if key == EDIT_BUTTON && s.own_dir.len() > 0u64 { std.path.join(s.own_dir, "commands.tsv") } else { "" }])
+        .Choose { key, value, choices } => {
+            let fields: Vec<str> = ["C", if is_side_by_side(key) { "pick" } else { "choose" }, key.clone(), value.clone()]
+            for x in choices {
+                fields.push(x.0.clone())
+                fields.push(x.1.clone())
+            }
+            put(mut out, fields)
+        }
+        .Tick { key, choices } => {
+            let fields: Vec<str> = ["C", "tick", key.clone()]
+            for x in choices { for f in [x.0.clone(), x.1.clone(), x.2.clone(), flag(x.3)] { fields.push(f.clone()) } }
+            put(mut out, fields)
+        }
+        .Keys { target, caps } => put(mut out, ["C", "keys", target.clone(), caps.clone()])
+        .Add { key, label, choices: _, split: _ } => put(mut out, ["C", "add", key.clone(), label.clone()])
+        .Slide { key, value } => put(mut out, ["C", "slide", key.clone(), "$value"])
+        .Secret { key, value } => put(mut out, ["C", "secret", key.clone(), "${std.text.char_count(value)}"])
+    }
+}
+
+/// The whole window as text, a line for each thing in it: `W` the window, `S` a page in the sidebar, `T` a heading or a gap there, `P` a problem in a file, `G` a
+/// Where the page is scrolled for itself: the preview of an import begins at its top, though it takes the place of a page that
+/// is mostly scrolled down to its button. The Mac reads the number in front.
+pub fn page_place(s: State) -> str { "${s.pane.page.index()}${if s.pane.importing.shows() { " import" } else { "" }}" }
+
+/// group, `R` a row, `C` a control of that row, `F` a remark, `H` the head of About, `V` a picture of what is set there, `B` a row of the table.
+pub fn form(s: State) -> str {
+    let out = ""
+    let typed = s.pane.find.trim().len() > 0u64
+    let about = s.pane.page is .About && !typed
+    let table = s.pane.page is .Shortcuts && !typed
+    let recording = if s.pane.recording { "1${s.pane.record_for}" } else { "" }
+    put(mut out, ["W", page_place(s), s.tongue.say(s.pane.note), flag(s.pane.note_bad), s.pane.find.clone(), flag(pane_has_way(s.pane)), flag(s.pane.future.len() > 0u64), recording, said_page(s, if typed { "Search" } else { s.pane.page.label() }), flag(table), s.pane.find_target.clone(), "${s.pane.shown}", "${s.pane.note_turn}"])
+    for i in 0..PAGE_COUNT {
+        // General, Appearance and About stand apart from what Bloodcast can do.
+        if page_at(i) is .Clipboard { put(mut out, ["T", s.tongue.say("Features")]) } else if page_at(i) is .About { put(mut out, ["T", ""]) }
+        put(mut out, ["S", said_page(s, page_at(i).label()), page_symbol(page_at(i))])
+    }
+    for stop in pane_stops(s) { put(mut out, ["Y", said_stop(s, stop)]) }
+    for p in s.problems { put(mut out, ["P", s.tongue.say(p), p[0u64..p.find(": ") ?? 0u64].clone(), "${line_named(p)}"]) }
+    if about { put(mut out, ["H", "Bloodcast", if s.pane.version.len() > 0u64 { s.tongue.say("Version ${s.pane.version}") } else { "" }, s.tongue.say("Made in Blood")]) }
+    if table {
+        for n in SHOWN { put(mut out, ["N", s.tongue.say(n)]) }
+        let rows = binding_rows(s)
+        if rows.len() == 0u64 { put(mut out, ["E", s.tongue.say(if s.pane.find_target.trim().len() > 0u64 { "No results" } else { "Nothing here yet" })]) }
+        for r in rows {
+            let at = s.bindings.find_index(|b| b.target == r.target)
+            let alias = if at is .Some(i) { s.bindings[i].alias.clone() } else { "" }
+            let keys = if at is .Some(i) { s.bindings[i].shortcut.clone() } else { "" }
+            put(mut out, ["B", r.target.clone(), r.name.clone(), s.tongue.say(r.about), flag(r.bad), r.icon.clone(), alias, if keys.len() > 0u64 { std.text.join(s.os.caps(keys), " ") } else { "" }])
+        }
+        return out
+    }
+    let importing = s.pane.page is .Search && s.pane.importing.shows()
+    let groups = said_groups(s, if typed { found_settings(s) } else if importing { import_groups(s.pane.importing) } else { page_groups(s, s.pane.page) })
+    for g in groups {
+        put(mut out, ["G", g.title.clone(), if g.lead && !typed { "lead" } else { "" }])
+        for c in g.more { put_control(mut out, s, c) }
+        if g.stage is .Some(scene) { if !typed { put(mut out, scene_line(s, scene)) } }
+        for r in g.rows {
+            put(mut out, ["R", r.key.clone(), r.title.clone(), r.sub.clone(), flag(r.bad)])
+            for c in r.controls {
+                put_control(mut out, s, c)
+            }
+        }
+        if g.foot.len() > 0u64 { put(mut out, ["F", g.foot.clone()]) }
+    }
+    if typed && groups.len() == 0u64 { put(mut out, ["E", s.tongue.say("No settings found for “${head_of(s.pane.find.trim(), 30u64)}”")]) }
+    out
+}
+
+/// What something in the window means, by the key that `form` gave it.
+pub fn pane_event(s: State, key: str, value: str) -> Option<PaneMsg> {
+    let at = key.find(":") ?? key.len()
+    let rest = if at < key.len() { key[at + 1u64..].clone() } else { "" }
+    let dir = s.own_dir.clone()
+    match key[0u64..at] {
+        "page" => .Some(.Go(page_at((std.num.parse_i64(rest) ?? 0).to_u64())))
+        "back" => .Some(.Back)
+        "forward" => .Some(.Forward)
+        "leave" => .Some(.Leave)
+        "way" => .Some(.Walk((std.num.parse_i64(value) ?? 0).to_u64()))
+        "find" => .Some(.FindSetting(value.clone()))
+        "find_target" => .Some(.Find(value.clone()))
+        "shown" => .Some(.Show((std.num.parse_i64(value) ?? 0).to_u64()))
+        "close" => .Some(.Close)
+        "reload" => .Some(.Do(.Reload))
+        "record" => .Some(.Record(rest))
+        "stop" => .Some(.StopRecording)
+        "lost" => .Some(.LostKeyboard)
+        "clear_keys" => .Some(.ClearShortcut)
+        "to_alias" => .Some(.ToAlias)
+        "chord" => {
+            let parts = value.split(" ")
+            if parts.len() != 2u64 { return .None }
+            .Some(.Recorded(chord_on(s.os, (std.num.parse_i64(parts[0]) ?? 0).to_u32(), (std.num.parse_i64(parts[1]) ?? 0).to_i32())))
+        }
+        "alias" => .Some(.SetAlias { target: rest, text: value.clone() })
+        "login" => .Some(.Login(value == "1"))
+        "switch" => {
+            for w in SWITCHES { if w.name() == rest { return .Some(.Flip(w)) } }
+            .None
+        }
+        "keep" => .Some(.KeepHours(std.num.parse_i64(value) ?? 0))
+        "keep_copies" => .Some(.Set { name: "clipboard_keep", value: value.clone() })
+        "files_in" | "files_by" => .Some(.Set { name: key.clone(), value: value.clone() })
+        "input_source" => .Some(.InputSource(value.clone()))
+        "web" => .Some(.SearchWith(value.clone()))
+        "glass" => .Some(.SeeThrough(std.num.parse_i64(value) ?? 25))
+        "language" => .Some(.Speak(value.clone()))
+        "improve" => .Some(.Do(.Open("$REPO_URL/tree/main/languages")))
+        "appearance" => .Some(.Appear(value.clone()))
+        "search_bar" => .Some(.OpenAs(value.clone()))
+        "bubble" => .Some(.Bubble(rest))
+        "undo" => .Some(.Undo)
+        "redo" => .Some(.Redo)
+        "defaults" => .Some(.Dangerous(.ResetSettings))
+        "cancel" => .Some(.StopRecording)
+        "skip_add" => .Some(.ChooseApp)
+        "skipped" => .Some(.SkipApp(value.clone()))
+        "skip_anyway" => if s.pane.sure_app.len() > 0u64 { .Some(.SkipApp(s.pane.sure_app.clone())) } else { .None }
+        "unskip" => .Some(.KeepApp(rest))
+        "leave_add" => .Some(.ChooseFolder)
+        "leave_out" => .Some(.LeaveOut(value.clone()))
+        "look_again" => .Some(.LookAgain(rest))
+        "unhide" => .Some(.ShowAgain(rest))
+        "clear" => .Some(.Dangerous(.ClearHistory))
+        "reset" => .Some(.Dangerous(.ResetRanking))
+        "import" => .Some(.Import(.ChooseFile))
+        "import_file" => .Some(.Import(.Read(value.clone())))
+        "import_add" => .Some(.Import(.Pick { row: (std.num.parse_i64(rest) ?? -1).to_u64(), choice: if value == "1" { .Add } else { .Leave } }))
+        "import_pick" => {
+            let .Some(c) = choice_of(value) else { return .None }
+            .Some(.Import(.Pick { row: (std.num.parse_i64(rest) ?? -1).to_u64(), choice: c }))
+        }
+        "import_all" => {
+            let .Some(c) = choice_of(value) else { return .None }
+            .Some(.Import(.PickAll(c)))
+        }
+        "import_take" => .Some(.Import(.TakeAll(value == "1")))
+        "import_words" => .Some(.Import(.Words(value.clone())))
+        "export" => .Some(.Import(.Export))
+        "import_unlock" => .Some(.Import(.Unlock))
+        "import_more" => .Some(.Import(.More))
+        "import_run" => .Some(.Import(.Run))
+        "import_cancel" => .Some(.Import(.Cancel))
+        "import_undo" => .Some(.Dangerous(.UndoImport))
+        // A Mac opens its own editor itself.
+        "edit_commands" => .Some(if s.os is .Linux { .Write { msg: .Open("$dir/commands.tsv"), cell: 0.0 } } else { .Do(.Edit("$dir/commands.tsv")) })
+        "open_scripts" => .Some(.Do(.Open("$dir/scripts")))
+        "open_snippets" => .Some(.Do(.Open("$dir/snippets")))
+        "open_notes" => .Some(.Do(.Open("$dir/notes")))
+        "folder" => .Some(.Do(.Open(dir)))
+        "access" => .Some(.Do(.Allow(2u64)))
+        "allow_copies" => .Some(.Do(.Allow(4u64)))
+        "allow_calendar" => .Some(.Do(.Allow(ALLOW_CALENDAR)))
+        "resume" => .Some(.Resume)
+        "check_now" => .Some(.CheckNow)
+        "log" => .Some(.Do(.ShowLog))
+        "opening" => .Some(.Replay)
+        "releases" => .Some(.Do(.Open(RELEASES_URL)))
+        "source" => .Some(.Do(.Open(REPO_URL)))
+        "issues" => .Some(.Do(.Open("$REPO_URL/issues")))
+        _ => .None
+    }
+}

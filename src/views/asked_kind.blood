@@ -1,0 +1,60 @@
+/// Words that ask for a kind of file: `kind:pdf`, `kind:folder taxes`, `folder taxes`.
+namespace bloodcast
+
+/// The letters of `Found.kind`, and what people call those.
+priv const KIND_WORDS: [(str, str); 6] = [("d", "folder|folders|directory"), ("i", "image|images|picture|pictures|photo|photos"), ("v", "video|videos|movie|movies|film|films"), ("a", "audio|music|sound|song|songs"), ("t", "document|documents|text"), ("z", "archive|archives")]
+
+pub struct Sought {
+    /// A letter of `Found.kind`, or `""` for any.
+    pub kind: str = ""
+    pub words: str = ""
+    /// A kind was asked for, be it by an ending.
+    pub narrowed: bool = false
+}
+
+/// What `typed` looks for. A kind that is no word for many is an ending: `kind:pdf`.
+pub fn sought(typed: str) -> Sought {
+    let out = Sought {}
+    let words: Vec<str> = []
+    for w in typed.split(" ") {
+        let kind = std.text.ascii_lower_str(w)
+        if !kind.starts_with("kind:") || kind.len() < 7u64 {
+            words.push(w.clone())
+            continue
+        }
+        kind = kind[5u64..].clone()
+        out.narrowed = true
+        if KIND_WORDS.find_index(|k| k.1.split("|").contains(kind)) is .Some(i) { out.kind = KIND_WORDS[i].0.clone() } else { words.push(".$kind") }
+    }
+    out.words = std.text.join(words, " ").trim().clone()
+    out
+}
+
+priv fn says_folder(word: str) -> bool { eq_ci(word, "folder") || eq_ci(word, "folders") }
+
+/// `taxes` for `folder taxes` and `taxes folder`, or `""`.
+priv fn folder_named(q: str) -> str {
+    let words: Vec<str> = [w.clone() for w in q.split(" ") if w.len() > 0u64]
+    let n = words.len()
+    if n < 2u64 { return "" }
+    let first = says_folder(words[0])
+    if !first && !says_folder(words[n - 1u64]) { return "" }
+    words = [words[i].clone() for i in (if first { 1u64 } else { 0u64 })..(if first { n } else { n - 1u64 })]
+    std.text.join(words, " ")
+}
+
+/// Whether `f` still fits `q`, which is plain, before the answer to it is there.
+pub fn still_fits(q: str, f: Found) -> bool {
+    let want = sought(q)
+    let name = file_name(f.path)
+    let folder = folder_named(want.words)
+    (want.kind.len() == 0u64 || want.kind == f.kind) && (has_words(want.words, name) || (folder.len() > 0u64 && f.kind == "d" && has_words(folder, name)))
+}
+
+/// Whether `f` is what `q` asks for by its name or its kind, and not only something that has the words.
+pub fn is_asked_for(q: str, f: Found) -> bool {
+    let want = sought(q)
+    let name = file_name(f.path)
+    let folder = folder_named(want.words)
+    want.narrowed || is_named(want.words, name) || (folder.len() > 0u64 && f.kind == "d" && has_words(folder, name))
+}

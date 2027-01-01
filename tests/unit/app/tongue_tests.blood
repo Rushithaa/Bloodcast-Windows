@@ -1,0 +1,127 @@
+namespace bloodcast
+
+priv const TEXTS: str = "0\tToday\n0\tOpen\n1:1\t1 day\n1:1\tin 1 day\n0\tMarch\n0\tof March\n0\tFriday\n0\tand\n0\tFiles\n1\t\u{1}n1 days left in \u{1}n2\n0\tSearch \u{1}v1 for “\u{1}v2”\n0\t\u{1}t1, \u{1}m2 \u{1}n3, \u{1}n4\n0\t\u{1}t1, \u{1}n3 \u{1}m2 \u{1}n4\n1\tin \u{1}n1 days\n1\t\u{1}n1 days\n0\t\u{1}t1 Timer\n0\t\u{1}t1 ago\n0\tWrong, \u{1}t1"
+priv const POLISH: str = "Polski\t0\t4\t0\t1\nDzisiaj\nOtwórz\n{1} dzień\u{1f}{1} dni\u{1f}{1} dni\nza {1} dzień\u{1f}za {1} dni\u{1f}za {1} dni\nmarzec\nmarca\npiątek\ni\nPliki\nzostał {1} dzień {2}\u{1f}zostały {1} dni {2}\u{1f}zostało {1} dni {2}\nSzukaj „{2}” w {1}\n{1}, {3} {2} {4}\n{1}, {3} {2} {4}\nza {1} dzień\u{1f}za {1} dni\u{1f}za {1} dni\n{1} dzień\u{1f}{1} dni\u{1f}{1} dni\nMinutnik: {1}\n{1} temu\n"
+
+priv fn polish() -> Tongue { tongue_of("pl", TEXTS, POLISH) ?? Tongue {} }
+
+test "texts are shown in the user's language" {
+    let t = polish()
+    assert t.code == "pl" && !t.right && !t.checked
+    assert t.say("Today") == "Dzisiaj"
+    assert t.say("report.pdf") == "report.pdf" && t.say("") == ""
+    assert t.say("Search Google for “today for “x””") == "Szukaj „today for “x”” w Google"
+    // What nobody has translated yet stays in English, whole.
+    assert t.say("Wrong, Today") == "Wrong, Today"
+    assert (Tongue {}).say("Today") == "Today"
+}
+
+test "words follow their number" {
+    let t = polish()
+    assert t.say("1 day") == "1 dzień" && t.say("in 1 day") == "za 1 dzień"
+    assert t.say("22 days left in 2026") == "zostały 22 dni 2026" && t.say("12 days left in 2026") == "zostało 12 dni 2026"
+    assert t.say("In 3 days") == "Za 3 dni"
+    assert t.say("3 Day Timer") == "Minutnik: 3 dni" && t.say("x ago") == "x ago"
+}
+
+test "fractions use the plural of their own" {
+    let texts = "1\t\u{1}n1 hours\n0\tToday"
+    let hindi = tongue_of("hi", texts, "हिन्दी\t0\t12\t0\t1\n{1} घंटा\u{1f}{1} घंटे\nआज") ?? Tongue {}
+    let hebrew = tongue_of("he", texts, "עברית\t0\t8\t0\t1\n{1} שעה\u{1f}שעתיים\u{1f}{1} שעות\nהיום") ?? Tongue {}
+    assert hindi.say("1.5 hours") == "1.5 घंटे" && hebrew.say("1.5 hours") == "1.5 שעות"
+    assert hindi.say("2 hours") == "2 घंटे" && forms(12u64, "0 1 2 5 1.5") == "00111"
+}
+
+test "dates are written the language's way" {
+    let t = polish()
+    assert t.say("Friday, March 4, 2026") == "piątek, 4 marca 2026" && t.say("Friday, 4 March 2026") == "piątek, 4 marca 2026"
+    assert t.say("March") == "marzec"
+}
+
+test "a day before a time brings its word" {
+    let t = tongue_of("de", "0\tFriday\n0\tSpace\n0\ton Friday\n0\ton \u{1}m1 at \u{1}v2", "Deutsch\t0\t1\t0\t1\nFreitag\nLeertaste\nam Freitag\n{1} um {2}") ?? Tongue {}
+    assert t.say("on Friday at 17:00") == "am Freitag um 17:00"
+    assert std.text.join(t.caps(["Alt", "Space"]), " ") == "Alt Leertaste"
+}
+
+test "words before other notes are not taken for a name" {
+    let t = tongue_of("de", "0\t\u{1}v1  ·  \u{1}n2% CPU\n0\tPorts \u{1}v1", "Deutsch\t0\t1\t0\t1\n{1}  ·  {2}% CPU\nPorte {1}") ?? Tongue {}
+    assert t.say("Ports 3000, 9229  ·  73.0 MB  ·  0% CPU") == "Porte 3000, 9229  ·  73.0 MB  ·  0% CPU"
+}
+
+test "what a program takes is translated to its last note" {
+    let t = tongue_of("ar", "0\t\u{1}v1  ·  \u{1}n2% CPU\n0\t\u{1}t1  ·  ID \u{1}v2\n2\t\u{1}t1  ·  \u{1}n2 processes\n0\tPorts \u{1}v1\n0\t\u{1}n1 GB", "العربية\t0\t1\t0\t1\n{1}  ·  {2}% من المعالج\n{1}  ·  المعرّف {2}\n{1}  ·  {2} عملية\nالمنافذ {1}\n{1} جيجابايت") ?? Tongue {}
+    assert t.say("1.3 GB  ·  4% CPU") == "1.3 جيجابايت  ·  4% من المعالج"
+    assert t.say("1.3 GB  ·  4% CPU  ·  3 processes") == "1.3 جيجابايت  ·  4% من المعالج  ·  3 عملية"
+    assert t.say("Ports 3000, 9229  ·  1.3 GB  ·  0% CPU  ·  ID 512") == "المنافذ 3000, 9229  ·  1.3 جيجابايت  ·  0% من المعالج  ·  المعرّف 512"
+}
+
+test "a time after a date stays as it is" {
+    let t = polish()
+    assert t.moment("March 4, 2026, 14:29") == "${t.say("March 4, 2026")} 14:29" && t.moment("Today, 14:29") == "Dzisiaj 14:29"
+    assert (Tongue {}).moment("Sep 6, 2026, 14:29") == "Sep 6, 2026, 14:29"
+}
+
+test "a time goes by the language's words and order" {
+    let t = tongue_of("ja", "0\tTuesday\n0\ttomorrow\n0\t\u{1}v1 AM\n0\t\u{1}v1 PM\n0\tIn \u{1}v1, when it is \u{1}v2 here", "日本語\t0\t0\t0\t1\n火曜日\n明日\n午前{1}\n午後{1}\nここが{2}のときの{1}の時刻") ?? Tongue {}
+    assert t.say("4:23 AM Tuesday") == "火曜日 午前4:23" && t.say("16:23 Tuesday") == "火曜日 16:23" && t.say("4:23 PM") == "午後4:23" && t.say("4:23 PM tomorrow") == "明日 午後4:23"
+    assert t.say("In Tokyo, when it is 5:00 PM here") == "ここが午後5:00のときのTokyoの時刻"
+    assert polish().say("March 4, 2026, 19:00") == "${polish().say("March 4, 2026")}, 19:00" && t.say("Report 5 PM") == "Report 5 PM"
+    assert t.say("16:23") == "16:23" && t.say("4:2 AM") == "4:2 AM" && t.say("4:23 Report") == "4:23 Report"
+}
+
+test "notes beside each other are translated one by one" {
+    let t = polish()
+    assert t.say("Tokyo · Friday, March 4, 2026 · 3 days ago") == "Tokyo · piątek, 4 marca 2026 · 3 dni temu"
+    assert t.say("Today · report.pdf") == "Dzisiaj · report.pdf" && t.say("Files and Today") == "Pliki i Dzisiaj" && t.say("Files and x") == "Files and x"
+}
+
+priv fn forms(rule: u64, numbers: str) -> str { std.text.join(["${plural_form(rule, n)}" for n in numbers.split(" ")], "") }
+
+test "each language counts its own way" {
+    assert forms(0u64, "0 1 2") == "000" && forms(1u64, "0 1 2") == "101" && forms(2u64, "0 1 2 1.5") == "0010"
+    assert forms(3u64, "1 2 5 11 21 22 112 1,001") == "01220120" && forms(4u64, "1 2 5 21 22") == "01221"
+    assert forms(5u64, "0 1 2 3 11 100 103") == "0123453" && forms(6u64, "1 2 5") == "012"
+    assert forms(8u64, "1 2 3") == "012" && forms(9u64, "1 0 19 20 101") == "01121" && forms(10u64, "1 2 11 21 10") == "01202" && forms(11u64, "1 2 3 5 101") == "01230"
+    assert forms(2u64, "0.5 1.5 2.5") == "001" && forms(12u64, "0.5 1.0 1.5 2.5") == "0011" && forms(8u64, "1.5 2") == "21"
+}
+
+test "the language is the system's unless another one is chosen" {
+    let have: Vec<str> = ["de", "es", "es-419", "fr", "fr-CA", "nb", "pt-BR", "pt-PT", "zh-HK", "zh-Hans", "zh-Hant"]
+    assert choose_tongue("auto", "de_AT.UTF-8 fr", have) == "de" && choose_tongue("auto", "sq_AL.UTF-8 fr_CA.UTF-8", have) == "fr-CA"
+    assert choose_tongue("auto", "en-US de", have) == "" && choose_tongue("auto", "C", have) == "" && choose_tongue("auto", "", have) == ""
+    assert choose_tongue("auto", "zh-Hans-CN", have) == "zh-Hans" && choose_tongue("auto", "zh_TW", have) == "zh-Hant" && choose_tongue("auto", "zh-Hant-HK", have) == "zh-HK"
+    // How it is written counts before the place.
+    for tag in ["zh", "zh_CN.UTF-8", "zh-SG", "zh-MY", "zh-Hans-HK", "zh-Hans-TW", "zh-Hans-MO", "ZH_hAnS_hK", "zh-Hans-CN-u-ca-chinese", "cmn-Hans", "cmn-CN", "yue-Hans-CN"] { assert choose_tongue("auto", tag, have) == "zh-Hans" }
+    for tag in ["zh-HK", "zh_HK.UTF-8", "zh-MO", "zh-Hant-MO", "yue", "yue-Hant-HK"] { assert choose_tongue("auto", tag, have) == "zh-HK" }
+    for tag in ["zh-TW", "zh_TW@foo", "zh_TW.UTF-8", "zh-Hant", "zh-Hant-US", "zh-Hant-CN"] { assert choose_tongue("auto", tag, have) == "zh-Hant" }
+    assert choose_tongue("auto", "zh-Latn de", have) == "de" && choose_tongue("auto", "pt-Latn-BR", have) == "pt-BR" && choose_tongue("auto", "es-ES-u-nu-latn", have) == "es" && choose_tongue("auto", "fr-CA-x-old", have) == "fr-CA"
+    assert choose_tongue("auto", "pt", have) == "pt-BR" && choose_tongue("auto", "pt_PT", have) == "pt-PT" && choose_tongue("auto", "es-MX", have) == "es-419" && choose_tongue("auto", "nn_NO", have) == "nb"
+    assert choose_tongue("en", "de", have) == "" && choose_tongue("fr", "de", have) == "fr" && choose_tongue("xx", "de", have) == ""
+    for (typed, code) in [("RO", "ro"), ("ro-RO", "ro"), ("pt_br", "pt-BR"), ("en-GB", "")] { assert tongue_for(typed, ["ro", "pt-BR"]) == .Some(code.clone()) }
+    assert tongue_for("romanian", ["ro"]) is .None
+    for code in have { assert tongue_for(code, have) == .Some(code.clone()) }
+}
+
+test "a damaged text file is no language rather than a trap" {
+    let lines = "Deutsch\t0\t1\t0\t1\nX\nY"
+    for bad in ["0\ta\u{1}\u{1}b\n0\tY", "0\ta\u{1}t\u{1}b\n0\tY", "0\ta\u{1}tX\n0\tY", "0\ta\u{1}t/b\n0\tY"] {
+        assert tongue_of("de", bad, lines) is .None
+    }
+    assert tongue_of("de", "0\t\u{1}\n0\tY", lines) is .None
+}
+
+test "a sentence after a text of two is translated as well" {
+    let texts = "0\tLinks go into a file. The rest is left out.\n0\tNot brought over: \u{1}t1."
+    let german = tongue_of("de", texts, "Deutsch\t0\t1\t0\t1\nLinks kommen in eine Datei. Der Rest entfällt.\nNicht übernommen: {1}.") ?? Tongue {}
+    assert german.say("Links go into a file. The rest is left out. Not brought over: icon, openWith.") == "Links kommen in eine Datei. Der Rest entfällt. Nicht übernommen: icon, openWith."
+    assert german.say("Links go into a file. The rest is left out. Something else.") == "Links go into a file. The rest is left out. Something else."
+    let chinese = tongue_of("zh-Hans", texts, "简体中文\t0\t0\t0\t1\n链接会加入文件。其余不导入。\n未导入：{1}。") ?? Tongue {}
+    assert chinese.say("Links go into a file. The rest is left out. Not brought over: icon.") == "链接会加入文件。其余不导入。未导入：icon。"
+}
+
+test "a size in a sentence is written as it is alone" {
+    let t = tongue_of("de", "0\t\u{1}v1 in use\n0\tOf \u{1}v1 · \u{1}v2\n0\t\u{1}n1.\u{1}n2 GB", "Deutsch\t0\t1\t0\t1\n{1} belegt\nVon {1} · {2}\n{1},{2} GB") ?? Tongue {}
+    assert t.say("8.4 GB in use") == "8,4 GB belegt" && t.say("212 GB in use") == "212 GB belegt"
+    assert t.say("Of 16 GB · 8.4 GB") == "Von 16 GB · 8,4 GB"
+}

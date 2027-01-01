@@ -1,0 +1,245 @@
+/// SQL laid out so that a person can read it: `kit.sql(text, kit.SqlStyle { … })`. It knows the words and quotes of all common databases
+/// together, so nobody has to say which one it is. What it does not know stays as it is.
+namespace kit
+
+pub enum SqlWords { AsTheyAre, Large, Small }
+
+pub struct SqlStyle { pub unit: str = "  ", pub words: SqlWords = SqlWords.AsTheyAre }
+
+/// 1 word, 2 quoted name or text, 3 number, 4 note to the end of the line, 5 note, 6 sign, 7 something to fill in.
+priv struct Piece { text: str, kind: u8, gap: bool, fresh: bool }
+
+/// Begin a line of their own, and what follows is moved in below.
+priv const CLAUSES: str = "|SELECT DISTINCT|SELECT ALL|SELECT|FROM|WHERE|GROUP BY|HAVING|ORDER BY|LIMIT|OFFSET|FETCH FIRST|FETCH NEXT|WINDOW|QUALIFY|INSERT INTO|INSERT OVERWRITE|INSERT|REPLACE INTO|VALUES|SET|RETURNING|ON CONFLICT|DO UPDATE SET|ON DUPLICATE KEY UPDATE|WITH RECURSIVE|WITH|PARTITION BY|CLUSTER BY|DISTRIBUTE BY|SORT BY|LATERAL VIEW|FOR UPDATE|FOR SHARE|MERGE INTO|WHEN MATCHED|WHEN NOT MATCHED|START WITH|CONNECT BY|"
+/// Begin a line of their own, and go on in it.
+priv const HEADS: str = "|CREATE OR REPLACE TEMPORARY TABLE|CREATE OR REPLACE TABLE|CREATE OR REPLACE VIEW|CREATE OR REPLACE FUNCTION|CREATE TEMPORARY TABLE|CREATE TEMP TABLE|CREATE TABLE|CREATE MATERIALIZED VIEW|CREATE VIEW|CREATE UNIQUE INDEX|CREATE INDEX|CREATE FUNCTION|CREATE PROCEDURE|CREATE TRIGGER|CREATE DATABASE|CREATE SCHEMA|CREATE TYPE|ALTER TABLE|DROP TABLE|DROP VIEW|DROP INDEX|TRUNCATE TABLE|TRUNCATE|DELETE FROM|UPDATE|ADD COLUMN|DROP COLUMN|ALTER COLUMN|RENAME TO|RENAME COLUMN|EXPLAIN ANALYZE|EXPLAIN|"
+priv const JOINS: str = "|NATURAL LEFT JOIN|NATURAL JOIN|LEFT OUTER JOIN|RIGHT OUTER JOIN|FULL OUTER JOIN|INNER JOIN|LEFT JOIN|RIGHT JOIN|FULL JOIN|CROSS JOIN LATERAL|LEFT JOIN LATERAL|CROSS JOIN|CROSS APPLY|OUTER APPLY|LEFT SEMI JOIN|LEFT ANTI JOIN|ASOF JOIN|STRAIGHT_JOIN|JOIN LATERAL|JOIN|"
+priv const JOINED: str = "|UNION ALL|UNION DISTINCT|UNION|INTERSECT ALL|INTERSECT|EXCEPT ALL|EXCEPT|MINUS|"
+/// Belong together and stay in their line, though a word in them could begin something.
+priv const PLAIN: str = "|IS NOT DISTINCT FROM|IS DISTINCT FROM|ON DELETE SET NULL|ON DELETE SET DEFAULT|ON UPDATE SET NULL|ON UPDATE SET DEFAULT|ON DELETE|ON UPDATE|WITH TIME ZONE|WITHOUT TIME ZONE|WITH LOCAL TIME ZONE|WITH ORDINALITY|WITH TIES|WITH ROLLUP|WITH CHECK|WITHIN GROUP|CHARACTER SET|IF NOT EXISTS|"
+/// With a space before a bracket behind them, unlike the name of a function.
+priv const SPACED: str = " IN VALUES AS AND OR NOT ON EXISTS WHERE FROM SELECT JOIN USING OVER WHEN THEN ELSE BY ANY SOME ALL UNION EXCEPT INTERSECT HAVING LIMIT BETWEEN LIKE ILIKE IS CHECK KEY REFERENCES UNIQUE FILTER GROUP WITH SET RETURNING DISTINCT CASE INTO TABLE DEFAULT "
+priv const WORDS_OF_SQL: str = " ADD AFTER ALL ALTER ANALYZE AND ANTI ANY APPLY AS ASC ASOF AUTO_INCREMENT AUTOINCREMENT BEFORE BEGIN BETWEEN BY CASCADE CASE CHARACTER CHECK CLUSTER COLLATE COLUMN COMMENT COMMIT CONFLICT CONNECT CONSTRAINT CREATE CROSS CURRENT CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DATABASE DECLARE DEFAULT DELETE DESC DESCRIBE DISTINCT DISTRIBUTE DO DROP DUPLICATE EACH ELSE ELSEIF END ENGINE ESCAPE EXCEPT EXECUTE EXISTS EXPLAIN FALSE FETCH FILTER FIRST FOLLOWING FOR FOREIGN FROM FULL FUNCTION GENERATED GRANT GROUP HAVING IDENTITY IF IGNORE ILIKE IN INDEX INNER INSERT INTERSECT INTERVAL INTO IS JOIN KEY LANGUAGE LAST LATERAL LEFT LIKE LIMIT LOCAL MATCHED MATERIALIZED MERGE MINUS NATURAL NEXT NO NOT NULL NULLS OF OFFSET ON ONLY OR ORDER ORDINALITY OUTER OVER OVERWRITE PARTITION PRECEDING PRIMARY PROCEDURE QUALIFY RANGE RECURSIVE REFERENCES REGEXP RENAME REPLACE RESTRICT RETURNING RETURNS REVOKE RIGHT RLIKE ROLLBACK ROLLUP ROW ROWS SCHEMA SELECT SEMI SET SHARE SIMILAR SOME SORT START STRAIGHT_JOIN TABLE TEMP TEMPORARY THEN TIES TO TRANSACTION TRIGGER TRUE TRUNCATE TYPE UNBOUNDED UNION UNIQUE UPDATE USING VALUES VIEW WHEN WHERE WINDOW WITH WITHIN WITHOUT ZONE "
+
+priv fn is_name(b: u8) -> bool { b > 127u8 || b == 95u8 || b == 36u8 || std.text.is_ascii_alnum(b) }
+
+/// The end of what is in quotes from `at` on. A quote inside is doubled, or has a `\` in front.
+priv fn quote_end(t: str, at: u64, close: u8) -> u64 {
+    let i = at + 1u64
+    while i < t.len() {
+        if t.byte(i) == 92u8 && close != 93u8 && close != 34u8 { i += 2u64; continue }
+        if t.byte(i) == close { if i + 1u64 < t.len() && t.byte(i + 1u64) == close { i += 2u64; continue }; return i + 1u64 }
+        i += 1u64
+    }
+    t.len()
+}
+
+priv fn pieces(t: str) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let i: u64 = 0
+    let (gap, fresh) = (false, false)
+    while i < t.len() {
+        let b = t.byte(i)
+        if b <= 32u8 { gap = true; if b == 10u8 { fresh = true }; i += 1u64; continue }
+        let next = if i + 1u64 < t.len() { t.byte(i + 1u64) } else { 0u8 }
+        let before = if out.len() > 0u64 && !gap { out[out.len() - 1u64].kind } else { 0u8 }
+        let (end, kind) = (i + 1u64, 6u8)
+        if (b == 45u8 && next == 45u8) || (b == 35u8 && !(next is 62u8 | 45u8) && before != 1u8) { end = std.text.skip_bytes(t, i, |x| x != 10u8); kind = 4 } else if b == 47u8 && next == 42u8 { end = (std.text.find_from(t, "*/", i + 2u64) ?? t.len() - 2u64) + 2u64; kind = 5 } else if b is 39u8 | 34u8 | 96u8 { end = quote_end(t, i, b); kind = 2 } else if b == 91u8 && before == 0u8 && std.text.is_ascii_alpha(next) { end = quote_end(t, i, 93); kind = 2 } else if (b == 123u8 && next is 123u8 | 37u8) || (b == 36u8 && next == 123u8) {
+            let close = if b == 36u8 { "}" } else if next == 123u8 { "}}" } else { "%}" }
+            end = (std.text.find_from(t, close, i + 2u64) ?? t.len() - close.len()) + close.len()
+            kind = 7
+        } else if b == 36u8 && (next == 36u8 || std.text.is_ascii_alpha(next)) {
+            // `$$ … $$` or `$body$ … $body$`
+            let mark = std.text.skip_bytes(t, i + 1u64, |x| x != 36u8 && is_name(x))
+            if mark < t.len() && t.byte(mark) == 36u8 { let sign = t[i..mark + 1u64].clone(); end = (std.text.find_from(t, sign, mark + 1u64) ?? t.len() - sign.len()) + sign.len(); kind = 2 } else { end = mark; kind = 7 }
+        } else if std.text.is_ascii_digit(b) || (b == 46u8 && std.text.is_ascii_digit(next) && before != 1u8 && before != 2u8) {
+            end = std.text.skip_bytes(t, i, |x| x == 46u8 || is_name(x))
+            if end < t.len() && t.byte(end) is 45u8 | 43u8 && t.byte(end - 1u64) is 101u8 | 69u8 && !std.text.matches_at(t, i, "0x") { end = std.text.skip_bytes(t, end + 1u64, |x| std.text.is_ascii_digit(x)) }
+            kind = 3
+        } else if (b is 58u8 | 64u8 | 37u8 && is_name(next) && !(b == 37u8 && gap && t[i + 1u64..].starts_with(" "))) && before != 6u8 && !(b == 58u8 && before != 0u8) || (b is 64u8 && next == 64u8) || (b is 36u8 | 63u8 && std.text.is_ascii_digit(next)) {
+            end = std.text.skip_bytes(t, i + if next == 64u8 { 2u64 } else { 1u64 }, |x| is_name(x))
+            kind = 7
+        } else if b == 63u8 { kind = 7 } else if is_name(b) {
+            end = std.text.skip_bytes(t, i, |x| is_name(x))
+            // N'text', E'text' and the like are one.
+            if end - i == 1u64 && end < t.len() && t.byte(end) == 39u8 { end = quote_end(t, end, 39); kind = 2 } else { kind = 1 }
+        } else {
+            for sign in ["<=>", "->>", "#>>", "!~*", "<->", "||/", "!==", "::", "<=", ">=", "<>", "!=", "||", "&&", "->", "#>", ":=", "=>", "~*", "!~", "<<", ">>", "@>", "<@", "**", "+=", "-="] { if std.text.matches_at(t, i, sign) { end = i + sign.len(); break } }
+        }
+        end = std.num.min(std.num.max(end, i + 1u64), t.len())
+        out.push(Piece { text: t[i..end].clone(), kind, gap, fresh })
+        i = end
+        gap = false
+        fresh = false
+    }
+    out
+}
+
+/// The longest of the phrases in `list` that begins at `at`, as how many words it has, or 0.
+priv fn phrase(all: Vec<Piece>, at: u64, list: str) -> u64 {
+    if all[at].kind != 1u8 { return 0 }
+    let said = "|"
+    let best: u64 = 0
+    for n in 0u64..6u64 {
+        if at + n >= all.len() || all[at + n].kind != 1u8 { break }
+        said.push("${if n > 0u64 { " " } else { "" }}${all[at + n].text.upper()}")
+        if list.contains("$said|") { best = n + 1u64 } else if !list.contains("$said ") { break }
+    }
+    best
+}
+
+/// Where the bracket that opens at `at` closes, and whether all in it goes into one line.
+priv fn bracket(all: Vec<Piece>, at: u64) -> (u64, bool) {
+    let (deep, long): (u64, u64) = (0, 0)
+    let short = true
+    let i = at
+    while i < all.len() {
+        let p = all[i].text.clone()
+        if p == "(" { deep += 1u64 }
+        if p == ")" { deep -= 1u64; if deep == 0u64 { return (i, short && long <= 52u64) } }
+        long += p.len() + if all[i].gap { 1u64 } else { 0u64 }
+        if all[i].kind is 4u8 | 5u8 || p == ";" || (all[i].kind == 1u8 && p.upper() is "SELECT" | "CASE" | "WITH") { short = false }
+        i += 1u64
+    }
+    (all.len(), false)
+}
+
+priv struct Frame { kind: u8, base: u64, deep: u64, flat: bool, between: bool }
+
+priv struct Sheet { out: str, line: str, unit: str, deep: u64 }
+
+priv fn Sheet.fresh(mut s: Sheet) { if s.line.len() > 0u64 { s.out.push("${s.line.trim_end()}\n"); s.line = "" } }
+
+priv fn Sheet.put(mut s: Sheet, text: str, space: bool) { if s.line.len() == 0u64 { s.line = "${s.unit.repeat(s.deep)}$text" } else { s.line.push("${if space { " " } else { "" }}$text") } }
+
+/// The text laid out.
+pub fn sql(text: str, how: SqlStyle) -> str {
+    let all = pieces(text)
+    let s = Sheet { out: "", line: "", unit: how.unit.clone(), deep: 0 }
+    // Kinds of frames: 0 a statement or a bracket over several lines, 1 a bracket in one line, 2 a CASE.
+    let frames: Vec<Frame> = []
+    let (base, flat, between, kind): (u64, bool, bool, u8) = (0, false, false, 0)
+    let begins = true
+    let i: u64 = 0
+    while i < all.len() {
+        let p = all[i].text.clone()
+        let k = all[i].kind
+        let last = if i > 0u64 { all[i - 1u64].text.clone() } else { "" }
+        let last_kind = if i > 0u64 { all[i - 1u64].kind } else { 0u8 }
+        // A name in front of a dot, or behind one, is never a word of the language.
+        let named = last == "." || (i + 1u64 < all.len() && all[i + 1u64].text == "." && !all[i + 1u64].gap)
+        if k == 4u8 || k == 5u8 {
+            if all[i].fresh || p.contains("\n") { s.fresh() }
+            let rows = p.split("\n")
+            for n in 0u64..rows.len() { if n > 0u64 { s.fresh(); s.put(" ${rows[n].trim()}", false) } else { s.put(rows[n].trim_end(), true) } }
+            if k == 4u8 || p.contains("\n") || (i + 1u64 < all.len() && all[i + 1u64].fresh) { s.fresh() }
+            i += 1u64
+            continue
+        }
+        if p == ";" {
+            // A note alone in front of it keeps it off its line.
+            s.put(";", false)
+            s.fresh()
+            if i + 1u64 < all.len() { if !(all[i + 1u64].kind == 4u8 && !all[i + 1u64].fresh) { s.out.push("\n") } }
+            frames.clear()
+            base = 0; flat = false; between = false; kind = 0; s.deep = 0
+            begins = true
+            i += 1u64
+            continue
+        }
+        if p == "(" {
+            let (_, short) = bracket(all, i)
+            let space = last_kind != 6u8 || !(last is "(" | "." | "::" | "[")
+            let close = !all[i].gap && !(last_kind == 1u8 && SPACED.contains(" ${last.upper()} "))
+            s.put("(", space && !(close && last_kind is 1u8 | 2u8))
+            frames.push(Frame { kind, base, deep: s.deep, flat, between })
+            between = false
+            if short || kind == 1u8 { kind = 1 } else { kind = 0; s.fresh(); let at = s.deep + 1u64; s.deep = at; base = at; flat = false; begins = true; i += 1u64; continue }
+            i += 1u64
+            continue
+        }
+        if p == ")" {
+            // A CASE without its END ends here too.
+            while frames.len() > 0u64 && kind == 2u8 { let f = frames.pop() ?? break; kind = f.kind; base = f.base; flat = f.flat; between = f.between; s.deep = f.deep }
+            let was = kind
+            if frames.len() > 0u64 {
+                let f = frames.pop() ?? break
+                if was == 0u8 { s.fresh() }
+                kind = f.kind; base = f.base; flat = f.flat; between = f.between; s.deep = f.deep
+            }
+            s.put(")", false)
+            begins = false
+            i += 1u64
+            continue
+        }
+        if p == "," { s.put(",", false); if kind == 0u8 && !flat { s.fresh() }; i += 1u64; continue }
+        if k == 1u8 && !named {
+            let up = p.upper()
+            let plain = phrase(all, i, PLAIN)
+            let head = phrase(all, i, HEADS)
+            let clause = phrase(all, i, CLAUSES)
+            let join = phrase(all, i, JOINS)
+            let joined = phrase(all, i, JOINED)
+            let n = if plain > 0u64 { plain } else if kind == 0u8 { std.num.max(std.num.max(head, clause), std.num.max(join, joined)) } else { 0u64 }
+            // Some begin something only where a statement begins.
+            let late = !begins && last != ")" && ((up == "WITH" && clause == 1u64) || (up is "UPDATE" | "INSERT" | "TRUNCATE" | "EXPLAIN" && n == 1u64 && last.upper() != "THEN")) || (up == "SET" && head == 0u64 && last.upper() == "THEN")
+            if n > 0u64 && !late {
+                let said = std.text.join([cased(all[i + x].text, how.words) for x in 0u64..n], " ")
+                if plain == 0u64 {
+                    s.fresh()
+                    s.deep = base + if join == n && head < n && clause < n { 1u64 } else { 0u64 }
+                    s.put(said, true)
+                    if joined == n && clause < n { s.fresh() } else if clause == n && head < n { s.fresh(); s.deep = base + 1u64 }
+                    flat = head == n || (clause == n && up is "LIMIT" | "FETCH")
+                    if head == n { s.deep = base }
+                } else { s.put(said, last != "(") }
+                between = false
+                begins = joined == n && plain == 0u64
+                i += n
+                continue
+            }
+            if up == "BETWEEN" { between = true }
+            if up is "AND" | "OR" | "XOR" && kind == 0u8 && !(up == "AND" && between) { s.fresh() }
+            if up == "AND" { between = false }
+            if up == "CASE" && kind != 1u8 {
+                s.put(cased(p, how.words), last != "(")
+                frames.push(Frame { kind, base, deep: s.deep, flat, between })
+                kind = 2
+                begins = false
+                i += 1u64
+                continue
+            }
+            if kind == 2u8 && frames.len() > 0u64 {
+                let outer = frames[frames.len() - 1u64].deep
+                if up is "WHEN" | "ELSE" { s.fresh(); s.deep = outer + 1u64 }
+                if up == "END" { s.fresh(); let f = frames.pop() ?? break; kind = f.kind; base = f.base; flat = f.flat; between = f.between; s.deep = f.deep }
+            }
+        }
+        // What stands close: a name behind its dot, a sign in front of a number, what is in brackets.
+        let sign = last is "-" | "+" | "~" && last_kind == 6u8 && !all[i].gap && (i < 2u64 || (all[i - 2u64].kind == 6u8 && !(all[i - 2u64].text is ")" | "]")) || (all[i - 2u64].kind == 1u8 && WORDS_OF_SQL.contains(" ${all[i - 2u64].text.upper()} ")))
+        let tight = last is "(" | "[" | "." | "::" || p is "." | "::" | "]" || (p == "[" && !all[i].gap) || sign || (p == ":" && !all[i].gap && last_kind != 6u8) || (last == ":" && !all[i].gap) || (last_kind == 7u8 && !all[i].gap && k != 6u8) || (k == 7u8 && !all[i].gap && last_kind != 6u8)
+        s.put(if k == 1u8 && !named { cased(p, how.words) } else { p }, !tight || (last == "." && all[i].gap && last_kind == 3u8))
+        begins = false
+        i += 1u64
+    }
+    s.fresh()
+    s.out.trim_end()
+}
+
+priv fn cased(word: str, how: SqlWords) -> str {
+    if !WORDS_OF_SQL.contains(" ${word.upper()} ") { return word.clone() }
+    match how { .AsTheyAre => word.clone(), .Large => word.upper(), .Small => word.lower() }
+}
+
+/// The text in one line, without its notes.
+pub fn sql_line(text: str) -> str {
+    let out = ""
+    let gap = false
+    for p in pieces(text) {
+        if p.kind is 4u8 | 5u8 { gap = true; continue }
+        if out.len() > 0u64 && (p.gap || gap) && !(p.text is ")" | "," | ";") && !out.ends_with("(") { out.push(" ") }
+        out.push(p.text)
+        gap = false
+    }
+    out
+}

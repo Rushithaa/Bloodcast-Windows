@@ -1,0 +1,131 @@
+namespace bloodcast
+
+priv const NEEDY: str = "name Trees\nneeds internet leaves.example.org\nneeds internet *.woods.example\nneeds internet {home}\nneeds tool git\nneeds app Music\nneeds folder ~/Trees\nneeds folder /Volumes/Big write\nneeds folder {place}\nneeds folder ~\nneeds folder relative\nsetting home Your Site\nabout Where it lives\nkind site\nmust\nsetting token Access Token\nkind secret\nmust\nsetting place Folder\nkind folder\nsetting leaf Leaf\nkind choice\nchoice o Oak\nchoice b\nstart o\ncommand find Find a Tree\n"
+
+priv fn needy() -> Extension { read_extension("trees", NEEDY) ?? Extension { id: "", name: "" } }
+
+test "an extension asks only the sites that it named, and only encrypted" {
+    let e = needy()
+    for url in ["https://leaves.example.org/", "https://leaves.example.org", "https://leaves.example.org/a?b=c#d", "https://leaves.example.org?q=https://x.y/"] { assert may_ask(e, url) }
+    for url in ["http://leaves.example.org/", "https://example.org/", "https://a.leaves.example.org/", "https://leaves.example.org.evil.com/", "https://leaves.example.org@evil.com/", "https://evil.com\\@leaves.example.org/", "https://leaves.example.org:8080/", "https://LEAVES.example.org/", "https://", "https:///leaves.example.org", "file:///etc/passwd", "leaves.example.org", ""] { assert !may_ask(e, url) }
+    assert host_to_ask("https://localhost/") is .None
+}
+
+test "without encryption it asks only a program on this Mac that it named, or a device that the user did" {
+    let e = read_extension("near", "name Near\nneeds internet http://localhost:8765\nneeds internet http://lamp.local\nneeds internet *.local\nneeds internet leaves.example.org:8443\nneeds internet {home}\nsetting home Address\nkind site\ncommand a A\n") ?? Extension { id: "", name: "" }
+    for url in ["http://localhost:8765/", "http://localhost:8765", "https://leaves.example.org:8443/a"] { assert may_ask(e, url) }
+    for url in ["http://localhost/", "http://localhost:8766/", "https://localhost:8765/", "http://localhost:8765@evil.com/", "http://localhost:/", "http://localhost:876512/", "http://localhost:87:65/", "http://lamp.local/", "http://x.local/", "http://192.168.1.5:80/", "https://leaves.example.org/", "http://leaves.example.org:8443/"] { assert !may_ask(e, url) }
+    for (typed, site) in [("192.168.1.5:8123", "http://192.168.1.5:8123"), ("http://Lamp.local/", "http://lamp.local"), ("localhost:27124", "http://localhost:27124"), ("https://10.0.0.2", "10.0.0.2"), ("172.20.1.1", "http://172.20.1.1"), ("172.40.1.1", "172.40.1.1"), ("http://my.site", "my.site"), ("10.evil.com", "10.evil.com"), ("192.168.1", "192.168.1"), ("010.1.1.1", "010.1.1.1"), ("192.168.01.1", "192.168.01.1"), (".local", ""), ("localhost.evil.com", "localhost.evil.com")] { assert typed_site(typed) == site }
+    read_settings(mut e, "home 192.168.1.5:8123\n", "")
+    assert may_ask(e, "http://192.168.1.5:8123/api") && !may_ask(e, "http://192.168.1.6:8123/api") && !may_ask(e, "http://192.168.1.5/api")
+}
+
+test "what is sent can be signed, with keys that the program never sees" {
+    let keys: Vec<(str, str)> = [("key", "key"), ("odd", "a|b}")]
+    let fox = "The quick brown fox jumps over the lazy dog"
+    for (text, want) in [
+        ("{md5:$fox}", "9e107d9d372bb6826bd81d3542a419d6")
+        ("{sha1:$fox}", "2fd4e1c67a2d28fced849ee1bb76e7391b93eb12")
+        ("x{sha256:}y", "xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855y")
+        ("{hmac-sha1:{secret:key}|$fox}", "de7c9b85b8b78aa6bc8a7a36f70a90701c9db4d9")
+        ("{hmac-sha256:{secret:key}|$fox}", "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+        ("{hmac-sha256:hex:6b6579|$fox}", "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8")
+        ("{bytes64:{md5:$fox}}", "nhB9nTcrtoJr2B01QqQZ1g==")
+        ("{encode:{bytes64:{md5:$fox}}}", "nhB9nTcrtoJr2B01QqQZ1g%3D%3D")
+        ("{hmac-sha256:no bar}", "{hmac-sha256:no bar}")
+    ] { assert with_secrets(text, keys) == want }
+    assert with_secrets("{hmac-sha1:{secret:odd}|a|b}", keys) == with_secrets("{hmac-sha1:hex:617c627d|a|b}", keys)
+}
+
+test "a site can stand for all below it, or be the one that the user set" {
+    let e = needy()
+    assert may_ask(e, "https://a.woods.example/x") && may_ask(e, "https://a.b.woods.example")
+    for url in ["https://woods.example/", "https://badwoods.example/", "https://my.site/"] { assert !may_ask(e, url) }
+    read_settings(mut e, "home https://My.Site/path\n", "")
+    assert may_ask(e, "https://my.site/") && !may_ask(e, "https://a.my.site/")
+    assert typed_site(" http://My.Site ") == "my.site" && typed_site("nothing") == "" && typed_site("a b.c") == ""
+}
+
+test "what a program wants is read with all that belongs to it" {
+    let w = read_wants("row nothing to see\nmethod POST\nfetch https://leaves.example.org/a\nmethod POST\nheader X-Key: {secret:token}\nbody a\\nb\nsave leaf.json\nrun git\nwith log\nwith two words\ninput x\nscript tell it\\nnow\nsay hi\n")
+    assert w.len() == 3u64 && w[0].kind is .Fetch && w[0].method == "POST" && w[0].with == ["X-Key: {secret:token}"] && w[0].body == "a\nb" && w[0].save == "leaf.json"
+    assert w[1].kind is .Tool && w[1].what == "git" && w[1].with == ["log", "two words"] && w[1].body == "x" && w[2].kind is .Script && w[2].what == "tell it\nnow"
+    assert read_wants("row Oak\ncopy fetch it\n").len() == 0u64
+}
+
+test "it may have only what it said it needs" {
+    let e = needy()
+    for ok in ["fetch https://leaves.example.org/a", "fetch https://leaves.example.org/a\nsave a-b_1.png", "fetch https://leaves.example.org/a\nmethod DELETE", "fetch https://leaves.example.org/a\nmethod REPORT", "run git\nwith -C\nwith /", "script beep"] { assert may_have(e, read_wants(ok)[0]) }
+    for bad in ["fetch https://evil.com/", "fetch https://leaves.example.org/a\nmethod get\\r", "fetch https://leaves.example.org/a\nsave ../run", "fetch https://leaves.example.org/a\nsave .x", "fetch https://leaves.example.org/a\nheader A: b\\nHost: c", "fetch https://leaves.example.org/\0x", "run sh", "run /usr/bin/git", "run ", "run git\nwith a\0b"] { assert !may_have(e, read_wants(bad)[0]) }
+    let plain = read_extension("a", "name A\ncommand a A\n") ?? Extension { id: "", name: "" }
+    assert !may_have(plain, read_wants("script beep")[0])
+}
+
+test "a secret goes where its name stands, and Base64 is made after that" {
+    let secrets: Vec<(str, str)> = [("token", "a}b{base64:x}"), ("two", "2")]
+    assert with_secrets("Bearer {secret:token}!", secrets) == "Bearer a}b{base64:x}!"
+    assert with_secrets("Basic {base64:me:{secret:two}} {secret:none}.", secrets) == "Basic bWU6Mg== ."
+    for text in ["", "plain", "{", "{x} {{y}}", "{base64:open", "{secret:open", "é{ü}"] { assert with_secrets(text, secrets) == text }
+}
+
+test "settings are kept a line each, and a program never learns a secret" {
+    let e = needy()
+    assert e.settings[0].must && !e.settings[2].must && e.settings[3].value == "o" && e.settings[3].choices[1].1 == "b"
+    read_settings(mut e, "home a.b\nhome c.d\nplace ${written("/one\ntwo\\n")}\n", "token very secret\n")
+    assert e.settings[0].value == "c.d" && e.settings[2].value == "/one\ntwo\\n" && e.settings[1].value == "yes"
+    let facts = talk_facts(State { home: "/me", now: 5, utc_offset: 3600, os: .Mac }, e)
+    assert facts.contains("set token yes\n") && !facts.contains("very") && facts.contains("set home c.d\n") && facts.contains("home /me\n") && facts.contains("now 5\nzone 3600\nlanguage en\n")
+}
+
+test "the lock gets the folders that it needs, whole and nothing else" {
+    let e = needy()
+    assert folders_for(e, "/me") == "r/me/Trees\0w/Volumes/Big\0"
+    read_settings(mut e, "place /me/Pictures\n", "")
+    assert folders_for(e, "/me").contains("r/me/Pictures\0")
+}
+
+test "only an extension that says so is told what was copied or selected, and not from an app that the history skips" {
+    let e = read_extension("a", "name A\nneeds clipboard\ncommand a A\n") ?? Extension { id: "", name: "" }
+    assert is_told(e, "clipboard") && !is_told(e, "selection") && !is_told(needy(), "clipboard")
+    let s = State { clip_from: "Vault" }
+    s.prefs.skip = ["Notes"]
+    assert !is_skipped(s)
+    s.prefs.skip.push("vault")
+    assert is_skipped(s)
+}
+
+test "a header can't lead to another site or bring lines of its own, and a site is not the end of all addresses" {
+    let e = needy()
+    for ok in ["Authorization: Bearer x", "X-Key:y", "Accept: a/b; q=1"] { assert may_have(e, read_wants("fetch https://leaves.example.org/\nheader $ok")[0]) }
+    for bad in ["Host: evil.com", "hOsT : evil.com", "X-A: 1\rHost: evil.com", "X-A: 1\\nHost: evil.com", "X A: 1", "nothing", ": x", "Transfer-Encoding: chunked", "content-length: 3", "Connection: close", "Proxy-Authorization: x"] {
+        assert !may_have(e, Want { kind: .Fetch, what: "https://leaves.example.org/", with: [unwritten(bad)] })
+    }
+    let wide = read_extension("a", "name A\nneeds internet *.com\nneeds internet *.\nneeds internet *\ncommand a A\n") ?? Extension { id: "", name: "" }
+    for url in ["https://evil.com/", "https://a.evil.com/"] { assert !may_ask(wide, url) }
+}
+
+test "a text that is full of brackets does not hold Bloodcast up" {
+    let secrets: Vec<(str, str)> = [("two", "2")]
+    for piece in ["{secret:", "{base64:", "{", "{base64:{secret:two}", "{hmac-sha1:", "{md5:}"] {
+        let n = MOST_PRINTED / piece.len()
+        for text in [piece.repeat(n), "${piece.repeat(n)}${"}".repeat(n)}"] { assert with_secrets(text, secrets).len() > 0u64 }
+    }
+}
+
+test "what is worked out within another ends before it grows without end" {
+    // Every one makes it a third longer. Sixty of them would take all memory.
+    assert with_secrets("${"{base64:".repeat(30u64)}a${"}".repeat(30u64)}", []).len() < 4000u64
+    let signed = "{hmac-sha256:hex:".repeat(4u64)
+    assert with_secrets("${signed}6b${"|a}".repeat(4u64)}", []).len() == 64u64
+}
+
+test "only this computer is asked without encryption when the user did not name it" {
+    let e = read_extension("near", "name Near\nneeds internet http://localhost-lamp.local\nneeds internet http://127.0.0.1.local:80\nneeds internet http://127.0.0.1:80\nneeds internet http://localhost\ncommand a A\n") ?? Extension { id: "", name: "" }
+    assert may_ask(e, "http://localhost/") && may_ask(e, "http://127.0.0.1:80/")
+    assert !may_ask(e, "http://localhost-lamp.local/") && !may_ask(e, "http://127.0.0.1.local:80/")
+}
+
+test "a folder that is needed says where it is" {
+    let e = read_extension("a", "name A\nneeds folder ~/Music/../.ssh\nneeds folder ~/..\nneeds folder /.\nneeds folder ~/Music..\ncommand a A\n") ?? Extension { id: "", name: "" }
+    assert folders_for(e, "/me") == "r/me/Music..\0"
+}

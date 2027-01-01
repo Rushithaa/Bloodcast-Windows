@@ -1,0 +1,57 @@
+/// The steps of the self-check in which an app or a snippet is about to go to the Trash. Nothing is moved: the self-check drops the action.
+namespace bloodcast
+
+priv const SAMPLE: str = "/Applications/Sample.app"
+
+priv fn ask_trash(mut s: State) {
+    update(mut s, .SetQuery("sample"))
+    update(mut s, .OpenActions)
+    s.menu.sel = s.menu.items.len() - 1u64
+    update(mut s, .ActivateSelected)
+    s.dirty = true
+}
+
+/// On Linux nothing of it is offered.
+fn check_trash(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    if s.os is .Linux { return }
+    if c.step == 139u64 {
+        s.apps.push(AppEntry { name: "Sample", path: SAMPLE.clone() })
+        s.running.push(SAMPLE.clone())
+        ask_trash(mut s)
+        return
+    }
+    expect(mut c, "an app goes to the Trash only after a question, with Cancel selected", s.menu.asks && s.menu.sel == 0u64 && s.menu.title == "Move Sample to the Trash?" && s.action is .None)
+    save_palette(mut c, s, p, "82-trash-app")
+    update(mut s, .ActivateSelected)
+    expect(mut c, "and Return twice does nothing", !s.menu.open && s.action is .None)
+    ask_trash(mut s)
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+    expect(mut c, "and then it does", s.action == Action.File { deal: .Trash, from: SAMPLE, to: "" })
+    s.action = .None
+    s.apps.retain(|a| a.path != SAMPLE)
+    s.running.retain(|r| r != SAMPLE)
+    update(mut s, .SetQuery(""))
+}
+
+/// What the user wrote is asked about too, on every system.
+fn check_written(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    if c.step == 151u64 {
+        let was = s.own_dir.clone()
+        s.own_dir = "/sample"
+        for n in mut s.snippets { n.file = "sample.md" }
+        update(mut s, .SetMode(.Snippets))
+        update(mut s, .OpenActions)
+        s.menu.sel = s.menu.items.len() - 1u64
+        update(mut s, .ActivateSelected)
+        s.own_dir = was
+        s.dirty = true
+        return
+    }
+    expect(mut c, "a snippet goes to the Trash only after a question, with Cancel selected", s.menu.asks && s.menu.sel == 0u64 && s.menu.title.ends_with(" to the Trash?") && s.action is .None)
+    save_palette(mut c, s, p, "89-trash-snippet")
+    update(mut s, .ActivateSelected)
+    expect(mut c, "and Return twice keeps it", !s.menu.open && s.action is .None)
+    for n in mut s.snippets { n.file = "" }
+    update(mut s, .SetMode(.All))
+}

@@ -1,0 +1,727 @@
+/// Regular expressions, as in JavaScript: `kit.pattern("(\\d+)-(\\d+)", "i")`, then `found_in`, `all_in`, `replaced`. One that would
+/// take too long ends with nothing found, and `slow` says so.
+namespace kit
+
+@derive(Copy)
+priv enum Step {
+    One(u32)
+    /// Any letter, and any but a new line.
+    Any
+    Dot
+    Set(u64)
+    /// Try the first, and the second when that leads nowhere.
+    Split { first: u64, second: u64 }
+    Jump(u64)
+    Save(u64)
+    Start
+    End
+    LineStart
+    LineEnd
+    Edge(bool)
+    Back(u64)
+    /// What stands from here to `end` has to fit ahead or behind, or must not.
+    Look { end: u64, ahead: bool, not: bool }
+    /// A round that took nothing is the last one.
+    Mark(u64)
+    Moved(u64)
+    Done
+}
+
+priv struct Letters { not: bool, spans: Vec<(u32, u32)> }
+
+pub struct Pattern {
+    /// What is wrong with it, for people, or `""`.
+    pub wrong: str = ""
+    /// How many groups it has, and the names of those that have one.
+    pub groups: u64 = 0
+    pub names: Vec<(str, u64)> = []
+    priv steps: Vec<Step> = []
+    priv sets: Vec<Letters> = []
+    priv marks: u64 = 0
+    priv folds: bool = false
+    priv lines: bool = false
+    priv all: bool = false
+}
+
+/// One that was found: where it is, in bytes, and what each group has. The first is all of it.
+pub struct Found { pub from: u64, pub to: u64, pub groups: Vec<Option<(u64, u64)>> }
+
+/// What was found in a text, and whether it was given up.
+pub struct Finds { pub all: Vec<Found>, pub slow: bool }
+
+priv const MOST_STEPS: u64 = 4000000
+priv const MOST_PROGRAM: u64 = 20000
+
+@derive(Copy)
+priv struct Letter { c: u32, folded: u32, at: u64 }
+
+priv struct Reader { letters: Vec<u32>, at: u64, p: Pattern, deep: u64 }
+
+/// Read an expression. `flags` can have `i` (large and small letters are the same), `m` (`^` and `$` for each line) and `s` (`.` is a
+/// new line too). Others, such as `g`, change nothing.
+pub fn pattern(text: str, flags: str) -> Pattern {
+    let letters: Vec<u32> = []
+    for c in text.chars() { let one: u32 = c; letters.push(one) }
+    let r = Reader { letters, at: 0, p: Pattern { folds: flags.contains("i"), lines: flags.contains("m"), all: flags.contains("s") }, deep: 0 }
+    put(mut r, .Save(0))
+    either(mut r)
+    if r.at < r.letters.len() { wrong(mut r, "There is a ) too many") }
+    put(mut r, .Save(1))
+    put(mut r, .Done)
+    for s in r.p.steps { if s is .Back(n) { if n > r.p.groups { wrong(mut r, "There is no group $n") } } }
+    r.p
+}
+
+priv fn wrong(mut r: Reader, why: str) {
+    if r.p.wrong.len() == 0u64 { r.p.wrong = why.clone() }
+    r.at = r.letters.len()
+}
+
+priv fn put(mut r: Reader, s: Step) -> u64 {
+    if r.p.steps.len() >= MOST_PROGRAM { wrong(mut r, "It is too large") } else { r.p.steps.push(s) }
+    r.p.steps.len() - 1u64
+}
+
+priv fn next_is(r: Reader, c: u32) -> bool { r.at < r.letters.len() && r.letters[r.at] == c }
+priv fn after_is(r: Reader, by: u64, c: u32) -> bool { r.at + by < r.letters.len() && r.letters[r.at + by] == c }
+priv fn takes(mut r: Reader, c: u32) -> bool {
+    if !next_is(r, c) { return false }
+    r.at += 1u64
+    true
+}
+
+/// `a|b|c`
+priv fn either(mut r: Reader) {
+    r.deep += 1u64
+    if r.deep > 60u64 { wrong(mut r, "It has too many groups in each other") }
+    let from = r.p.steps.len()
+    let ends: Vec<u64> = []
+    loop {
+        row_of(mut r)
+        if !takes(mut r, 124u32) { break }
+        // What was read so far becomes the first way.
+        move_on(mut r, from_of(ends, from))
+        let first = from_of(ends, from)
+        ends.push(put(mut r, .Jump(0)))
+        r.p.steps[first] = .Split { first: first + 1u64, second: r.p.steps.len() }
+    }
+    for e in ends { r.p.steps[e] = .Jump(r.p.steps.len()) }
+    r.deep -= 1u64
+}
+
+/// Where the way begins that is read now: behind the jump of the one before.
+priv fn from_of(ends: Vec<u64>, from: u64) -> u64 { if ends.len() > 0u64 { ends[ends.len() - 1u64] + 1u64 } else { from } }
+
+/// Makes room for one step at `from`, and leads all that is behind it to where it is now.
+priv fn move_on(mut r: Reader, from: u64) {
+    let old = r.p.steps.len()
+    put(mut r, .Done)
+    if r.p.steps.len() == old { return }
+    let i = old
+    while i > from {
+        r.p.steps[i] = moved(r.p.steps[i - 1u64], from, 1u64)
+        i -= 1u64
+    }
+}
+
+/// A step that leads somewhere from `from` on leads `by` further.
+priv fn moved(s: Step, from: u64, by: u64) -> Step {
+    match s {
+        .Split { first, second } => .Split { first: if first >= from { first + by } else { first }, second: if second >= from { second + by } else { second } }
+        .Jump(to) => .Jump(if to >= from { to + by } else { to })
+        .Look { end, ahead, not } => .Look { end: if end >= from { end + by } else { end }, ahead, not }
+        _ => s
+    }
+}
+
+/// Pieces one after the other.
+priv fn row_of(mut r: Reader) {
+    while r.at < r.letters.len() && !next_is(r, 124u32) && !next_is(r, 41u32) {
+        let from = r.p.steps.len()
+        let repeats = piece(mut r)
+        let (least, most) = times_of(mut r) ?? continue
+        let lazy = takes(mut r, 63u32)
+        if !repeats { return wrong(mut r, "There is nothing to repeat") }
+        repeat(mut r, from, least, most, lazy)
+                if times_of(mut r) is .Some(_) { return wrong(mut r, "There is nothing to repeat") }
+    }
+}
+
+/// How often the piece before may come: `*`, `+`, `?` or `{2,5}`. Without an end it is `None`.
+priv fn times_of(mut r: Reader) -> Option<(u64, Option<u64>)> {
+    if takes(mut r, 42u32) { return .Some((0, .None)) }
+    if takes(mut r, 43u32) { return .Some((1, .None)) }
+    if takes(mut r, 63u32) { return .Some((0, .Some(1))) }
+    if !next_is(r, 123u32) { return .None }
+    let at = r.at + 1u64
+    let least = count_in(r, mut at) ?? return .None
+    let most: Option<u64> = .Some(least)
+    if at < r.letters.len() && r.letters[at] == 44u32 {
+        at += 1u64
+        most = count_in(r, mut at)
+    }
+    // Otherwise it is only a bracket.
+    if at >= r.letters.len() || r.letters[at] != 125u32 { return .None }
+    r.at = at + 1u64
+    .Some((least, most))
+}
+
+priv fn count_in(r: Reader, mut at: u64) -> Option<u64> {
+    let n: Option<u64> = .None
+    while at < r.letters.len() && r.letters[at] >= 48u32 && r.letters[at] <= 57u32 {
+        n = .Some(std.num.min((n ?? 0u64) * 10u64 + (r.letters[at] - 48u32).to_u64(), 100000u64))
+        at += 1u64
+    }
+    n
+}
+
+/// Has what was read from `from` on come so often.
+priv fn repeat(mut r: Reader, from: u64, least: u64, most: Option<u64>, lazy: bool) {
+    let one = r.p.steps.slice(from, r.p.steps.len())
+    let long = one.len()
+    if most is .Some(m) { if m < least { return wrong(mut r, "The numbers in {} are the wrong way round") } }
+    if (std.num.max(least, most ?? 0u64) + 2u64) * (long + 2u64) > MOST_PROGRAM { return wrong(mut r, "It is too large") }
+    r.p.steps.truncate(from)
+    for _ in 0u64..least { once_more(mut r, one, from) }
+    if most is .Some(m) {
+        let skips: Vec<u64> = []
+        for _ in least..m {
+            skips.push(put(mut r, .Done))
+            once_more(mut r, one, from)
+        }
+        let end = r.p.steps.len()
+        for s in skips { r.p.steps[s] = split_of(s + 1u64, end, lazy) }
+        return
+    }
+    let mark = r.p.marks
+    r.p.marks += 1u64
+    let head = put(mut r, .Done)
+    put(mut r, .Mark(mark))
+    once_more(mut r, one, from)
+    put(mut r, .Moved(mark))
+    put(mut r, .Jump(head))
+    r.p.steps[head] = split_of(head + 1u64, r.p.steps.len(), lazy)
+}
+
+priv fn split_of(in_: u64, out: u64, lazy: bool) -> Step { if lazy { .Split { first: out, second: in_ } } else { .Split { first: in_, second: out } } }
+
+/// The steps `one`, which stood at `from`, once more at the end.
+priv fn once_more(mut r: Reader, one: Vec<Step>, from: u64) {
+    let by = r.p.steps.len() - from
+    for s in one { put(mut r, moved(s, from, by)) }
+}
+
+/// One letter, set, group or place. Returns whether it can be repeated.
+priv fn piece(mut r: Reader) -> bool {
+    let c = r.letters[r.at]
+    r.at += 1u64
+    match c {
+        40u32 => return group(mut r)
+        91u32 => set_of(mut r)
+        46u32 => { put(mut r, if r.p.all { .Any } else { .Dot }) }
+        94u32 => { put(mut r, if r.p.lines { .LineStart } else { .Start }); return false }
+        36u32 => { put(mut r, if r.p.lines { .LineEnd } else { .End }); return false }
+        42u32 | 43u32 | 63u32 => { wrong(mut r, "There is nothing to repeat"); return false }
+        92u32 => return escaped_piece(mut r)
+        _ => { put(mut r, .One(fold(c, r.p.folds))) }
+    }
+    true
+}
+
+priv fn group(mut r: Reader) -> bool {
+    if !takes(mut r, 63u32) {
+        r.p.groups += 1u64
+        held(mut r, r.p.groups)
+        return true
+    }
+    if takes(mut r, 58u32) {
+        either(mut r)
+        closed(mut r)
+        return true
+    }
+    let behind = next_is(r, 60u32) && (after_is(r, 1, 61u32) || after_is(r, 1, 33u32))
+    if behind { r.at += 1u64 }
+    if next_is(r, 61u32) || next_is(r, 33u32) {
+        let not = next_is(r, 33u32)
+        r.at += 1u64
+        let look = put(mut r, .Done)
+        either(mut r)
+        closed(mut r)
+        put(mut r, .Done)
+        r.p.steps[look] = .Look { end: r.p.steps.len(), ahead: !behind, not }
+        return false
+    }
+    let _ = takes(mut r, 80u32)
+    if !takes(mut r, 60u32) {
+        wrong(mut r, "The ? in a group means nothing here")
+        return false
+    }
+    let name = name_to(mut r, 62u32)
+    r.p.groups += 1u64
+    if name.len() == 0u64 || r.p.names.any(|n| n.0 == name) { wrong(mut r, "A group has no name of its own") }
+    r.p.names.push((name, r.p.groups))
+    held(mut r, r.p.groups)
+    true
+}
+
+priv fn held(mut r: Reader, n: u64) {
+    put(mut r, .Save(n * 2u64))
+    either(mut r)
+    closed(mut r)
+    let _ = put(mut r, .Save(n * 2u64 + 1u64))
+}
+
+priv fn closed(mut r: Reader) { if !takes(mut r, 41u32) { wrong(mut r, "A ) is missing") } }
+
+priv fn name_to(mut r: Reader, end: u32) -> str {
+    let out = ""
+    while r.at < r.letters.len() && r.letters[r.at] != end {
+        std.text.push_scalar(mut out, r.letters[r.at])
+        r.at += 1u64
+    }
+    let _ = takes(mut r, end)
+    out
+}
+
+priv fn put_set(mut r: Reader, not: bool, spans: Vec<(u32, u32)>) {
+    r.p.sets.push(Letters { not, spans: spans.clone() })
+    let _ = put(mut r, .Set(r.p.sets.len() - 1u64))
+}
+
+/// What a letter behind `\` stands for when it is more than one: digits, words, spaces.
+priv fn kind_of(c: u32) -> Option<(bool, Vec<(u32, u32)>)> {
+    let digit: Vec<(u32, u32)> = [(48, 57)]
+    let word: Vec<(u32, u32)> = [(48, 57), (65, 90), (95, 95), (97, 122)]
+    let space: Vec<(u32, u32)> = [(9, 13), (32, 32), (160, 160), (5760, 5760), (8192, 8202), (8232, 8233), (8239, 8239), (8287, 8287), (12288, 12288), (65279, 65279)]
+    match c {
+        100u32 => .Some((false, digit))
+        68u32 => .Some((true, digit))
+        119u32 => .Some((false, word))
+        87u32 => .Some((true, word))
+        115u32 => .Some((false, space))
+        83u32 => .Some((true, space))
+        _ => .None
+    }
+}
+
+/// Behind a `\`.
+priv fn escaped_piece(mut r: Reader) -> bool {
+    if r.at >= r.letters.len() { wrong(mut r, "There is nothing behind the last \\"); return false }
+    let c = r.letters[r.at]
+    if kind_of(c) is .Some((not, spans)) {
+        r.at += 1u64
+        put_set(mut r, not, spans)
+        return true
+    }
+    if c == 98u32 || c == 66u32 {
+        r.at += 1u64
+        put(mut r, .Edge(c == 98u32))
+        return false
+    }
+    if (c == 112u32 || c == 80u32) && after_is(r, 1, 123u32) {
+        r.at += 2u64
+        let name = name_to(mut r, 125u32)
+        let .Some(spans) = script_of(name) else { wrong(mut r, "\\p{$name} is not known here"); return false }
+        put_set(mut r, c == 80u32, spans)
+        return true
+    }
+    if c >= 49u32 && c <= 57u32 {
+        let at = r.at
+        let n = count_in(r, mut at) ?? 0u64
+        r.at = at
+        put(mut r, .Back(n))
+        return true
+    }
+    if c == 107u32 && after_is(r, 1, 60u32) {
+        r.at += 2u64
+        let name = name_to(mut r, 62u32)
+        let .Some(n) = group_called(r.p, name) else { wrong(mut r, "There is no group $name"); return false }
+        put(mut r, .Back(n))
+        return true
+    }
+    put(mut r, .One(fold(escaped_letter(mut r), r.p.folds)))
+    true
+}
+
+/// The number of the group called `name`.
+pub fn group_called(p: Pattern, name: str) -> Option<u64> {
+    for (n, i) in p.names { if n == name { return .Some(i) } }
+    .None
+}
+
+/// The letter that stands behind a `\`: `n`, `t`, `x41`, `u0041`, `u{1F600}`, or itself.
+priv fn escaped_letter(mut r: Reader) -> u32 {
+    let c = r.letters[r.at]
+    r.at += 1u64
+    match c {
+        110u32 => 10u32
+        114u32 => 13u32
+        116u32 => 9u32
+        102u32 => 12u32
+        118u32 => 11u32
+        48u32 => 0u32
+        120u32 => hexed(mut r, 2) ?? c
+        117u32 => {
+            if takes(mut r, 123u32) {
+                let n = std.num.parse_u64_radix(name_to(mut r, 125u32), 16) ?? 0u64
+                return std.num.min(n, 1114111u64).to_u32()
+            }
+            hexed(mut r, 4) ?? c
+        }
+        _ => c
+    }
+}
+
+priv fn hexed(mut r: Reader, long: u64) -> Option<u32> {
+    if r.at + long > r.letters.len() { return .None }
+    let n: u32 = 0
+    for i in 0u64..long {
+        let c = r.letters[r.at + i]
+        let digit = if c >= 48u32 && c <= 57u32 { c - 48u32 } else if c >= 97u32 && c <= 102u32 { c - 87u32 } else if c >= 65u32 && c <= 70u32 { c - 55u32 } else { return .None }
+        n = n * 16u32 + digit
+    }
+    r.at += long
+    .Some(n)
+}
+
+/// `[a-z\d_]`
+priv fn set_of(mut r: Reader) {
+    let not = takes(mut r, 94u32)
+    let spans: Vec<(u32, u32)> = []
+    while r.at < r.letters.len() && !next_is(r, 93u32) {
+        let .Some(from) = set_letter(mut r, mut spans) else { continue }
+        if next_is(r, 45u32) && r.at + 1u64 < r.letters.len() && !after_is(r, 1, 93u32) {
+            r.at += 1u64
+            let .Some(to) = set_letter(mut r, mut spans) else {
+                spans.push((from, from))
+                spans.push((45, 45))
+                continue
+            }
+            if to < from { return wrong(mut r, "A range in [] is the wrong way round") }
+            spans.push((from, to))
+            continue
+        }
+        spans.push((from, from))
+    }
+    if !takes(mut r, 93u32) { return wrong(mut r, "A ] is missing") }
+    put_set(mut r, not, spans)
+}
+
+/// The next letter of a set, or `None` when it was a whole kind of them.
+priv fn set_letter(mut r: Reader, mut spans: Vec<(u32, u32)>) -> Option<u32> {
+    let c = r.letters[r.at]
+    r.at += 1u64
+    if c != 92u32 || r.at >= r.letters.len() { return .Some(c) }
+    let kind = r.letters[r.at]
+    if kind_of(kind) is .Some((not, all)) {
+        r.at += 1u64
+        for x in if not { others(all) } else { all } { spans.push(x) }
+        return .None
+    }
+    if (kind == 112u32 || kind == 80u32) && after_is(r, 1, 123u32) {
+        r.at += 2u64
+        let name = name_to(mut r, 125u32)
+        let .Some(all) = script_of(name) else { wrong(mut r, "\\p{$name} is not known here"); return .None }
+        for x in if kind == 80u32 { others(all) } else { all } { spans.push(x) }
+        return .None
+    }
+    if kind == 98u32 {
+        r.at += 1u64
+        return .Some(8u32)
+    }
+    .Some(escaped_letter(mut r))
+}
+
+/// All letters that are not in `spans`, which are in order.
+priv fn others(spans: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    let from: u32 = 0
+    for (a, b) in spans {
+        if a > from { out.push((from, a - 1u32)) }
+        from = b + 1u32
+    }
+    out.push((from, 1114111u32))
+    out
+}
+
+/// The scripts and kinds of letters that `\p{…}` knows. The kinds are rough: whole blocks of scripts that have no capitals are letters.
+priv fn script_of(name: str) -> Option<Vec<(u32, u32)>> {
+    let bare = std.text.strip_prefix(std.text.strip_prefix(name, "Script=") ?? name, "sc=") ?? (std.text.strip_prefix(name, "Script=") ?? name)
+    match bare {
+        "Han" => .Some([(11904, 12245), (12293, 12295), (12321, 12329), (13312, 19903), (19968, 40959), (63744, 64255), (131072, 205743)])
+        "Hiragana" => .Some([(12353, 12447)])
+        "Katakana" => .Some([(12449, 12543), (12784, 12799), (65382, 65437)])
+        "Hangul" => .Some([(4352, 4607), (12593, 12686), (44032, 55203)])
+        "Latin" => .Some([(65, 90), (97, 122), (170, 170), (186, 186), (192, 214), (216, 246), (248, 696), (7680, 7935), (65313, 65338), (65345, 65370)])
+        "Greek" => .Some([(880, 1023), (7936, 8191)])
+        "Cyrillic" => .Some([(1024, 1327), (7296, 7311)])
+        "Arabic" => .Some([(1536, 1791), (1872, 1919), (64336, 65023), (65136, 65279)])
+        "Hebrew" => .Some([(1425, 1524), (64285, 64335)])
+        "Thai" => .Some([(3585, 3675)])
+        "Devanagari" => .Some([(2304, 2431)])
+        "N" | "Nd" => .Some([(48, 57), (1632, 1641), (1776, 1785), (2406, 2415), (65296, 65305)])
+        "P" | "Punctuation" => .Some([(33, 35), (37, 42), (44, 47), (58, 59), (63, 64), (91, 93), (95, 95), (123, 123), (125, 125), (161, 161), (167, 167), (171, 171), (182, 183), (187, 187), (191, 191), (8208, 8231), (8240, 8259), (12289, 12291), (12296, 12305), (12308, 12319), (65281, 65283), (65285, 65290), (65292, 65295), (65306, 65307), (65311, 65312)])
+        "L" | "Letter" => .Some([(65, 90), (97, 122), (170, 170), (181, 181), (186, 186), (192, 214), (216, 246), (248, 705), (880, 1153), (1162, 1366), (1377, 1415), (1488, 1522), (1568, 1610), (1646, 1747), (2308, 2361), (3585, 3632), (4304, 4351), (7680, 8188), (12353, 12438), (12449, 12538), (13312, 19903), (19968, 40959), (44032, 55203), (65313, 65338), (65345, 65370), (131072, 205743)])
+        "Emoji" | "Extended_Pictographic" => .Some([(8986, 8987), (9193, 9203), (9728, 10175), (11013, 11093), (127744, 129791)])
+        _ => .None
+    }
+}
+
+/// The letter that stands for its large and its small form.
+priv fn fold(c: u32, folds: bool) -> u32 {
+    if !folds { return c }
+    if c < 128u32 { return if c >= 65u32 && c <= 90u32 { c + 32u32 } else { c } }
+    let one = ""
+    std.text.push_scalar(mut one, c)
+    first_of(std.text.lower(one))
+}
+priv fn unfold(c: u32) -> u32 {
+    if c < 128u32 { return if c >= 97u32 && c <= 122u32 { c - 32u32 } else { c } }
+    let one = ""
+    std.text.push_scalar(mut one, c)
+    first_of(std.text.upper(one))
+}
+priv fn first_of(text: str) -> u32 { if text.len() > 0u64 { std.text.decode_char(text, 0u64).c } else { 0u32 } }
+
+// --- Looking for it
+
+/// What there is to undo when a way leads nowhere.
+@derive(Copy)
+priv enum Undo {
+    Try { step: u64, at: u64 }
+    Saved { slot: u64, was: u64 }
+    Marked { slot: u64, was: u64 }
+}
+
+priv const NOWHERE: u64 = 18446744073709551615
+
+priv struct Run { saves: Vec<u64>, marks: Vec<u64>, left: u64 }
+
+/// All that fit in `text`, at most so many.
+pub fn Pattern.all_in(p: Pattern, text: str, most: u64) -> Finds {
+    let out = Finds { all: [], slow: false }
+    if p.wrong.len() > 0u64 { return out }
+    let letters: Vec<Letter> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let d = std.text.decode_char(text, at)
+        letters.push(Letter { c: d.c, folded: fold(d.c, p.folds), at })
+        at += d.len
+    }
+    let run = Run { saves: [], marks: Vec.filled<u64>(p.marks, NOWHERE), left: MOST_STEPS }
+    let from: u64 = 0
+    while from <= letters.len() && out.all.len() < most {
+        run.saves = Vec.filled<u64>(p.groups * 2u64 + 2u64, NOWHERE)
+        let fits = walk(p, letters, mut run, 0, from, .None) is .Some(_)
+        if run.left == 0u64 {
+            out.slow = true
+            break
+        }
+        if !fits {
+            from += 1u64
+            continue
+        }
+        let groups: Vec<Option<(u64, u64)>> = []
+        for g in 0u64..=p.groups {
+            let (a, b) = (run.saves[g * 2u64], run.saves[g * 2u64 + 1u64])
+            groups.push(if a == NOWHERE || b == NOWHERE { .None } else { .Some((byte_at(letters, a, text), byte_at(letters, b, text))) })
+        }
+        let end = run.saves[1u64]
+        out.all.push(Found { from: byte_at(letters, from, text), to: byte_at(letters, end, text), groups })
+        // One that is empty must not be found for ever.
+        from = if end > from { end } else { from + 1u64 }
+    }
+    out
+}
+
+pub fn Pattern.found_in(p: Pattern, text: str) -> Option<Found> {
+    let all = p.all_in(text, 1).all
+    if all.len() > 0u64 { .Some(all[0u64].clone()) } else { .None }
+}
+
+priv fn byte_at(letters: Vec<Letter>, i: u64, text: str) -> u64 { if i < letters.len() { letters[i].at } else { text.len() } }
+
+/// Whether it fits somewhere in `text`.
+pub fn Pattern.fits(p: Pattern, text: str) -> bool { p.all_in(text, 1).all.len() > 0u64 }
+
+/// Follow the steps from `step` on. Returns where it ended, for `must` only there.
+priv fn walk(p: Pattern, letters: Vec<Letter>, mut run: Run, step: u64, from: u64, must: Option<u64>) -> Option<u64> {
+    let ways: Vec<Undo> = []
+    let pc = step
+    let at = from
+    loop {
+        if run.left == 0u64 { return .None }
+        run.left -= 1u64
+        let there = at < letters.len()
+        let goes = true
+        match p.steps[pc] {
+            .One(c) => goes = there && letters[at].folded == c
+            .Any => goes = there
+            .Dot => goes = there && !is_line_end(letters[at].c)
+            .Set(i) => goes = there && in_set(p.sets[i], letters[at], p.folds)
+            .Split { first, second } => {
+                ways.push(.Try { step: second, at })
+                pc = first
+                continue
+            }
+            .Jump(to) => {
+                pc = to
+                continue
+            }
+            .Save(slot) => {
+                ways.push(.Saved { slot, was: run.saves[slot] })
+                run.saves[slot] = at
+                pc += 1u64
+                continue
+            }
+            .Mark(slot) => {
+                ways.push(.Marked { slot, was: run.marks[slot] })
+                run.marks[slot] = at
+                pc += 1u64
+                continue
+            }
+            .Done => {
+                if must is .Some(m) { if m != at {
+                    let (step, place) = back(mut run, mut ways) ?? return .None
+                    pc = step
+                    at = place
+                    continue
+                } }
+                return .Some(at)
+            }
+            .Look { end, ahead, not } => {
+                let was = run.saves.clone()
+                let fits = looks(p, letters, mut run, pc + 1u64, at, ahead)
+                if fits == not {
+                    run.saves = was
+                    let (step, place) = back(mut run, mut ways) ?? return .None
+                    pc = step
+                    at = place
+                    continue
+                }
+                if not { run.saves = was } else { for i in 0u64..was.len() { if run.saves[i] != was[i] { ways.push(.Saved { slot: i, was: was[i] }) } } }
+                pc = end
+                continue
+            }
+            .Back(n) => {
+                let (a, b) = (run.saves[n * 2u64], run.saves[n * 2u64 + 1u64])
+                // A group that has nothing yet fits everywhere.
+                if a != NOWHERE && b != NOWHERE {
+                    for i in a..b { if at + i - a >= letters.len() || letters[at + i - a].folded != letters[i].folded { goes = false; break } }
+                    if goes {
+                        at += b - a
+                        pc += 1u64
+                        continue
+                    }
+                } else {
+                    pc += 1u64
+                    continue
+                }
+            }
+            _ => {
+                if stands(p.steps[pc], letters, run, at) {
+                    pc += 1u64
+                    continue
+                }
+                goes = false
+            }
+        }
+        if goes {
+            at += 1u64
+            pc += 1u64
+            continue
+        }
+        let (step, place) = back(mut run, mut ways) ?? return .None
+        pc = step
+        at = place
+    }
+}
+
+/// Back to where there was another way.
+priv fn back(mut run: Run, mut ways: Vec<Undo>) -> Option<(u64, u64)> {
+    loop {
+        let one = ways.pop() ?? return .None
+        match one {
+            .Try { step, at } => return .Some((step, at))
+            .Saved { slot, was } => run.saves[slot] = was
+            .Marked { slot, was } => run.marks[slot] = was
+        }
+    }
+}
+
+priv fn looks(p: Pattern, letters: Vec<Letter>, mut run: Run, step: u64, at: u64, ahead: bool) -> bool {
+    if ahead { return walk(p, letters, mut run, step, at, .None) is .Some(_) }
+    let from = at
+    loop {
+        if walk(p, letters, mut run, step, from, .Some(at)) is .Some(_) { return true }
+        if from == 0u64 || run.left == 0u64 { return false }
+        from -= 1u64
+    }
+}
+
+/// Whether the place `at` is what the step asks for.
+priv fn stands(s: Step, letters: Vec<Letter>, run: Run, at: u64) -> bool {
+    match s {
+        .Start => at == 0u64
+        .End => at == letters.len()
+        .LineStart => at == 0u64 || is_line_end(letters[at - 1u64].c)
+        .LineEnd => at == letters.len() || is_line_end(letters[at].c)
+        .Edge(is) => ((at > 0u64 && in_word(letters[at - 1u64].c)) != (at < letters.len() && in_word(letters[at].c))) == is
+        .Moved(slot) => run.marks[slot] != at
+        _ => false
+    }
+}
+
+priv fn is_line_end(c: u32) -> bool { c == 10u32 || c == 13u32 || c == 8232u32 || c == 8233u32 }
+priv fn in_word(c: u32) -> bool { (c >= 48u32 && c <= 57u32) || (c >= 65u32 && c <= 90u32) || c == 95u32 || (c >= 97u32 && c <= 122u32) }
+priv fn in_spans(s: Letters, c: u32) -> bool { s.spans.any(|x| c >= x.0 && c <= x.1) }
+priv fn in_set(s: Letters, l: Letter, folds: bool) -> bool { (in_spans(s, l.c) || (folds && (in_spans(s, l.folded) || in_spans(s, unfold(l.c))))) != s.not }
+
+/// `text` with what fits replaced by `with`, everywhere. In it `$1` is a group, `$<name>` one with a name, `$&` all that was found, and
+/// `$$` a dollar.
+pub fn Pattern.replaced(p: Pattern, text: str, with: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    for f in p.all_in(text, 1000000).all {
+        out.push(text[from..f.from])
+        out.push(filled(p, text, f, with))
+        from = f.to
+    }
+    out.push(text[from..])
+    out
+}
+
+/// What the group `n` of `f` has, or `""`.
+pub fn Found.group(f: Found, text: str, n: u64) -> str {
+    if n < f.groups.len() { if f.groups[n] is .Some((a, b)) { return text[a..b].clone() } }
+    ""
+}
+
+priv fn filled(p: Pattern, text: str, f: Found, with: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < with.len() {
+        if with.byte(at) != 36u8 || at + 1u64 >= with.len() {
+            let d = std.text.decode_char(with, at)
+            out.push(with[at..at + d.len])
+            at += d.len
+            continue
+        }
+        let c = with.byte(at + 1u64)
+        if c == 36u8 { out.push("$$"); at += 2u64; continue }
+        if c == 38u8 { out.push(f.group(text, 0)); at += 2u64; continue }
+        if c >= 48u8 && c <= 57u8 {
+            // Two digits only when there are so many groups.
+            let long: u64 = if at + 2u64 < with.len() && std.text.is_ascii_digit(with.byte(at + 2u64)) && (std.num.parse_u64(with[at + 1u64..at + 3u64]) ?? 0u64) <= p.groups { 2 } else { 1 }
+            let n = std.num.parse_u64(with[at + 1u64..at + 1u64 + long]) ?? 0u64
+            if n > 0u64 && n <= p.groups { out.push(f.group(text, n)); at += 1u64 + long; continue }
+        }
+        if c == 60u8 {
+            let end = std.text.find_from(with, ">", at) ?? 0u64
+            if end > 0u64 { if group_called(p, with[at + 2u64..end].clone()) is .Some(n) { out.push(f.group(text, n)); at = end + 1u64; continue } }
+        }
+        out.push("$$")
+        at += 1u64
+    }
+    out
+}

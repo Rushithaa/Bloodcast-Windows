@@ -1,0 +1,77 @@
+namespace bloodcast
+
+/// Where all that moves in the search is now: the glass of the window, of the list of views and of a menu, and the light.
+priv fn moving(w: ui.Scene<Msg>) -> Vec<f32> {
+    let (glass, drop) = (shape_of(w), drop_of(w))
+    let skin = w.rect_of(skin_id()) ?? ui.Rect.zero()
+    let light = w.rect_of(list_id().child("glide").child("light")) ?? ui.Rect.zero()
+    [glass[0], glass[1], drop[0], drop[1], skin.x, skin.y, skin.w, skin.h, light.y]
+}
+
+/// Do `msg` half a second after the search stands still, and film it in frames of `every` microseconds. `turn` comes 80 ms
+/// later. What is seen at 80 and at 160 ms after the first, and at the end.
+priv fn filmed(from: State, msg: Msg, turn: Msg, every: u64) -> Vec<Vec<f32>> {
+    let s = from.clone()
+    let w = ui.Scene.open<Msg>(2048u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let out: Vec<Vec<f32>> = []
+    let us: u64 = 1000000
+    take_frame(mut w, mut s, mut sh, us)
+    us += 500000u64
+    take_frame(mut w, mut s, mut sh, us)
+    let start = us
+    take_in(mut s, msg.clone())
+    take_frame(mut w, mut s, mut sh, us)
+    for at in [80000u64, 160000u64, 2000000u64] {
+        while us < start + at {
+            us = std.num.min(us + every, start + at)
+            take_frame(mut w, mut s, mut sh, us)
+        }
+        out.push(moving(w))
+        if at == 80000u64 {
+            take_in(mut s, turn.clone())
+            take_frame(mut w, mut s, mut sh, us)
+            // It turns round where it is.
+            let now = moving(w)
+            for i in 0u64..4u64 { assert now[i] == out[0][i] }
+        }
+    }
+    assert !w.wants_frame()
+    out
+}
+
+priv fn take_frame(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.FakeShell, us: u64) {
+    w.invalidate()
+    w.input_with(mut s, ui.Input.Tick { now_ns: us * 1000u64 }, draw, on_msg)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "what moves is at the same place at the same time on every display, also after a late frame" {
+    let bar = State { native_glass: true }
+    bar.prefs.bar = "list"
+    rebuild(mut bar)
+    let full = State {}
+    full.commands = [CommandEntry { name: "Say $i", kind: "shell", value: "true" } for i in 0..8]
+    full.apps = [AppEntry { name: "Sayings", path: "/Applications/Sayings.app" }]
+    update(mut full, .SetQuery("say"))
+    let moves: Vec<(State, Msg, Msg)> = [
+        (bar.clone(), .OpenViews, .CloseMenu)
+        (full.clone(), .OpenActions, .CloseMenu)
+        (full.clone(), .OpenFilter, .CloseMenu)
+    ]
+    for m in moves {
+        let slow = filmed(m.0, m.1, m.2, 16667u64)
+        let moved = false
+        for every in [8333u64, 50000u64] {
+            let other = filmed(m.0, m.1, m.2, every)
+            for t in 0..slow.len() {
+                for i in 0..slow[t].len() {
+                    let off = slow[t][i] - other[t][i]
+                    assert off < 1.0 && off > -1.0
+                    if slow[t][i] != slow[2][i] { moved = true }
+                }
+            }
+        }
+        assert moved
+    }
+}

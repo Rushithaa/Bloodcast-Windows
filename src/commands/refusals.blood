@@ -1,0 +1,168 @@
+/// What a site says beside its answer: why it refused, and the headers that an extension named beforehand. A site can repeat what it was
+/// sent, so nothing secret may come back to the program in this.
+namespace bloodcast
+
+priv const MOST_HEADERS: u64 = 10
+priv const MOST_SAID: u64 = 65536
+
+/// Whether each of `names` can be the name of a header.
+pub fn well_named(names: Vec<str>) -> bool {
+    if names.len() > MOST_HEADERS { return false }
+    names.all(|n| {
+        if n.len() == 0u64 || n.len() > 100u64 { return false }
+        for i in 0..n.len() {
+            let b = n.byte(i)
+            if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8) { return false }
+        }
+        true
+    })
+}
+
+/// What else is wanted from the site of `w`, a line each (native/mac/upload.h). `pin` is about a device (permits.blood).
+pub fn beside_answer(w: Want, pin: str) -> str {
+    let out: Vec<str> = if w.tells { ["refusal"] } else { [] }
+    if pin.len() > 0u64 { out.push(pin.clone()) }
+    if w.save.len() == 0u64 { out.push("text") }
+    if w.into.len() > 0u64 { out.push("new") }
+    if w.most > 0u64 { out.push("most ${w.most << 20u64}") }
+    for n in w.heads { out.push("header $n") }
+    std.text.join(out, "\n")
+}
+
+/// Every text in what `w` sends that is a secret or made with one.
+pub fn secrets_sent(w: Want, secrets: Vec<(str, str)>) -> Vec<str> {
+    let out: Vec<str> = []
+    let all: Vec<str> = [w.what.clone(), w.body.clone()]
+    for h in w.with { all.push(h.clone()) }
+    for p in w.parts { all.push(p.text.clone()) }
+    for text in all {
+        if !text.contains("{secret:") { continue }
+        for (name, value) in secrets { if text.contains("{secret:$name}") && !out.contains(value) { out.push(value.clone()) } }
+        let at: u64 = 0
+        while at < text.len() {
+            let rest = text[at..].clone()
+            let open = std.text.find(rest, "{") ?? break
+            let end = closing(rest[open..].clone())
+            let whole = rest[open..open + end + 1u64].clone()
+            // A bracket that does not close says nothing, and one of JSON has others in it.
+            let filled = with_secrets(whole, secrets)
+            if end > 0u64 && whole.contains("{secret:") && filled != whole && !filled.starts_with("{") {
+                if !out.contains(filled) { out.push(filled) }
+                at += open + end + 1u64
+            } else { at += open + 1u64 }
+        }
+    }
+    out
+}
+
+/// The letters and digits of `text`, small. Whatever a site puts between them or makes of the others, these stay.
+priv fn bare_letters(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0u64..text.len() {
+        let b = ascii_lower(text.byte(i))
+        if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) { out.push(b) }
+    }
+    out
+}
+
+/// `text` with the letters that stand in it as numbers, in JSON (`\\u0041`) or in an address (`%41`).
+priv fn spelled_out(text: str) -> str {
+    if !text.contains("\\u00") && !text.contains("%") { return text.clone() }
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let rest = text[at..]
+        let skip = if rest.starts_with("\\u00") { 4u64 } else if text.byte(at) == 37u8 { 1u64 } else { 0u64 }
+        let end = at + skip + 2u64
+        let b: Vec<u8> = if skip > 0u64 && end <= text.len() && text.is_char_boundary(end) { std.enc.hex_decode_vec(text[at + skip..end]) ?? [] } else { [] }
+        if b.len() == 1u64 && b[0u64] < 128u8 {
+            out.push(text[from..at])
+            out.push(std.text.from_utf8_slice(b.view_of()) ?? "")
+            at = end
+            from = at
+            continue
+        }
+        at += 1u64
+        while at < text.len() && !text.is_char_boundary(at) { at += 1u64 }
+    }
+    out.push(text[from..])
+    out
+}
+
+/// So many letters in a row are enough to tell a piece of a secret from chance.
+priv const PIECE: u64 = 8
+
+/// Every piece of `text`, as a number each.
+priv fn number_each(text: Vec<u8>, size: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let last: u64 = 0
+    // Of a shorter piece only so many letters are kept in the number.
+    let over = if size < 8u64 { 1u64 << (size * 8u64) } else { 0u64 }
+    for i in 0u64..text.len() {
+        last = (last << 8u64) | text[i].to_u64()
+        if over > 0u64 { last = last % over }
+        if i + 1u64 >= size { out.push(last) }
+    }
+    out
+}
+
+/// Whether a piece of `hidden` is still in `said`: cut in two, with something between its letters, in Base64 or in hexadecimal.
+pub fn has_piece(said: str, hidden: str) -> bool {
+    let there = Map.new<u64, u64>()
+    let all = bare_letters(spelled_out(said))
+    let whole = bare_letters(hidden)
+    // One of signs alone was looked for as it is.
+    if whole.len() == 0u64 { return false }
+    let size = if whole.len() < PIECE { whole.len() } else { PIECE }
+    for n in number_each(all, size) { there.insert(n, 1u64) }
+    if number_each(whole, size).any(|n| there.contains(n)) { return true }
+    if size < PIECE {
+        there = Map.new<u64, u64>()
+        for n in number_each(all, PIECE) { there.insert(n, 1u64) }
+    }
+    let ways: Vec<str> = [std.enc.hex_str(std.bytes.of_str(hidden))]
+    // Base64 of a text that it stands in depends on how many letters are before it. Its ends hold some of those around it.
+    for before in 0u64..3u64 {
+        let made = std.enc.base64_str("${" ".repeat(before)}$hidden", .Standard)
+        let from = if before == 0u64 { 0u64 } else { before + 1u64 }
+        let end = (before + hidden.len()) * 8u64 / 6u64
+        if end > from { ways.push(made[from..end].clone()) }
+    }
+    ways.any(|w| number_each(bare_letters(w), PIECE).any(|n| there.contains(n)))
+}
+
+/// `said` without any of `hidden`, in the ways that a site would write it. Nothing at all when one is too short to be found, or when a
+/// piece of it is left.
+pub fn without_secrets(said: str, hidden: Vec<str>) -> str {
+    let out = said.clone()
+    for h in hidden {
+        if h.len() == 0u64 { continue }
+        if h.len() < 4u64 { return "" }
+        for way in [h.clone(), url_encode(h), h.replace("\\", "\\\\").replace("\"", "\\\""), h.replace("/", "\\/"), std.enc.base64_str(h, .Standard)] { out = out.replace(way, "•••") }
+    }
+    if hidden.any(|h| has_piece(out, h)) { "" } else { out }
+}
+
+/// What the program may hear of what a site said to `w`, which it refused with `code`, or took with 0: the headers and the text.
+pub fn may_hear(w: Want, code: u64, head: str, body: str, secrets: Vec<(str, str)>) -> (str, str) {
+    let hidden = secrets_sent(w, secrets)
+    if hidden.len() == 0u64 { return (head.clone(), body.clone()) }
+    // One that is refused for its secret has nothing to say that the program could do something about.
+    (without_secrets(head, hidden), if code == 401u64 { "" } else { without_secrets(body, hidden) })
+}
+
+/// Look through all that came for `t` before its program hears it.
+fn mind_answers(t: Thinking, secrets: Vec<(str, str)>) needs { Native } {
+    let open = [p.clone() for p in secrets if !is_inner(p.0)]
+    for i in 0..t.wants.len() {
+        let w = t.wants[i]
+        if !(w.kind is .Fetch) || !(w.tells || w.heads.len() > 0u64) || secrets_sent(w, open).len() == 0u64 { continue }
+        let at = t.came + i
+        let code = Native.talk_failed(t.talk, at)
+        let head = text_from(MOST_SAID * 2u64) { mut out => Native.talk_head(t.talk, at, mut out) }
+        let body = if code > 0u64 { text_from(MOST_SAID) { mut out => Native.talk_read(t.talk, at, mut out) } } else { "" }
+        let heard = may_hear(w, code, head, body, open)
+        Native.talk_change(t.talk, at, heard.0, heard.1)
+    }
+}

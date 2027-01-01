@@ -1,0 +1,53 @@
+/// The guides: lines over what is drawn, which show what stands in one line and, loudly, what only nearly does. They are for
+/// whoever works on Bloodcast: `scripts/guides.sh` builds them in, see docs/architecture.md. What they find is worked out in
+/// `native/mac/guides.inc`.
+namespace bloodcast
+
+/// What people get has none of it. The native half is not even there to link with, so a call that is left would not build.
+const GUIDES: bool = false
+/// Every name that something is drawn under. The script writes them here.
+priv const GUIDE_NAMES: str = ""
+
+/// Tell what holds what in the frame that is about to be shown, and hand that frame over as it is drawn.
+fn show_guides(s: State, window: u64, wide: f32, sh: ui.Window, w: ui.Scene<Msg>) needs { ui.WindowHost, Native } {
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let called = GUIDE_NAMES.split(",")
+    let names = ""
+    let rects: Vec<f32> = []
+    for i in 0..d.len() {
+        let r = shown.presented[i]
+        let c = shown.clip[i]
+        for n in [r.x, r.y, r.w, r.h, c.x, c.y, c.w, c.h] { rects.push(n) }
+        if i > 0u64 { names.push("\n") }
+        if d.kind[i] is .Button { names.push("!") }
+        names.push(guide_name(if i > 0u64 && d.parent[i].to_u64() < i { .Some(d.id[d.parent[i].to_u64()]) } else { .None }, d.id[i], called))
+    }
+    let fb = sh.core.fb
+    // The frame has a text of its own only while a field or something that goes away adds to it.
+    let text: [u8] = if fb.text.len() > 0u64 { fb.text.view_of() } else { d.bytes.view_of() }
+    Native.guide_frame(window, wide, rects, d.parent.view_of(), names, text, fb.quads.view_of(), fb.runs.view_of(), fb.images.view_of())
+}
+
+/// An id is made from the one around it and a name or a number, and does not tell which.
+priv fn guide_name(parent: Option<ui.Id>, id: ui.Id, called: Vec<str>) -> str {
+    let .Some(p) = parent else { return "root" }
+    for name in called { if p.child(name) == id { return name.clone() } }
+    for i in 0..500u64 { if p.index(i) == id || p.index(100000u64 + i) == id || p.index(200000u64 + i) == id { return "$i" } }
+    ""
+}
+
+/// What can be seen of a picture is told when it is made, `least` being the faintest that counts.
+fn guide_picture(image: ui.ImageId, spec: ArtSpec, wide: u64, tall: u64, least: u8, px: [u8]) needs { Native } {
+    Native.guide_picture(image.raw.to_u64(), wide, tall, least.to_u64(), spec.name, px)
+}
+
+/// The pages of Settings as this one would show them, for the same guides over the window that AppKit draws.
+fn tell_forms(mut s: State) needs { Native } {
+    let was = s.pane.page
+    for i in 0..PAGE_COUNT {
+        s.pane.page = page_at(i)
+        Native.guide_form("$i-${page_at(i).label()}", form(s))
+    }
+    s.pane.page = was
+}

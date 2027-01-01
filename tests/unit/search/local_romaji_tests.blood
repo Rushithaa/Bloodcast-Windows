@@ -1,0 +1,34 @@
+/// Japanese names found by their reading in Latin letters.
+namespace bloodcast
+
+priv fn local_romaji_book() -> Romaji needs { std.sys.Fs } {
+    romaji_of(std.sys.Fs.read_text("languages/romaji") ?? "")
+}
+
+test "Japanese names are found by how they are read in Latin letters" {
+    provide { std.sys.SystemFs } {
+        let r = local_romaji_book()
+        assert r.is_known() && has_kana("メモ ひらがな カタカナ") && !has_kana("Mail") && !has_kana("设置")
+        assert romaji_score(r, "tokei", "時計") == 1000 && romaji_score(r, "shisutemu settei", "システム設定") == 1000
+        assert romaji_score(r, "shisutemusettei", "システム設定") == 1000 && romaji_score(r, "memo", "メモ") == 1000
+        assert romaji_score(r, "keisanki", "計算機") == 1000 && romaji_score(r, "shashin", "写真") == 1000
+        assert romaji_score(r, "daakumoodo", "ダークモード") == 1000 && romaji_score(r, "dākumōdo", "ダークモード") == 1000
+        assert romaji_score(r, "gomibako", "ゴミ箱を空にする") > 600 && romaji_score(r, "onryou", "音量を上げる") > 600
+        assert romaji_score(r, "tesuto", "テスト") == 1000 && romaji_score(r, "beddo", "ベッド") == 1000 && romaji_score(r, "vaiorin", "ヴァイオリン") == 1000
+        assert romaji_score(r, "touch aidi to pasuwado", "Touch IDとパスワード") == 1000 && romaji_score(r, "uoretto to apple pay", "ウォレットとApple Pay") == 1000
+        assert romaji_score(r, "mail", "メール") == -1 && romaji_score(r, "t", "時計") == -1 && romaji_score(Romaji {}, "tokei", "時計") == -1
+    }
+}
+
+test "a Japanese app is found by its reading in the search" {
+    provide { std.sys.SystemFs } {
+        let s = State { os: .Mac, home: "/Users/me", tongue: Tongue { code: "ja" }, romaji: local_romaji_book() }
+        s.apps = [AppEntry { name: "時計", file: "Clock", path: "/System/Applications/Clock.app" }, AppEntry { name: "メモ", file: "Notes", path: "/System/Applications/Notes.app" }]
+        note_letters(mut s.apps)
+        update(mut s, .SetQuery("tokei"))
+        assert s.results.any(|r| r.key == "app:/System/Applications/Clock.app")
+        update(mut s, .SetQuery("memo"))
+        assert s.results.any(|r| r.key == "app:/System/Applications/Notes.app")
+        assert needs_romaji(s) && needs_romaji(State { tongue: Tongue { code: "ja" } }) && !needs_romaji(State {})
+    }
+}

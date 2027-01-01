@@ -1,0 +1,260 @@
+namespace bloodcast
+
+priv const SHORTENER: str = "name Kutt\nabout Short links\nneeds internet kutt.example\ncommand search Kutt\nhint Paste a link to shorten\nlive\n"
+priv const CODES: str = "name Codes\nneeds clipboard\nneeds selection\ncommand qr QR Code of a Text\nhint Type a text or a link\nlive\ncommand mine My Codes\n"
+priv const SHADES: str = "name Shades\ncommand shades Color Shades\nhint Type a color\nlive\n"
+priv const NOTER: str = "name Noter\nneeds clipboard\ncommand keep Keep What Is Copied\nquiet\ncommand list Notes\n"
+priv const SQUEEZE: str = "name Squeeze\nneeds selection\ncommand compress Compress Images\ncommand usage This Month\n"
+
+priv fn hand_state() -> State {
+    let s = State {}
+    for (id, text) in [("kutt", SHORTENER), ("codes", CODES), ("shades", SHADES), ("noter", NOTER), ("squeeze", SQUEEZE)] {
+        if read_extension(id, text) is .Some(e) { s.extensions.push(e) }
+    }
+    s.commands = [
+        CommandEntry { name: "Search Trees", kind: "url", value: "https://trees.example/?q={query}" }
+        CommandEntry { name: "Trees", kind: "url", value: "https://trees.example" }
+        CommandEntry { name: "Say It", kind: "shell", words: "confirm", value: "say {argument}" }
+        CommandEntry { name: "Tell", kind: "shell", value: "tell {argument name=\"what\"} {argument name=\"whom\"}" }
+    ]
+    s.snippets = [SnippetEntry { name: "Welcome", preview: "Hello", body: "Hello" }]
+    s.clipboard = [Clip { text: "https://example.com/page" }, Clip { text: "good morning" }, Clip { text: "/tmp/a.png", files: true }]
+    s.now = 1000000
+    rebuild(mut s)
+    s
+}
+
+priv fn hand_text(mut s: State, text: str) {
+    s.clipboard = [Clip { text: text.clone() }]
+    update(mut s, .SetMode(.Clipboard))
+    update(mut s, .SetQuery(""))
+    update(mut s, .UseIn)
+}
+
+priv fn titled_in(s: State, section: str) -> str { std.text.join([r.title.clone() for r in s.results if r.section == section], "|") }
+
+priv fn press_on(mut s: State, title: str) {
+    if s.results.find_index(|r| r.title == title) is .Some(at) { s.sel = at }
+    reveal_selection(mut s)
+    update(mut s, .ActivateSelected)
+}
+
+test "what is held says what it is" {
+    for (text, kind) in [
+        ("https://example.com/a", PassedKind.Link), ("example.com/a", .Link), ("ada@example.com", .Email), ("#3b82f6", .Color), ("rgb(1, 2, 3)", .Color), ("100 USD", .Amount), ("€ 12.50", .Amount), ("1,234.50 €", .Amount)
+        ("morning", .Word), ("good morning", .Word), ("1234", .Word), ("How are you doing today, my friend?", .Text), ("a\nb", .Text)
+    ] { assert kind_held(Passed { text: text.clone() }) == kind }
+    assert kind_held(Passed { text: "/a.png\n/b.jpg", files: true }) == .Picture && kind_held(Passed { text: "/a.png\n/b.pdf", files: true }) == .File
+}
+
+test "the menu has a row for it where something is held, and the key opens the same" {
+    let s = hand_state()
+    update(mut s, .SetMode(.Clipboard))
+    update(mut s, .OpenActions)
+    let at = s.menu.items.find_index(|m| m.label == "Use In") ?? 0u64
+    assert at > 0u64 && s.menu.items[at].hint == "⌘U"
+    update(mut s, .Pick(at))
+    assert s.mode is .Use && field_hint(s) == "Use “https://example.com/page” in"
+    let rows = [r.title.clone() for r in s.results]
+    update(mut s, .CycleMode(true))
+    assert s.mode is .Clipboard
+    update(mut s, .UseIn)
+    assert s.mode is .Use && [r.title.clone() for r in s.results] == rows
+    // An app holds nothing, and what can take something is not handed on itself.
+    update(mut s, .UseIn)
+    assert s.mode is .Use && s.hand.steps.len() == 1u64
+    let t = State { apps: [AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }] }
+    update(mut t, .SetQuery("notes"))
+    update(mut t, .UseIn)
+    assert t.mode is .All
+}
+
+test "those that fit stand on top" {
+    let s = hand_state()
+    hand_text(mut s, "https://example.com/page")
+    assert titled_in(s, "Suggestions") == "QR Code of a Text|Kutt"
+    hand_text(mut s, "#3b82f6")
+    assert titled_in(s, "Suggestions").starts_with("Color Shades")
+    hand_text(mut s, "morning")
+    assert titled_in(s, "Suggestions").contains("Search Trees") && titled_in(s, "Suggestions").contains("Translate")
+    assert titled_in(s, "Commands").contains("UPPERCASE") && titled_in(s, "Commands").contains("Save as Snippet") && !titled_in(s, "Commands").contains("My Codes")
+    update(mut s, .SetQuery("upper"))
+    assert s.results.len() == 1u64 && s.results[0].title == "UPPERCASE" && s.results[0].section == "Results"
+}
+
+test "what clearly wants something else is left out, and what says nothing is found by typing" {
+    for (kind, name, hint) in [
+        (PassedKind.Link, "Shades of a Color", "Type a color"), (.Link, "Define a Word", "A word"), (.Color, "Shorten", "Paste a link"), (.Word, "Tax", "Type an amount"), (.Text, "Get Favicon", "Type a domain"), (.Amount, "Contrast Checker", "")
+    ] { assert wants_other(kind, name, hint) }
+    for (kind, name, hint) in [
+        (PassedKind.Link, "QR Code", "Type a text or a link"), (.Link, "Ask", "A question"), (.Color, "Contrast Checker", "Two hex values"), (.Word, "Images", "What to look for"), (.Text, "Colors", "Search the names"), (.Word, "Stocks", "A company"), (.Amount, "Add Up Hours", "Times"), (.Text, "Translate", "")
+    ] { assert !wants_other(kind, name, hint) }
+    let s = hand_state()
+    if read_extension("pets", "name Pets\ncommand pets Find Pets\nhint A breed\nlive\n") is .Some(e) { s.extensions.push(e) }
+    hand_text(mut s, "https://example.com/page")
+    assert !s.results.any(|r| r.title == "Color Shades" || r.title == "Find Pets")
+    update(mut s, .SetQuery("shades"))
+    assert !s.results.any(|r| r.title == "Color Shades")
+    update(mut s, .SetQuery("pets"))
+    assert s.results.len() == 1u64 && s.results[0].title == "Find Pets"
+    hand_text(mut s, "morning")
+    assert titled_in(s, "Commands").contains("Find Pets")
+}
+
+test "the one used last with the same kind of thing comes first" {
+    let s = hand_state()
+    hand_text(mut s, "https://example.com/page")
+    assert !titled_in(s, "Suggestions").contains("Search Trees")
+    press_on(mut s, "Search Trees")
+    hand_text(mut s, "https://example.org/other")
+    assert s.results[0].title == "Search Trees"
+    s.now += 10
+    press_on(mut s, "Kutt")
+    hand_text(mut s, "https://example.org/third")
+    assert s.results[0].title == "Kutt" && s.results[1].title == "Search Trees"
+    // With a word it was never used.
+    hand_text(mut s, "morning")
+    assert !titled_in(s, "Suggestions").contains("Kutt")
+}
+
+test "an extension gets the value as if it was typed, and nothing that is copied or selected" {
+    let s = hand_state()
+    hand_text(mut s, "https://example.com/page")
+    press_on(mut s, "QR Code of a Text")
+    assert is_extending(s) && s.query == "https://example.com/page" && extension_question(s) == "rows\0qr\0\0https://example.com/page\0"
+    assert facts_handed(s) == .Some("")
+    // What is typed then counts.
+    update(mut s, .SetQuery("else"))
+    assert extension_question(s).ends_with("\0else\0")
+    // By the search it is opened as ever.
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("qr code"))
+    update(mut s, .ActivateSelected)
+    assert is_extending(s) && facts_handed(s) is .None && s.query == ""
+}
+
+test "a long text is handed over whole while its line in the field stays" {
+    let s = hand_state()
+    let text = "first line\nsecond line\n${"x".repeat(3000u64)}"
+    hand_text(mut s, text)
+    press_on(mut s, "QR Code of a Text")
+    assert s.query.starts_with("first line second line x") && s.query.len() <= 1000u64
+    assert extension_question(s) == "rows\0qr\0\0$text\0"
+    update(mut s, .SetQuery("first line"))
+    assert extension_question(s) == "rows\0qr\0\0first line\0"
+}
+
+test "one that takes what is copied or selected gets it in place of that" {
+    let s = hand_state()
+    hand_text(mut s, "two\nlines")
+    press_on(mut s, "Keep What Is Copied")
+    assert s.want_hide && s.delivery.quiet is .Some(_) && facts_handed(s) == .Some("clipboard two\\nlines\n")
+    // The palette is gone before its program starts.
+    reset_after_hide(mut s)
+    assert facts_handed(s) == .Some("clipboard two\\nlines\n") && s.hand.steps.len() == 0u64
+}
+
+test "files go to those that take selected ones" {
+    let s = hand_state()
+    update(mut s, .SetMode(.Clipboard))
+    s.sel = 2
+    update(mut s, .UseIn)
+    assert std.text.join([r.title.clone() for r in s.results], "|") == "Compress Images|Say It|Tell|Save as Link"
+    press_on(mut s, "Compress Images")
+    assert is_extending(s) && facts_handed(s) == .Some("file /tmp/a.png\n") && s.query == ""
+}
+
+test "a link, a command and a snippet take it as their answer" {
+    let s = hand_state()
+    hand_text(mut s, "oak & elm")
+    press_on(mut s, "Search Trees")
+    assert s.action == Action.Open("https://trees.example/?q=oak%20%26%20elm")
+    hand_text(mut s, "oak & elm")
+    press_on(mut s, "Say It")
+    assert s.menu.open && s.menu.asks
+    update(mut s, .Pick(1))
+    assert if s.action is .RunShell(sh) { sh.name == "Say It" && sh.command.contains("='oak & elm'; ") && sh.command.contains("say ") } else { false }
+    // Of two questions the other one is still asked, and Shift+Tab goes back to the first.
+    hand_text(mut s, "oak & elm")
+    press_on(mut s, "Tell")
+    assert is_asking(s) && question(s).key == "=whom"
+    update(mut s, .CycleMode(true))
+    assert is_asking(s) && question(s).key == "=what" && s.query == "oak & elm"
+    update(mut s, .CycleMode(true))
+    assert s.mode is .Use
+}
+
+test "what comes out goes on, and the way back is as it was" {
+    let s = hand_state()
+    update(mut s, .SetMode(.Clipboard))
+    update(mut s, .SetQuery("good"))
+    update(mut s, .UseIn)
+    press_on(mut s, "UPPERCASE")
+    assert s.mode is .All && s.query == "uppercase good morning" && s.results[0].title == "GOOD MORNING" && is_inside(s)
+    update(mut s, .UseIn)
+    press_on(mut s, "QR Code of a Text")
+    take_told(mut s, asked_of(s), "row Code\nopen https://codes.example/1\nrow Other\ncopy other\n", 0u64, false)
+    s.sel = 1
+    update(mut s, .UseIn)
+    assert s.hand.held.text == "other" && s.hand.steps.len() == 5u64
+    update(mut s, .CycleMode(true))
+    assert is_extending(s) && s.query == "GOOD MORNING" && s.sel == 1u64 && s.results.len() == 2u64 && !extension_pending(s)
+    update(mut s, .CycleMode(true))
+    assert s.mode is .Use && s.results[s.sel].title == "QR Code of a Text"
+    update(mut s, .CycleMode(true))
+    assert s.mode is .All && s.query == "uppercase good morning" && s.results[0].title == "GOOD MORNING"
+    update(mut s, .CycleMode(true))
+    update(mut s, .CycleMode(true))
+    assert s.mode is .Clipboard && s.query == "good" && !can_go_back(s)
+    // Then it goes through the views again.
+    update(mut s, .CycleMode(true))
+    assert s.mode is .All && !can_go_back(s)
+}
+
+test "the way back ends when one goes elsewhere" {
+    let s = hand_state()
+    hand_text(mut s, "good morning")
+    update(mut s, .CycleMode(false))
+    assert s.mode is .All && !can_go_back(s)
+    hand_text(mut s, "good morning")
+    press_on(mut s, "UPPERCASE")
+    update(mut s, .SetMode(.Snippets))
+    assert !can_go_back(s)
+    hand_text(mut s, "good morning")
+    for _ in 0..3 { update(mut s, .Hide) }
+    assert !can_go_back(s)
+}
+
+test "a secret is never handed on" {
+    let s = hand_state()
+    s.chance.bytes = [(i * 73u64 % 251u64).to_u8() for i in 0u64..CHANCE_BYTES]
+    update(mut s, .SetQuery("password"))
+    assert s.results.any(|r| r.kind is .Calculator)
+    if s.results.find_index(|r| r.kind is .Calculator) is .Some(at) { s.sel = at }
+    update(mut s, .UseIn)
+    assert s.mode is .All && !hand_rows(s).any(|m| m.label == "Use In")
+    // What an extension copies as a secret, and what stands beside it.
+    update(mut s, .SetQuery("my codes"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), "row 123456\ncopy-secret 123456\nrow Bank 123456\nopen https://bank.example\ncopy-secret 123456\nrow Plain\ncopy plain\nrow Same\ncopy 123456\n", 0u64, false)
+    for i in 0u64..4u64 {
+        s.sel = i
+        update(mut s, .UseIn)
+        assert if i == 2u64 { s.mode is .Use } else { is_extending(s) }
+        if i == 2u64 { update(mut s, .CycleMode(true)) }
+    }
+    hand_text(mut s, "Bearer {secret:token}")
+    assert s.mode is .Clipboard
+}
+
+test "the way back finds the copy it came from, not one that begins alike" {
+    let s = hand_state()
+    let long = "the same words ".repeat(400u64)
+    s.clipboard = [Clip { text: "${long}one" }, Clip { text: "${long}two" }]
+    update(mut s, .SetMode(.Clipboard))
+    s.sel = 1
+    update(mut s, .UseIn)
+    update(mut s, .ClipboardCaptured { text: "new", from: "" })
+    update(mut s, .CycleMode(true))
+    assert s.mode is .Clipboard && s.clipboard[s.results[s.sel].source].text.ends_with("two")
+}

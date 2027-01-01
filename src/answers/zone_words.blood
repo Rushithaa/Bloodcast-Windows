@@ -1,0 +1,110 @@
+/// Places and hours said in more words, or with a slip: "time in london, uk", "9am-5pm london in tokyo", "time in londn".
+namespace bloodcast
+
+/// Skip the country or the state behind `p`: Austin, Texas. Another zone than that of `p` is another place.
+pub fn Reader.country_of(mut r: Reader, m: Moment, p: Place) {
+    let start = r.at
+    let _ = r.phrase(",")
+    if r.place(m, true) is .Some(q) { if q.zone.rule == p.zone.rule || (among(q.name, "Washington|Ottawa|Canberra") && shares_line(p, q)) { return } }
+    r.at = start
+}
+
+/// Whether one of the zones of `p` is in the country whose capital is `q`.
+priv fn shares_line(p: Place, q: Place) -> bool {
+    let id = if q.name == "Washington" { "US/" } else if q.name == "Ottawa" { "Canada/" } else { "Australia/" }
+    for line in ZONES.lines() { if line.len() > 0u64 && find_ci(id, line, 0u64) is .Some(_) { if zone_of(line).rule == p.zone.rule { return true } } }
+    false
+}
+
+/// Read a place of which one letter is wrong, up to `now` or the end.
+pub fn Reader.misspelt_place(mut r: Reader) -> Option<Place> {
+    let words: Vec<str> = []
+    while !r.done() && r.peek(0u64) != "now" && r.peek(0u64) != "right" {
+        if !(r.tokens[r.at].sort is .Word) { return .None }
+        words.push(r.peek(0u64))
+        r.at += 1
+    }
+    let said = std.text.join(words, " ")
+    if said.len() < GUESS_FROM { return .None }
+    for line in ZONES.lines() {
+        let parts = line.split("|")
+        if parts.len() < 4u64 { continue }
+        let names = parts[3].split(",")
+        for id in parts[2].split(" ") { if !id.starts_with("~") { names.push((id.split("/")[id.split("/").len() - 1u64]).replace("_", " ")) } }
+        for entry in names { for name in entry.replace("*", "").split("=") {
+            if name.len() + 1u64 >= said.len() && name.len() <= said.len() + 1u64 && name.len() >= GUESS_FROM && nearly_starts(said, name, 0u64) { return find_place(name, true) }
+        } }
+    }
+    .None
+}
+
+/// Read `9`, `14h` or `0930` right before the short name of a zone: 9 cet.
+pub fn Reader.zoned_hour(mut r: Reader) -> Option<i64> {
+    let start = r.at
+    let n = r.digits(0u64)?
+    let size = r.peek(0u64).len()
+    let secs = if size <= 2u64 && n < 24 { n * 3600 } else if size == 4u64 && n < 2400 && n % 100 < 60 { n / 100 * 3600 + n % 100 * 60 } else { -1 }
+    r.at += 1
+    if r.is_tight(0u64) { let _ = r.phrase("h") }
+    if secs >= 0 && (r.peek(0u64) == "z" || fixed_zone(r.peek(0u64), false) is .Some(_)) { return .Some(secs) }
+    r.at = start
+    .None
+}
+
+/// Read the `z` of 15:00z, which is UTC.
+pub fn Reader.zulu(mut r: Reader) -> Option<Place> { if r.is_tight(0u64) && r.phrase("z") { fixed_zone("utc", false) } else { .None } }
+
+/// `9am-5pm london in tokyo`
+priv fn span_moved(mut r: Reader, m: Moment) -> Option<Answer> {
+    let start = r.at
+    let a = span_read(mut r, m)
+    if a is .None { r.at = start }
+    a
+}
+
+priv fn span_read(mut r: Reader, m: Moment) -> Option<Answer> {
+    let from = r.clock()?
+    if !r.any("-|to|until|till") { return .None }
+    let to = r.clock()?
+    let _ = r.phrase("in")
+    let place = r.place(m, r.tokens[r.at - 1u64].text == "in" || r.peek(1u64) == "in" || r.peek(1u64) == "to")?
+    let there = if r.any("in|to") { r.place(m, true)? } else { here(m) }
+    if !r.done() { return .None }
+    let today = floor_div(m.now + place.zone.ahead(m.now), DAY_S)
+    let first = place.zone.utc(today, from)
+    let last = place.zone.utc(if to < from { today + 1 } else { today }, to)
+    let twelve = r.twelve(m)
+    let shown = [clock_text(floor_mod(t + there.zone.ahead(t), DAY_S), twelve) for t in [first, last]]
+    .Some(Answer { text: "${shown[0u64]} to ${shown[1u64]}", note: "${if there.here { "Here" } else { "In ${there.name}" }}, when it is ${clock_text(from, twelve)} to ${clock_text(to, twelve)} ${place_words(place)}" })
+}
+
+/// Another answer for `3pm in tokyo`, which can mean that it is 3pm there.
+priv fn other_way(query: str, m: Moment) -> Option<Answer> {
+    let r = read(query)
+    let s = read_said(mut r, m, false)?
+    if s.placed || !r.phrase("in") { return .None }
+    r.at = 0
+    let there = read_said(mut r, m, true)?
+    if there.placed && r.done() { time_moved(r, m, there, here(m)) } else { .None }
+}
+
+/// An answer for each place of `time in london and tokyo` and `3pm london in tokyo and new york`.
+priv fn several_places(query: str, m: Moment) -> Vec<Answer> {
+    let none: Vec<Answer> = []
+    if query.len() > MAX_ASKED { return none }
+    let words = query.trim().replace(",", " and ").replace("&", " and ").split(" ")
+    let last: Option<u64> = .None
+    for i in 0..words.len() { if among(words[i], "in|to") { last = .Some(i) } }
+    let at = last ?? return none
+    let head = joined_words(words, 0u64, at + 1u64)
+    let out: Vec<Answer> = []
+    let from = at + 1u64
+    for i in from..words.len() + 1u64 {
+        if i < words.len() { if !among(words[i], "and") { continue } }
+        let r = read("$head ${joined_words(words, from, i)}")
+        from = i + 1u64
+        let a = ask_zones(mut r, m) ?? return none
+        out.push(move a)
+    }
+    if out.len() > 1u64 { out } else { none }
+}

@@ -1,0 +1,71 @@
+/// Right to left. The palette and Bloodcast's own settings window are laid out from left to right in every language, and
+/// what is finished is turned round as in a mirror for one that is written the other way, see `native/turn.inc`.
+namespace bloodcast
+
+/// The fields with words in them, for `Native.turn_frame`: where the words have room, and how wide they are.
+fn turned_fields(sh: ui.Window, w: ui.Scene<Msg>) -> Vec<f32> needs { ui.WindowHost } {
+    let out: Vec<f32> = []
+    for f in w.slab.v.fields {
+        let wide: f32 = 0.0
+        for i in 0..f.stop_count.to_u64() { wide = std.num.max<f32>(wide, w.slab.v.field_stops[f.first_stop.to_u64() + i].x) }
+        let .Some(r) = w.rect_of(f.id) else { continue }
+        // What an input method has not decided on yet is no part of the text, but it is drawn with it.
+        if w.eph.preedit is .Some(p) && p.field == f.id { wide = drawn_width(sh, r) }
+        if wide <= 0.0 { continue }
+        for n in [r.x, r.y, r.w - field_aside(f.id, f.value_len > 0u32), r.h, wide] { out.push(n) }
+    }
+    out
+}
+
+/// How wide the words are that the last frame has in `r`.
+priv fn drawn_width(sh: ui.Window, r: ui.Rect) -> f32 needs { ui.WindowHost } {
+    for run in sh.core.fb.runs {
+        let at = std.simd.f32x4.to_array(run.rect)
+        let middle = at[1] + at[3] / 2.0
+        if middle < r.y || middle > r.y + r.h || at[0] >= r.x + r.w || at[0] + at[2] <= r.x { continue }
+        let (from, to) = (run.byte_off.to_u64(), run.byte_off.to_u64() + run.byte_len.to_u64())
+        if to > sh.core.fb.text.len() { return 0.0 }
+        return sh.measure_text(std.text.from_utf8_lossy(sh.core.fb.text.view_of()[from..to]), run.size_milli.to_f32() / 16.0, run.face, "")
+    }
+    0.0
+}
+
+/// Turn the frame that is about to be shown in `window`, 0 for the palette and 1 for settings. Goes with
+/// `Native.turn_back`, right after it was shown.
+fn turn_frame(s: State, window: u64, sh: ui.Window, w: ui.Scene<Msg>, root: ui.Id) needs { ui.WindowHost, Native } {
+    let wide = if !s.tongue.right { 0.0 } else if w.rect_of(root) is .Some(r) { r.w } else { 0.0 }
+    let fields: Vec<f32> = if wide > 0.0 { turned_fields(sh, w) } else { [] }
+    let fb = sh.core.fb
+    Native.turn_frame(window, wide, fields, fb.quads.view_of(), fb.tris.view_of(), fb.runs.view_of(), fb.strokes.view_of(), fb.images.view_of(), fb.clips.view_of())
+    if GUIDES { show_guides(s, window, wide, sh, w) }
+}
+
+/// Left and right for the keys that go sideways: 1 towards the end of a line.
+pub fn onward(s: State) -> i64 { if s.tongue.right { -1 } else { 1 } }
+
+/// The keys of a shortcut keep their order, `⌘ K`, in a window that is turned round.
+pub fn in_key_order(right: bool, caps: Vec<str>) -> Vec<str> {
+    if !right { return [c.clone() for c in caps] }
+    let out: Vec<str> = []
+    for i in 0..caps.len() { out.push(caps[caps.len() - 1u64 - i].clone()) }
+    out
+}
+
+/// Whether the letter `c` belongs to a script that is written from right to left. Signs and spaces say nothing.
+priv fn turns(c: u32) -> Option<bool> {
+    if (c >= 0x590u32 && c <= 0x8FFu32) || (c >= 0xFB1Du32 && c <= 0xFDFFu32) || (c >= 0xFE70u32 && c <= 0xFEFEu32) { return .Some(true) }
+    if (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) || (c >= 0xC0u32 && !(c >= 0x2000u32 && c <= 0x2BFFu32)) { .Some(false) } else { .None }
+}
+
+/// Whether the first letter of `text` belongs to a script that is written from right to left.
+pub fn is_rtl(text: str) -> bool {
+    for c in text.chars() { if turns(c) is .Some(left) { return left } }
+    false
+}
+
+/// Whether the cursor at `at` stands among letters that go from right to left.
+pub fn is_rtl_at(text: str, at: u64) -> bool {
+    let left = is_rtl(text)
+    for c in text[0u64..text.floor_char_boundary(at)].chars() { if turns(c) is .Some(t) { left = t } }
+    left
+}

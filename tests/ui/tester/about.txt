@@ -1,0 +1,5 @@
+name Real Tester
+version 0.1.0
+needs internet {typed}
+command test Real Tester
+live

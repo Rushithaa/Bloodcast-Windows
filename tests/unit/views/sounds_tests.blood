@@ -1,0 +1,128 @@
+/// Choosing the speakers and the microphone.
+namespace bloodcast
+
+priv fn with_sounds(typed: str) -> State {
+    let s = fixture()
+    update(mut s, .SetQuery(typed.clone()))
+    take_sounds(mut s, MADE_UP_SOUNDS, 1u64)
+    s
+}
+
+priv fn heard(s: State) -> str {
+    let out: Vec<str> = []
+    for r in s.results { if r.action is .Hear { id, input, .. } { out.push("${if input { "in" } else { "out" }} $id ${r.title}") } }
+    std.text.join(out, "|")
+}
+
+test "what a sound device is called in a sentence, and what it is for" {
+    let wrong = ""
+    for (typed, name, side) in [
+        ("sound output airpods", "airpods", "out"), ("airpods output", "airpods", "out"), ("airpods speakers", "airpods", "out"), ("airpods microphone", "airpods", "in"), ("mic airpods", "airpods", "in")
+        ("switch to airpods", "airpods", ""), ("use airpods", "airpods", ""), ("use my airpods pro", "airpods pro", ""), ("use airpods as microphone", "airpods", "in"), ("use airpods for sound output", "airpods", "out")
+        ("switch sound to airpods", "airpods", "out"), ("set audio output to usb audio", "usb audio", "out"), ("change microphone to usb", "usb", "in"), ("play on living room", "living room", "")
+        ("use speakers", "speakers", ""), ("Switch To AirPods!", "AirPods", "")
+        ("airpods", "-", ""), ("sound output", "-", ""), ("speakers", "-", ""), ("use", "-", ""), ("sound off", "-", ""), ("volume 30", "-", ""), ("audio book", "-", ""), ("switch wifi", "-", ""), ("", "-", "")
+        ("set sound to 2", "-", ""), ("output 2", "-", ""), ("switch to 2", "-", ""), ("change audio device", "-", ""), ("choose sound device", "-", "")
+    ] {
+        let (n, i) = asked_device(typed) ?? ("-", Option<bool>.None)
+        let for_what = if i is .Some(input) { if input { "in" } else { "out" } } else { "" }
+        if n != name || for_what != side { wrong.push("$typed: $n $for_what\n") }
+    }
+    assert wrong == ""
+}
+
+test "the sound devices that are named are found, each for its direction" {
+    assert heard(with_sounds("sound output airpods")) == "out pods Ada’s AirPods"
+    assert heard(with_sounds("airpods microphone")) == "in pods Ada’s AirPods"
+    assert heard(with_sounds("use airpods")) == "out pods Ada’s AirPods|in pods Ada’s AirPods"
+    assert heard(with_sounds("switch to built")) == ""
+    assert heard(with_sounds("use usb audio")) == "out usb-1 USB Audio|out usb-2 USB Audio (2)"
+    assert heard(with_sounds("airpods")) == "" && heard(with_sounds("use safari")) == ""
+    let s = with_sounds("use airpods")
+    assert s.results[0].title == "Ada’s AirPods" && s.results[0].note == "Sound Output" && primary_label(s, s.results[0]) == "Choose"
+    s.prefs.system = false
+    update(mut s, .SetQuery("use airpods "))
+    assert heard(s) == ""
+}
+
+test "an app that is meant comes before a sound device that begins like it" {
+    for (typed, app) in [("switch to ma", "Mail"), ("switch to teams", "Microsoft Teams"), ("switch to studio", "Studio One"), ("switch to zoom", "zoom.us")] {
+        let s = fixture()
+        for name in ["Mail", "Microsoft Teams", "Studio One", "zoom.us"] { s.apps.push(AppEntry { name: name.clone(), path: "/Applications/$name.app" }) }
+        update(mut s, .SetQuery(typed.clone()))
+        let before = s.results.len()
+        take_sounds(mut s, "here\nout\t1\ta\tMacBook Pro Speakers\nout\t0\tb\tMicrosoft Teams Audio\nout\t0\tc\tStudio Display Speakers\nout\t0\td\tZoomAudioDevice\n", 1u64)
+        assert s.results[0].title == app && s.results.len() == before + 1u64
+    }
+    assert with_sounds("switch to airpods").results[0].action == Action.Hear { id: "pods", input: false }
+}
+
+test "the sound that is played comes before the sound that is heard" {
+    let s = fixture()
+    for typed in ["sound", "audio", "change sound"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results[0].title == "Sound Output"
+    }
+}
+
+test "sound devices in other scripts are found by a part of them" {
+    assert is_device_called("外部スピーカー", "スピーカー") && is_device_called("Écouteurs d’Ada", "ecouteurs") && is_device_called("WH-1000XM5", "1000xm5") && is_device_called("Family 17h (HDMI)", "hdmi")
+    assert !is_device_called("WH-1000XM5", "xm5") && !is_device_called("USB Audio", "dio") && !is_device_called("USB Audio", "")
+}
+
+test "a view of sound devices lists one direction, the device in use first" {
+    let s = fixture()
+    update(mut s, .SetMode(.SoundOutput))
+    assert sounds_pending(s) && s.results.len() == 0u64
+    take_sounds(mut s, MADE_UP_SOUNDS, 1u64)
+    assert !sounds_pending(s) && heard(s) == "out built-in MacBook Pro Speakers|out pods Ada’s AirPods|out usb-1 USB Audio|out usb-2 USB Audio (2)"
+    assert s.results[0].note == "In use" && s.results[1].note == ""
+    update(mut s, .SetQuery("usb"))
+    assert s.results.len() == 2u64
+    update(mut s, .SetQuery(""))
+    update(mut s, .SetMode(.SoundInput))
+    assert heard(s) == "in built-in MacBook Pro Microphone|in pods Ada’s AirPods"
+}
+
+test "the selection stays on its sound device while others come and go" {
+    let s = fixture()
+    update(mut s, .SetMode(.SoundOutput))
+    take_sounds(mut s, MADE_UP_SOUNDS, 1u64)
+    update(mut s, .Move(1))
+    update(mut s, .Move(1))
+    take_sounds(mut s, "here\nout\t0\ta\tA new one\nout\t1\tbuilt-in\tMacBook Pro Speakers\nout\t0\tusb-1\tUSB Audio\n", 2u64)
+    assert s.results.len() == 3u64 && s.results[s.sel].title == "USB Audio"
+    // The second of a name takes the place of the first, and stays chosen.
+    take_sounds(mut s, MADE_UP_SOUNDS, 2u64)
+    update(mut s, .Jump(1))
+    take_sounds(mut s, "here\nout\t0\tusb-2\tUSB Audio\nout\t0\tz\tZ\n", 2u64)
+    assert s.sel == 0u64 && s.results[0].title == "USB Audio" && s.results[0].action == Action.Hear { id: "usb-2", input: false }
+    take_sounds(mut s, "here\nout\t0\tb\tB\nout\t0\ta\tA\nout\t0\tc\tC\n", 2u64)
+    // One late answer empties nothing.
+    take_sounds(mut s, "late", 3u64)
+    assert s.results.len() == 3u64
+    take_sounds(mut s, "here\n", 4u64)
+    assert s.results.len() == 0u64 && empty_title(s) == "No speakers found"
+}
+
+test "an empty view of sound devices says why" {
+    for (mode, told, title, sub) in [
+        (Mode.SoundOutput, "here\nin\t1\ta\tMic\n", "No speakers found", "What you connect appears here"), (.SoundInput, "here\n", "No microphone found", "What you connect appears here")
+        (.SoundOutput, "none", "No speakers found", "This needs PipeWire or PulseAudio"), (.SoundInput, "late", "The sound does not answer", "")
+    ] {
+        let s = fixture()
+        update(mut s, .SetMode(mode))
+        take_sounds(mut s, told, 1u64)
+        assert empty_title(s) == title && empty_subtitle(s) == sub && !coming(s)
+    }
+}
+
+test "odd lines and names of a sound device" {
+    let all = read_sounds("here\nout\t1\ta\t  Two   spaces \nout\t0\tb\t\nout\t0\t\tNobody\nboth\t0\tc\tC\nout\t0\n\nout\t0\ta\tThe same again\nin\t0\ta\t日本語 \"x\"; echo $$(y)\n")
+    assert std.text.join(["${d.input} ${d.used} ${d.id} ${d.name}" for d in all], "|") == "false false b b|false true a Two spaces|true false a 日本語 \"x\"; echo $$(y)"
+    assert read_sounds("").len() == 0u64 && read_sounds("late").len() == 0u64
+}
+
+test "what is said after choosing a sound device" {
+    assert not_chosen("AirPods", "done") == "" && not_chosen("AirPods", "gone") == "AirPods is not connected any more" && not_chosen("AirPods", "late") == "AirPods does not answer. Try again in a moment"
+}

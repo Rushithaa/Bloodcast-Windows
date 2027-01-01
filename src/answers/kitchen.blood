@@ -1,0 +1,54 @@
+/// Cups of what recipes measure, in grams and back: `1 cup of flour in grams`, `100 g sugar in cups`.
+namespace bloodcast
+
+/// What a cup of each weighs in grams. How it is filled makes a difference, so the answers are rounded.
+priv const FOODS: Vec<(str, f64)> = [
+    ("flour|all purpose flour|all-purpose flour|white flour", 120.0), ("bread flour", 120.0), ("whole wheat flour", 113.0), ("almond flour", 96.0)
+    ("sugar|white sugar|granulated sugar", 198.0), ("brown sugar", 213.0), ("powdered sugar|icing sugar|confectioners sugar", 113.0)
+    ("butter", 226.0), ("oil|olive oil|vegetable oil", 198.0), ("milk", 227.0), ("water", 237.0), ("cream|heavy cream", 227.0), ("yogurt|yoghurt", 227.0)
+    ("honey", 336.0), ("maple syrup", 312.0), ("rice|white rice", 198.0), ("oats|rolled oats", 89.0), ("cocoa|cocoa powder", 84.0), ("cornstarch|corn starch", 112.0), ("chocolate chips", 170.0)
+]
+
+/// Grams of a stick of butter, which is half a cup.
+priv const STICK: f64 = 113.0
+
+/// The grams in one milliliter of what `text` ends with, and what stands before it.
+priv fn food_in(text: str) -> Option<(str, f64)> {
+    let best: Option<(str, f64)> = .None
+    let longest: u64 = 0
+    for (names, grams) in FOODS {
+        for name in names.split("|") {
+            let from = text.len() - std.num.min(text.len(), name.len() + 1u64)
+            if name.len() <= longest || from == 0u64 || !text.is_char_boundary(from) || !eq_ci(text[from..], " $name") { continue }
+            longest = name.len()
+            best = .Some((text[0u64..from].trim(), grams / 236.5882365))
+        }
+    }
+    best
+}
+
+pub fn cooked(query: str) -> Option<Answer> {
+    if query.len() > 80u64 { return .None }
+    let q = plain_words(query)
+    for sep in [" in ", " to "] {
+        let at = find_ci(sep, q, 0u64) ?? continue
+        let (much, dense) = food_in(q[0u64..at])?
+        let amount = if much.len() > 3u64 && eq_ci(much[much.floor_char_boundary(much.len() - 3u64)..], " of") { much[0u64..much.len() - 3u64].trim() } else { much }
+        let all = units()
+        for to in named(all, q[at + sep.len()..].trim()) {
+            if !among(all[to].family, "mass|volume") { continue }
+            let words = amount.split(" ")
+            let last = words[words.len() - 1u64].clone()
+            let grams: f64 = if among(last, "stick|sticks") {
+                if !eq_ci(q[at - 6u64..at], "butter") { return .None }
+                (try evaluate(joined_words(words, 0u64, words.len() - 1u64))).ok()? * STICK
+            } else if quantity(all, "mass", amount) is .Some(m) { m.value } else { quantity(all, "volume", amount)?.value * 1000.0 * dense }
+            let v = (if all[to].family == "mass" { grams } else { grams / dense / 1000.0 }) / all[to].factor
+            let near = if std.f64.abs(v) >= 10.0 { std.f64.round(v) } else { rounded(v, 10.0) }
+            let text = "${format_value(near)} ${name_for(all[to], near)}"
+            return .Some(Answer { text: "≈ ${grouped(text)}", copy: text })
+        }
+        return .None
+    }
+    .None
+}

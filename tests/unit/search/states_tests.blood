@@ -1,0 +1,55 @@
+namespace bloodcast
+
+priv fn state_row(s: State, typed: str) -> Option<ResultItem> {
+    let out: Vec<ResultItem> = [ResultItem { kind: .System, title: "Toggle Wi-Fi", payload: "wifi", key: "sys:Toggle Wi-Fi" }]
+    add_state(mut out, s, typed, 650)
+    if out.len() == 1u64 && out[0u64].key.len() == 0u64 { .Some(out[0u64].clone()) } else if out.len() == 2u64 { .Some(out[1u64].clone()) } else { .None }
+}
+
+test "what is to be on or off is put there, and not turned the other way round" {
+    let s = State { system: builtin_system(.Mac, Desk {}) }
+    let wrong = ""
+    for (typed, title, side) in [("wifi off", "Turn Wi-Fi Off", "s=off; "), ("turn off wifi", "Turn Wi-Fi Off", "s=off; "), ("wifi on", "Turn Wi-Fi On", "s=on; "), ("Turn on Wi-Fi", "Turn Wi-Fi On", "s=on; "), ("turn the wifi off", "Turn Wi-Fi Off", "s=off; "), ("light mode", "Turn Dark Mode Off", "s=false; "), ("dark mode off", "Turn Dark Mode Off", "s=false; ")
+        ("dark mode on", "Turn Dark Mode On", "s=true; "), ("enable dark mode", "Turn Dark Mode On", "s=true; "), ("light mode on", "Turn Dark Mode Off", "s=false; "), ("light mode off", "Turn Dark Mode On", "s=true; "), ("show hidden files", "Show Hidden Files", "s=true; "), ("hide hidden files", "Hide Hidden Files", "s=false; "), ("stage manager off", "Turn Stage Manager Off", "s=false; ")] {
+        let row = state_row(s, typed) ?? ResultItem { kind: .System, title: "none", payload: "" }
+        let command = if row.action is .RunShell(c) { c.command.clone() } else { "" }
+        // It is not asked how it is now.
+        if row.title != title || !command.starts_with(side) || command.contains("not dark") || command.contains(" read ") || command.contains("-getairportpower") { wrong.push("$typed: ${row.title}: $command\n") }
+    }
+    for (typed, title, deed) in [("unmute", "Unmute", Deed.Sound(true)), ("mute", "Mute", Deed.Sound(false)), ("mute sound", "Mute", Deed.Sound(false)), ("mute off", "Unmute", Deed.Sound(true)), ("sound off", "Mute", Deed.Sound(false)), ("unmute mic", "Turn Microphone On", Deed.Microphone(true)), ("microphone off", "Turn Microphone Off", Deed.Microphone(false))] {
+        let row = state_row(s, typed) ?? ResultItem { kind: .System, title: "none", payload: "" }
+        if row.title != title || row.action != Action.Carry(deed) { wrong.push("$typed: ${row.title}\n") }
+    }
+    assert wrong == ""
+    for typed in ["wifi", "dark mode", "turn off", "on", "off", "turn on the lights", "hide wifi", "show wifi", "turn off", "bluetooth off", "lights off", "mute slack", ""] { assert state_row(s, typed) is .None }
+}
+
+test "the row that turns it the other way round makes room" {
+    let s = State { system: builtin_system(.Mac, Desk {}) }
+    update(mut s, .SetQuery("wifi off"))
+    assert s.results[0u64].title == "Turn Wi-Fi Off" && !s.results.any(|r| r.title == "Toggle Wi-Fi")
+    update(mut s, .SetQuery("wifi"))
+    assert s.results.any(|r| r.title == "Toggle Wi-Fi")
+}
+
+test "each side has its command on Linux too" {
+    for names in ["gnome", "kde"] {
+        let found = linux_system(Desk { names: names.clone(), tools: TOOLS.clone() })
+        for name in ["Toggle Dark Mode", "Toggle Wi-Fi", "Toggle Bluetooth"] {
+            let i = found.find_index(|e| e.name == name) ?? 99u64
+            assert found[i].on.starts_with("s=on; ") && found[i].off.starts_with("s=off; ") && found[i].command.ends_with(found[i].on[6u64..])
+        }
+    }
+}
+
+test "mute mutes, although a page of the settings is called Mute the sound" {
+    let s = State { os: .Mac, settings: settings_panes(.Mac), system: builtin_system(.Mac, Desk {}) }
+    take_places(mut s, settings_panes(.Mac), "26\tmute\tMute the sound\tmute")
+    s.apps = [AppEntry { name: "Mute Deck", path: "/Applications/Mute Deck.app" }]
+    update(mut s, .SetQuery("mute"))
+    assert s.results[0].title == "Mute" && s.results[0].action == Action.Carry(.Sound(false))
+    assert s.results.any(|r| r.title == "Mute the sound") && s.results.any(|r| r.title == "Mute Deck")
+    s.apps.push(AppEntry { name: "Mute", path: "/Applications/Mute.app" })
+    update(mut s, .SetQuery("mute"))
+    assert s.results[0].kind is .App
+}

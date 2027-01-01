@@ -1,0 +1,93 @@
+/// Steps of the self-check, see selfcheck_more.blood: the search as a bar, see src/search/shape.blood, and a single setting of
+/// macOS, see src/search/places.blood.
+namespace bloodcast
+
+fn check_bar(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    if c.step == 129u64 {
+        expect(mut c, "a single setting is found by the start of its name", s.os is .Linux || s.results.any(|r| r.kind is .Setting && r.key.contains("/")))
+        save_palette(mut c, s, p, "78-one-setting")
+        return
+    }
+    if c.step == 127u64 {
+        expect(mut c, "the search can be a bar", s.os is .Linux || is_bar(s) && p.w.rect_of(list_id()) is .None)
+        save_palette(mut c, s, p, "76-bar")
+        post_text(p.sh, "no")
+        return
+    }
+    expect(mut c, "which unfolds with the first letter", s.query == "no" && !is_bar(s) && p.w.rect_of(list_id()) is .Some(_))
+    save_palette(mut c, s, p, "77-bar-unfolded")
+    take_in(mut s, .Hide)
+    expect(mut c, "and folds on Esc", (s.os is .Linux || is_bar(s)) && !s.want_hide)
+    s.prefs.bar = "off"
+    take_in(mut s, .SetQuery(""))
+    // The first half of what macOS calls it, in whatever language.
+    if a_place(s) is .Some(found) {
+        let name = found.name.clone()
+        let half = name.len() / 2u64
+        while !name.is_char_boundary(half) { half += 1u64 }
+        post_text(p.sh, name[0u64..half])
+    }
+}
+
+/// The views as part of the bar, see src/search/drop.blood.
+fn check_drop(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    let mac = !(s.os is .Linux)
+    match c.step {
+        148 => {
+            s.prefs.bar = "list"
+            take_in(mut s, .SetQuery("n"))
+            take_in(mut s, .SetQuery(""))
+            expect(mut c, "a bar folds with the last letter", is_bar(s) == mac)
+            if mac { take_in(mut s, .OpenViews) }
+            take_in(mut s, .Move(1))
+            take_in(mut s, .Move(1))
+        }
+        149 => {
+            if has_drop_glass(s) {
+                expect(mut c, "the views are part of the bar", !mac || (is_bar(s) && s.menu.drops && drop_of(p.w)[0] > HEADER_H))
+            } else {
+                expect(mut c, "the views are a menu where macOS has no such glass", !mac || (s.menu.open && !s.menu.drops && !is_bar(s)))
+            }
+            save_palette(mut c, s, p, "88-views-of-a-bar")
+            if mac { take_in(mut s, .ActivateSelected) }
+        }
+        _ => {
+            expect(mut c, "and the one that is chosen unfolds it", !mac || (s.mode is .Files && !is_bar(s)))
+            take_in(mut s, .Hide)
+            expect(mut c, "until it is left", !mac || is_bar(s))
+            s.prefs.bar = "off"
+        }
+    }
+}
+
+/// The views as bubbles beside the bar, see src/search/bubbles.blood.
+fn check_bubbles(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    let mac = !(s.os is .Linux)
+    match c.step {
+        153 => {
+            s.prefs.bar = "bubbles"
+            take_in(mut s, .SetQuery("n"))
+            take_in(mut s, .SetQuery(""))
+        }
+        154 => {
+            expect(mut c, "the views can be bubbles beside the bar", !mac || (is_bar(s) && necks_of(s, p.w).len() == 8u64))
+            save_palette(mut c, s, p, "90-bubbles")
+            let b = bubble_box(s, 1u64, 0.0)
+            let (x, y) = (((b.0 + b.1 / 2.0) * 16.0).to_i32(), (HEADER_H * 8.0).to_i32())
+            if mac {
+                let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, x, y)
+                let _ = p.sh.post_event(ui.engine.EV_DOWN, 0u32, x, y)
+                let _ = p.sh.post_event(ui.engine.EV_UP, 0u32, x, y)
+            }
+        }
+        _ => {
+            expect(mut c, "and a click on one opens its view", !mac || (s.mode is .Files && !is_bar(s)))
+            take_in(mut s, .Hide)
+            expect(mut c, "until it is left", !mac || (is_bar(s) && bubbles_of(s) == 3u64))
+            s.prefs.bar = "off"
+        }
+    }
+}
+
+/// A setting that every Mac with a display of its own has.
+priv fn a_place(s: State) -> Option<PanePlace> { s.places.all.get_cloned(s.places.all.find_index(|p| p.link.ends_with("?nightShiftSection"))?) }

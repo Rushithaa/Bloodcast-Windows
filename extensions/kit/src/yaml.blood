@@ -1,0 +1,426 @@
+/// Reading YAML: `kit.yaml(text)` is what `kit.json` would be of the same, so all of json.blood works on it. Several documents in one
+/// text are a list. What no one writes by hand is not known: tags are passed over, and a key is one text.
+namespace kit
+
+/// With names that stand for other parts it could be made to grow without an end.
+priv const MOST_WRITTEN: u64 = 8000000
+/// How much is read again while brackets over many rows are looked for their end.
+priv const MOST_TRIED: u64 = 64000000
+
+@derive(Copy)
+priv struct Row { from: u64, to: u64, deep: u64 }
+
+priv struct Yaml { text: str, rows: Vec<Row>, at: u64, names: Vec<(str, str)>, wrote: u64, tried: u64, bad: bool, deep: u64 }
+
+/// The whole text, or nothing when it is no YAML.
+pub fn yaml(text: str) -> Json {
+    let clean = std.text.strip_prefix(text, "\u{feff}") ?? text.clone()
+    let docs: Vec<str> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    let begun = false
+    while at <= clean.len() {
+        let end = std.text.find_from(clean, "\n", at) ?? clean.len()
+        let line = clean[at..end].clone()
+        let parts = line.starts_with("---") && (line.trim() == "---" || line.starts_with("--- "))
+        if parts || line.trim() == "..." {
+            if begun || clean[from..at].trim().len() > 0u64 && !only_notes(clean[from..at]) { docs.push(clean[from..at].clone()) }
+            begun = parts
+            from = if parts && line.starts_with("--- ") { at + 4u64 } else { std.num.min(end + 1u64, clean.len()) }
+        }
+        at = end + 1u64
+    }
+    if begun || docs.len() == 0u64 || clean[std.num.min(from, clean.len())..].trim().len() > 0u64 { docs.push(clean[std.num.min(from, clean.len())..].clone()) }
+    let out: Vec<str> = []
+    for d in docs {
+        let .Some(one) = document(d) else { return json("") }
+        out.push(one)
+    }
+    json(if out.len() == 1u64 { out[0u64].clone() } else { "[${std.text.join(out, ",")}]" })
+}
+
+priv fn only_notes(text: str) -> bool { !text.lines().any(|l| { let t = l.trim(); t.len() > 0u64 && !t.starts_with("#") && !t.starts_with("%") }) }
+
+priv fn document(text: str) -> Option<str> {
+    let y = Yaml { text: text.clone(), rows: [], at: 0, names: [], wrote: 0, tried: 0, bad: false, deep: 0 }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.text.find_from(text, "\n", at) ?? text.len()
+        let to = if end > at && text.byte(end - 1u64) == 13u8 { end - 1u64 } else { end }
+        let from = at
+        while from < to && text.byte(from) == 32u8 { from += 1u64 }
+        y.rows.push(Row { from, to, deep: from - at })
+        at = end + 1u64
+    }
+    let out = block(mut y, 0u64)
+    pass_empty(mut y)
+    if y.bad || y.at < y.rows.len() { .None } else { .Some(out) }
+}
+
+priv fn bad(mut y: Yaml) -> str {
+    y.bad = true
+    y.at = y.rows.len()
+    "null"
+}
+
+/// What stands in a row from its first letter on.
+priv fn said(y: Yaml, i: u64) -> str { y.text[y.rows[i].from..y.rows[i].to].clone() }
+
+priv fn pass_empty(mut y: Yaml) {
+    while y.at < y.rows.len() {
+        let r = y.rows[y.at]
+        if r.from < r.to && y.text.byte(r.from) != 35u8 && !(r.deep == 0u64 && y.text.byte(r.from) == 37u8) { return }
+        y.at += 1u64
+    }
+}
+
+/// What begins in the next row, if it stands at least `least` deep.
+priv fn block(mut y: Yaml, least: u64) -> str {
+    pass_empty(mut y)
+    if y.at >= y.rows.len() || y.rows[y.at].deep < least { return "null" }
+    y.deep += 1u64
+    if y.deep > 100u64 { return bad(mut y) }
+    let deep = y.rows[y.at].deep
+    let line = said(y, y.at)
+    let out = if is_item(line) { items(mut y, deep) } else if key_end(line) is .Some(_) { fields_of(mut y, deep) } else { scalar_rows(mut y, line, least) }
+    y.deep -= 1u64
+    out
+}
+
+priv fn is_item(line: str) -> bool { line == "-" || line.starts_with("- ") || line.starts_with("-\t") }
+
+/// `- one`
+priv fn items(mut y: Yaml, deep: u64) -> str {
+    let out: Vec<str> = []
+    loop {
+        pass_empty(mut y)
+        if y.at >= y.rows.len() || y.rows[y.at].deep < deep { break }
+        if y.rows[y.at].deep > deep { return bad(mut y) }
+        let line = said(y, y.at)
+        if !is_item(line) { break }
+        // The rest of the row is a row of its own, as deep as it stands.
+        let by: u64 = 1
+        while by < line.len() && (line.byte(by) == 32u8 || line.byte(by) == 9u8) { by += 1u64 }
+        if by >= line.len() || line.byte(by) == 35u8 {
+            y.at += 1u64
+            out.push(block(mut y, deep + 1u64))
+            continue
+        }
+        y.rows[y.at] = Row { from: y.rows[y.at].from + by, to: y.rows[y.at].to, deep: deep + by }
+        let rest = line[by..].clone()
+        out.push(if is_item(rest) || key_end(rest) is .Some(_) { block(mut y, deep + 1u64) } else { value(mut y, rest, deep + 1u64, deep) })
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// `key: value`
+priv fn fields_of(mut y: Yaml, deep: u64) -> str {
+    let out: Vec<(str, str)> = []
+    let merged: Vec<(str, str)> = []
+    loop {
+        pass_empty(mut y)
+        if y.at >= y.rows.len() || y.rows[y.at].deep < deep { break }
+        if y.rows[y.at].deep > deep { return bad(mut y) }
+        let line = said(y, y.at)
+        let .Some((key, at)) = key_end(line) else { if is_item(line) { break } else { return bad(mut y) } }
+        let rest = bare(line[at..].clone())
+        let one = if rest.len() == 0u64 { below(mut y, deep) } else { value(mut y, line[at..].trim().clone(), deep + 1u64, deep) }
+        if y.bad { return "null" }
+        if key != "<<" { out.push((key, one)) } else {
+            let more = json(one)
+            for (k, v) in more.pairs("") { merged.push((k.clone(), v.written())) }
+        }
+    }
+    for (k, v) in merged { if !out.any(|o| o.0 == k) { out.push((k.clone(), v.clone())) } }
+    "{${std.text.join(["${in_json(o.0)}:${o.1}" for o in out], ",")}}"
+}
+
+/// What stands under a key that has nothing behind it. A list may be as deep as the key.
+priv fn below(mut y: Yaml, deep: u64) -> str {
+    y.at += 1u64
+    pass_empty(mut y)
+    if y.at < y.rows.len() && y.rows[y.at].deep == deep && is_item(said(y, y.at)) { return items(mut y, deep) }
+    block(mut y, deep + 1u64)
+}
+
+/// The key that a row begins with, and where what is behind its `:` begins.
+priv fn key_end(line: str) -> Option<(str, u64)> {
+    if line.len() == 0u64 { return .None }
+    let first = line.byte(0u64)
+    if first == 34u8 || first == 39u8 {
+        let (text, end) = quoted_text(line, 0u64) ?? return .None
+        let at = end
+        while at < line.len() && line.byte(at) == 32u8 { at += 1u64 }
+        if at < line.len() && line.byte(at) == 58u8 && (at + 1u64 == line.len() || line.byte(at + 1u64) == 32u8) { return .Some((text, at + 1u64)) }
+        return .None
+    }
+    if [35u8, 38u8, 42u8, 91u8, 93u8, 123u8, 125u8, 124u8, 62u8, 33u8, 64u8, 96u8, 37u8].any(|b| b == first) { return .None }
+    for i in 0u64..line.len() {
+        let b = line.byte(i)
+        if b == 35u8 && i > 0u64 && line.byte(i - 1u64) == 32u8 { return .None }
+        if b == 58u8 && (i + 1u64 == line.len() || line.byte(i + 1u64) == 32u8 || line.byte(i + 1u64) == 9u8) { return .Some((line[0u64..i].trim().clone(), i + 1u64)) }
+    }
+    .None
+}
+
+/// `text` without a note at its end.
+priv fn bare(text: str) -> str {
+    if text.trim().starts_with("#") { return "" }
+    let at: u64 = 0
+    while next_place(text, "#", at) is .Some(n) {
+        if n > 0u64 && (text.byte(n - 1u64) == 32u8 || text.byte(n - 1u64) == 9u8) { return text[0u64..n].trim().clone() }
+        at = n + 1u64
+    }
+    text.trim().clone()
+}
+
+/// The value `line` that begins in this row, and goes on in what stands at least `least` deep. `deep` is how deep its key stands.
+priv fn value(mut y: Yaml, line: str, least: u64, deep: u64) -> str {
+    let first = line.byte(0u64)
+    if first == 38u8 {
+        let end = word_end(line)
+        let rest = line[end..].trim().clone()
+        let one = if bare(rest).len() == 0u64 { below(mut y, deep) } else if is_item(rest) || key_end(rest) is .Some(_) {
+            // A name for all of what begins here.
+            let by = std.text.find(said(y, y.at), rest) ?? 0u64
+            let r = y.rows[y.at]
+            y.rows[y.at] = Row { from: r.from + by, to: r.to, deep: r.deep + by }
+            block(mut y, least)
+        } else { value(mut y, rest, least, deep) }
+        y.names = [n.clone() for n in y.names if n.0 != line[1u64..end]]
+        y.names.push((line[1u64..end].clone(), one.clone()))
+        return one
+    }
+    if first == 42u8 {
+        y.at += 1u64
+        return named(mut y, bare(line)[1u64..])
+    }
+    if first == 33u8 {
+        let rest = line[word_end(line)..].trim().clone()
+        return if bare(rest).len() == 0u64 { below(mut y, deep) } else { value(mut y, rest, least, deep) }
+    }
+    if first == 124u8 || first == 62u8 { return folded_text(mut y, bare(line), deep) }
+    scalar_rows(mut y, line, least)
+}
+
+priv fn word_end(line: str) -> u64 { std.text.find(line, " ") ?? line.len() }
+
+priv fn named(mut y: Yaml, name: str) -> str {
+    for (n, v) in y.names { if n == name {
+        y.wrote += v.len()
+        let one = v.clone()
+        return if y.wrote > MOST_WRITTEN { bad(mut y) } else { one }
+    } }
+    bad(mut y)
+}
+
+/// A value that may go on in the rows below: plain, in quotes, or in brackets.
+priv fn scalar_rows(mut y: Yaml, line: str, least: u64) -> str {
+    y.at += 1u64
+    let first = line.byte(0u64)
+    if first == 34u8 || first == 39u8 || first == 91u8 || first == 123u8 {
+        let all = line.clone()
+        let ends = true
+        loop {
+            // Only a row that could be the last is worth a look at all of them: else it takes the longer the more there are.
+            if ends { y.tried += all.len() }
+            if y.tried > MOST_TRIED { return bad(mut y) }
+            if !ends {} else if first == 34u8 || first == 39u8 {
+                if quoted_text(all, 0u64) is .Some((text, end)) { return if bare(" ${all[end..]}").len() == 0u64 { in_json(text) } else { bad(mut y) } }
+            } else {
+                let at: u64 = 0
+                let one = flow(mut y, all, mut at, 0u64)
+                if one is .Some(out) { return if bare(" ${all[at..]}").len() == 0u64 { out } else { bad(mut y) } }
+            }
+            if y.bad || y.at >= y.rows.len() { return bad(mut y) }
+            let next = said(y, y.at)
+            ends = if first == 34u8 { next.contains("\"") } else if first == 39u8 { next.contains("'") } else { next.contains("#") || next.trim().ends_with("]") || next.trim().ends_with("}") }
+            // In quotes an empty row is a new line, and another one only a space.
+            if first == 34u8 || first == 39u8 {
+                if next.len() == 0u64 { all.push("\n") } else { all.push(if all.ends_with("\n") { next } else { " $next" }) }
+            } else { all.push("\n$next") }
+            y.at += 1u64
+        }
+    }
+    let all = bare(line)
+    if all.len() < line.trim().len() { return plain_value(all) }
+    let gap = false
+    while y.at < y.rows.len() {
+        let r = y.rows[y.at]
+        if r.from == r.to {
+            gap = true
+            y.at += 1u64
+            continue
+        }
+        let next = said(y, y.at)
+        if r.deep < least || next.starts_with("#") || key_end(next) is .Some(_) { break }
+        all.push("${if gap { "\n" } else { " " }}${bare(next)}")
+        gap = false
+        y.at += 1u64
+    }
+    plain_value(all)
+}
+
+/// Rows as they stand, behind `|`, or with spaces in place of new lines, behind `>`.
+priv fn folded_text(mut y: Yaml, how: str, above: u64) -> str {
+    y.at += 1u64
+    let as_is = how.starts_with("|")
+    let deep: Option<u64> = .None
+    for i in 1u64..how.len() { if std.text.is_ascii_digit(how.byte(i)) { deep = .Some(above + (how.byte(i) - 48u8).to_u64()) } }
+    let rows: Vec<str> = []
+    while y.at < y.rows.len() {
+        let r = y.rows[y.at]
+        if r.from == r.to { rows.push("") } else {
+            if r.deep <= above { break }
+            let from = deep ?? r.deep
+            deep = .Some(from)
+            if r.deep < from { break }
+            rows.push(y.text[r.from - (r.deep - from)..r.to].clone())
+        }
+        y.at += 1u64
+    }
+    let ends: u64 = 0
+    while rows.len() > 0u64 && rows[rows.len() - 1u64].len() == 0u64 {
+        rows.truncate(rows.len() - 1u64)
+        ends += 1u64
+    }
+    let out = ""
+    for i in 0u64..rows.len() {
+        if i > 0u64 {
+            let near = rows[i].len() > 0u64 && rows[i - 1u64].len() > 0u64
+            let stays = rows[i].starts_with(" ") || rows[i - 1u64].starts_with(" ")
+            if as_is || stays { out.push("\n") } else if near { out.push(" ") } else if rows[i].len() == 0u64 { out.push("\n") }
+        }
+        out.push(rows[i])
+    }
+    if rows.len() > 0u64 && !how.contains("-") { out.push("\n") }
+    if how.contains("+") { for _ in 0u64..ends { out.push("\n") } }
+    in_json(out)
+}
+
+/// The text in quotes at `from`, and where it ends. `None` when it does not end here.
+priv fn quoted_text(line: str, from: u64) -> Option<(str, u64)> {
+    let double = line.byte(from) == 34u8
+    let out = ""
+    let at = from + 1u64
+    while at < line.len() {
+        let b = line.byte(at)
+        if !double && b == 39u8 {
+            if at + 1u64 < line.len() && line.byte(at + 1u64) == 39u8 { out.push("'"); at += 2u64; continue }
+            return .Some((out, at + 1u64))
+        }
+        if double && b == 34u8 { return .Some((out, at + 1u64)) }
+        if double && b == 92u8 {
+            if at + 1u64 >= line.len() { return .None }
+            let c = line.byte(at + 1u64)
+            let long: u64 = match c { 120u8 => 2, 117u8 => 4, 85u8 => 8, _ => 0 }
+            if long > 0u64 {
+                if at + 2u64 + long > line.len() || !line.is_char_boundary(at + 2u64 + long) { return .None }
+                let n = std.num.parse_u64_radix(line[at + 2u64..at + 2u64 + long], 16) ?? return .None
+                std.text.push_scalar(mut out, std.num.min(n, 1114111u64).to_u32())
+                at += 2u64 + long
+                continue
+            }
+            match c {
+                110u8 => out.push("\n")
+                116u8 => out.push("\t")
+                114u8 => out.push("\r")
+                48u8 => out.push("\0")
+                101u8 => std.text.push_scalar(mut out, 27u32)
+                _ => {
+                    let d = std.text.decode_char(line, at + 1u64)
+                    out.push(line[at + 1u64..at + 1u64 + d.len])
+                    at += 1u64 + d.len
+                    continue
+                }
+            }
+            at += 2u64
+            continue
+        }
+        let d = std.text.decode_char(line, at)
+        out.push(line[at..at + d.len])
+        at += d.len
+    }
+    .None
+}
+
+priv fn pass_space(all: str, mut at: u64) {
+    while at < all.len() {
+        let b = all.byte(at)
+        if b == 35u8 && (at == 0u64 || all.byte(at - 1u64) <= 32u8) {
+            at = std.text.find_from(all, "\n", at) ?? all.len()
+            continue
+        }
+        if b > 32u8 { return }
+        at += 1u64
+    }
+}
+
+/// `[a, b]` and `{a: 1}`, from `at` on. `None` when it does not end here.
+priv fn flow(mut y: Yaml, all: str, mut at: u64, deep: u64) -> Option<str> {
+    pass_space(all, mut at)
+    if at >= all.len() || deep > 60u64 { return .None }
+    let b = all.byte(at)
+    if b == 34u8 || b == 39u8 {
+        let (text, end) = quoted_text(all, at)?
+        at = end
+        return .Some(in_json(text))
+    }
+    if b != 91u8 && b != 123u8 {
+        let from = at
+        while at < all.len() {
+            let c = all.byte(at)
+            let ends = c == 58u8 && (at + 1u64 >= all.len() || [32u8, 44u8, 125u8, 93u8, 10u8].any(|x| x == all.byte(at + 1u64)))
+            if c == 44u8 || c == 93u8 || c == 125u8 || ends || (c == 35u8 && at > from && all.byte(at - 1u64) == 32u8) { break }
+            at += 1u64
+        }
+        let word = all[from..at].trim().replace("\n", " ")
+        return .Some(if word.starts_with("*") { named(mut y, word[1u64..]) } else { plain_value(word) })
+    }
+    let end = if b == 91u8 { 93u8 } else { 125u8 }
+    let out: Vec<str> = []
+    at += 1u64
+    loop {
+        pass_space(all, mut at)
+        if at >= all.len() { return .None }
+        if all.byte(at) == end { at += 1u64; break }
+        if all.byte(at) == 44u8 { at += 1u64; continue }
+        let before = at
+        let one = flow(mut y, all, mut at, deep + 1u64)?
+        pass_space(all, mut at)
+        let pair = at < all.len() && all.byte(at) == 58u8
+        if pair {
+            at += 1u64
+            pass_space(all, mut at)
+            if at >= all.len() { return .None }
+            let empty = all.byte(at) == 44u8 || all.byte(at) == end
+            let of = if empty { "null" } else { flow(mut y, all, mut at, deep + 1u64)? }
+            let field = "${if one.starts_with("\"") { one.clone() } else { in_json(one) }}:$of"
+            out.push(if b == 91u8 { "{$field}" } else { field })
+        } else { out.push(if b == 91u8 { one } else { "${if one.starts_with("\"") { one.clone() } else { in_json(one) }}:null" }) }
+        if at == before { y.bad = true; return .None }
+    }
+    .Some(if b == 91u8 { "[${std.text.join(out, ",")}]" } else { "{${std.text.join(out, ",")}}" })
+}
+
+/// A word without quotes: a number, a yes or no, nothing, or a text.
+priv fn plain_value(word: str) -> str {
+    match word {
+        "" | "~" | "null" | "Null" | "NULL" => return "null"
+        "true" | "True" | "TRUE" => return "true"
+        "false" | "False" | "FALSE" => return "false"
+        _ => {}
+    }
+    if is_number(word) { word.clone() } else { in_json(word) }
+}
+
+/// Whether JSON would take it as a number: `007` and `1.` are texts, and so is a version such as `1.2.3`.
+priv fn is_number(word: str) -> bool {
+    let bare = std.text.strip_prefix(word, "-") ?? word.clone()
+    if bare.len() == 0u64 || !std.text.is_ascii_digit(bare.byte(0u64)) || bare.ends_with(".") || (bare.len() > 1u64 && bare.starts_with("0") && std.text.is_ascii_digit(bare.byte(1u64))) { return false }
+    let dot = false
+    for i in 0u64..bare.len() {
+        if bare.byte(i) == 46u8 && !dot { dot = true } else if !std.text.is_ascii_digit(bare.byte(i)) { return false }
+    }
+    true
+}

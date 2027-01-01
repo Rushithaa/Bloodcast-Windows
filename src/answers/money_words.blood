@@ -1,0 +1,320 @@
+/// Questions about currencies, as people ask them: `100 usd to eur`, `eur/usd`, `1.5m lei in euro`, `$15/hour in eur`.
+namespace bloodcast
+
+/// What was asked for: so much of one currency in another.
+pub struct Exchange {
+    pub amount: f64
+    pub from: str
+    pub to: str
+    /// The other end of a range such as `5-10 eur`.
+    pub until: Option<f64> = .None
+    /// What it is paid for, such as `/hour`.
+    pub per: str = ""
+    /// How many of the asked period one of the original period is, as `per year in month`.
+    pub each: f64 = 1.0
+}
+
+/// Read a currency. The second is whether its name means nothing else.
+pub fn Reader.money_code(mut r: Reader) -> Option<(str, bool)> {
+    // Most words are in no name of a currency, and to look through them all takes longer.
+    if r.done() || !(MONEY_NAMES.contains("|${r.peek(0u64)}") || MONEY_NAMES.contains("|*${r.peek(0u64)}")) { return .None }
+    let start = r.at
+    let best: Option<(str, bool)> = .None
+    let end = start
+    for line in MONEY_NAMES.lines() {
+        let names = line.split("|")
+        for i in 2..names.len() {
+            let sure = !names[i].starts_with("*")
+            r.at = start
+            // The longest one counts: "canadian dollars" are no dollars.
+            if r.phrase(if sure { names[i].clone() } else { names[i][1u64..].clone() }) && r.at > end {
+                end = r.at
+                best = .Some((names[0].clone(), sure))
+            }
+        }
+    }
+    r.at = end
+    best
+}
+
+/// Other words for money, which count only beside an amount or another currency: the code, how many of them make one, the words.
+priv const MORE_MONEY: str = """
+EUR|100|euro cents|euro cent|eurocents|eurocent
+USD|100|us cents|us cent|cents|cent|c
+GBP|100|pence|p
+RON|100|bani|ban
+PLN|100|groszy|grosz
+TRY|1|tl
+HUF|1|ft
+SEK|1|swedish crowns|swedish crown|kr
+NOK|1|norwegian crowns|norwegian crown
+DKK|1|danish crowns|danish crown
+INR|1|rs
+CHF|1|sfr
+BGN|1|bgn|лв|bulgarian leva|bulgarian lev|leva|lev
+HRK|1|hrk|croatian kuna|kunas|kuna|kune
+"""
+/// Names that mean something else as well, but no more once a number stands before them.
+priv const COUNTED_MONEY: str = "lei leu won tl kr bgn leva лв hrk kuna"
+/// One of these is in nearly every pair of currencies.
+priv const MAIN_MONEY: str = "EUR USD GBP"
+/// What stands around a pair and only asks for its rate.
+priv const RATE_LEADS: str = "exchange rate of |exchange rate for |exchange rate from |exchange rate |rate of |rate for |from "
+priv const RATE_ENDS: str = " exchange rate| conversion rate| conversion| rate| today| now"
+
+/// Read one of `MORE_MONEY`, and how many of them make one.
+priv fn Reader.more_money(mut r: Reader) -> Option<(str, f64)> {
+    for line in MORE_MONEY.lines() {
+        let names = line.split("|")
+        for i in 2..names.len() { if r.phrase(names[i]) { return .Some((names[0].clone(), std.num.parse_f64(names[1]) ?? 1.0)) } }
+    }
+    .None
+}
+
+/// Read a number with what makes it larger: `1.5m`, `100 k`, `two hundred and fifty thousand`.
+pub fn Reader.much(mut r: Reader) -> Option<f64> {
+    let v = if r.peek(0u64) == "hundred" { 1.0 } else { r.count()? }
+    if r.any("hundred") {
+        v *= 100.0
+        let before = r.at
+        let _ = r.any("and")
+        let rest = r.count() ?? 100.0
+        if rest < 100.0 { v += rest } else { r.at = before }
+    }
+    if r.any("k|thousand|grand") { v *= 1.0e3 } else if r.any("m|mio|mln|mil|million|millions") { v *= 1.0e6 } else if r.any("b|bn|mrd|mld|billion|billions") { v *= 1.0e9 }
+    .Some(v)
+}
+
+/// Read `$100`, `100 usd` or `usd 100`.
+priv fn Reader.money(mut r: Reader) -> Option<(f64, str)> {
+    let start = r.at
+    if r.money_code() is .Some(c) { if r.much() is .Some(n) { return .Some((n, c.0.clone())) } }
+    r.at = start
+    if r.much() is .Some(n) {
+        if r.money_code() is .Some(c) { return .Some((n, c.0.clone())) }
+        if r.more_money() is .Some((code, parts)) { return .Some((n / parts, code)) }
+    }
+    r.at = start
+    .None
+}
+
+/// Read the currency that is asked for, and whether its name means nothing else.
+priv fn Reader.wanted_money(mut r: Reader) -> Option<(str, bool)> {
+    if r.money_code() is .Some(c) { return .Some(c) }
+    let start = r.at
+    if r.more_money() is .Some((code, parts)) { if parts == 1.0 { return .Some((code, false)) } }
+    r.at = start
+    .None
+}
+
+/// `query` without the words that only ask for a rate.
+priv fn unrated(query: str) -> str {
+    let q = unasked(query)
+    for lead in RATE_LEADS.split("|") { if find_ci(lead, q, 0u64) is .Some(0u64) { q = q[lead.len()..].trim() } }
+    for end in RATE_ENDS.split("|") { if q.len() > end.len() && q.is_char_boundary(q.len() - end.len()) && eq_ci(q[q.len() - end.len()..], end) { q = q[0u64..q.len() - end.len()].trim() } }
+    q
+}
+
+/// Read a question such as `100 usd to eur`, `$5k in yen` or `how many euros are 20 pounds`.
+pub fn asked_money(query: str) -> Option<Exchange> {
+    let q = unrated(query)
+    if ranged_money(plain_marks(q)) is .Some(x) { return .Some(x) }
+    if paid_per(q) is .Some(x) { return .Some(x) }
+    let r = read(q)
+    if r.tokens.len() == 1u64 && q.len() == 6u64 && q.is_char_boundary(3u64) { return money_pair("${q[0u64..3u64]} / ${q[3u64..]}") }
+    if r.tokens.len() < 2u64 { return .None }
+    if r.any("how many|how much") {
+        let .Some(to) = r.wanted_money() else { return .None }
+        if !r.any("is|are|in|for") { return .None }
+        let .Some(have) = r.money() else { return .None }
+        return if r.done() { exchange(have.0, have.1, to.0) } else { .None }
+    }
+    if r.money() is .Some(have) {
+        let _ = r.any("to|in|into|as|=|/")
+        if r.wanted_money() is .Some(to) { if r.done() { return exchange(have.0, have.1, to.0) } }
+    }
+    if money_pair(q) is .Some(x) { .Some(x) } else { counted_money(q) }
+}
+
+/// What one of a currency is in another: `usd to eur`, `eur/usd`, `euro vs dollar`.
+priv fn money_pair(q: str) -> Option<Exchange> {
+    let r = read(q)
+    let from = r.wanted_money()?
+    let joined = r.any("to|in|into|/|-|=|vs|versus|against")
+    let lei = r.left() == 1u64 && (r.peek(0u64) == "lei" || r.peek(0u64) == "leu")
+    let main = MAIN_MONEY.contains(from.0) && r.at == 1u64 && r.left() == 1u64 && r.tokens[0u64].text.len() == 3u64 && r.peek(0u64).len() == 3u64
+    let to = r.wanted_money()?
+    if r.done() && ((from.1 && to.1) || ((from.1 || to.1) && (joined || lei || main))) { exchange(1.0, from.0, to.0) } else { .None }
+}
+
+/// The last place where one of `to`, `in`, `into` and `as` stands between two words, and where the word behind it starts.
+priv fn last_target(q: str) -> Option<(u64, u64)> {
+    let best: Option<(u64, u64)> = .None
+    let at: u64 = 0
+    for sep in [" to ", " in ", " into ", " as "] {
+        let from: u64 = 0
+        while find_ci(sep, q, from) is .Some(i) {
+            from = i + 1u64
+            if best is .None || i > at {
+                at = i
+                best = .Some((i, i + sep.len()))
+            }
+        }
+    }
+    best
+}
+
+/// `$15/hour in eur`, `1200 eur per m² in ron`
+priv fn paid_per(q: str) -> Option<Exchange> {
+    let (end, next) = last_target(q)?
+    let left = q[0u64..end].clone()
+    let (cut, start) = if find_ci(" per ", left, 0u64) is .Some(i) { (i, i + 5u64) } else if find_ci("/", left, 0u64) is .Some(i) { (i, i + 1u64) } else if find_ci(" a ", left, 0u64) is .Some(i) { (i, i + 3u64) } else { return .None }
+    let unit = left[start..].trim()
+    if unit.len() == 0u64 || unit.contains(" ") || !is_letter(unit.byte(0u64)) || unit.contains("/") { return .None }
+    let named = read(unit)
+    if named.money_code() is .Some(_) { return .None }
+    if time_unit(q[next..].trim()) is .Some((to_name, to_factor)) {
+        let .Some((_, from_factor)) = time_unit(unit) else { return .None }
+        let .Some((amount, code)) = lone_amount(left[0u64..cut].trim()) else { return .None }
+        return .Some(Exchange { amount, from: code.clone(), to: code, per: "/$to_name", each: to_factor / from_factor })
+    }
+    let x = asked_money("${left[0u64..cut]} in ${q[next..]}")?
+    .Some(Exchange { per: "/$unit", ..x })
+}
+
+/// `100 usd + 50 eur in ron`
+priv fn summed_money(query: str, rates: Rates) -> Option<Exchange> {
+    let q = unrated(query)
+    let (end, next) = last_target(q)?
+    let r = read(q[next..].clone())
+    let to = r.wanted_money()?
+    if !r.done() { return .None }
+    let (n, code, _) = coded_sum(q[0u64..end], rates)?
+    if code == to.0 { .Some(Exchange { amount: n, from: code, to: to.0.clone() }) } else { exchange(n, code, to.0) }
+}
+
+/// `100 usd to eur and gbp`
+fn several_money(s: State, typed: str, score: i64) -> Vec<ResultItem> {
+    let q = unrated(said_numbers(typed, s.style))
+    let out: Vec<ResultItem> = []
+    let .Some((end, next)) = last_target(q) else { return out }
+    let targets = q[next..].clone().replace(" and ", ",").replace(" & ", ",").split(",")
+    if targets.len() < 2u64 || targets.len() > 5u64 { return out }
+    for t in targets {
+        let .Some(x) = asked_money("${q[0u64..end]} to ${t.trim()}") else { return [] }
+        let .Some(a) = exchanged(x, s.rates, moment_of(s)) else { return [] }
+        out.push(money_answer(a, x.to, score - out.len().to_i64(), "Results"))
+    }
+    out
+}
+
+/// `5-10 eur in usd`, `$5-10 in eur`
+priv fn ranged_money(q: str) -> Option<Exchange> {
+    let from: u64 = 0
+    while from < q.len() && !is_digit(q.byte(from)) { from += 1 }
+    if from > 4u64 { return .None }
+    let (low, high) = range_ends(q[from..])?
+    let a = asked_money("${q[0u64..from]}$low")?
+    let b = asked_money("${q[0u64..from]}$high")?
+    .Some(Exchange { until: .Some(b.amount), ..a })
+}
+
+/// The same for an amount that is a sum, such as `$20 + 15% in eur` or `3 * 40 usd to eur`.
+priv fn counted_money(q: str) -> Option<Exchange> {
+    if q.len() > MAX_ASKED { return .None }
+    for sep in [" to ", " in ", " into ", " as "] {
+        let at = q.len()
+        let from: u64 = 0
+        while find_ci(sep, q, from) is .Some(i) {
+            at = i
+            from = i + 1u64
+        }
+        if at == q.len() { continue }
+        let r = read(q[at + sep.len()..].clone())
+        let .Some(to) = r.wanted_money() else { continue }
+        if !r.done() { continue }
+        let left = q[0u64..at].trim()
+        // One sign, as often as it stands there
+        for line in MONEY_NAMES.lines() {
+            for name in line.split("|") {
+                if name.len() == 0u64 || !CURRENCIES.split(" ").contains(name) || !left.contains(name) { continue }
+                let .Some(n) = sum_of("=${left.replace(name, "")}") else { return .None }
+                return exchange(n, line.split("|")[0], to.0)
+            }
+        }
+        // A name of one to three words at the end
+        let cut = left.len()
+        for _ in 0..3 {
+            let gap = cut
+            while gap > 0u64 && left.byte(gap - 1u64) != 32u8 { gap -= 1 }
+            if gap == 0u64 { break }
+            cut = gap - 1u64
+            let name = read(left[gap..].clone())
+            if name.money_code() is .Some(c) { if name.done() { if sum_of("=${left[0u64..cut]}") is .Some(n) { return exchange(n, c.0, to.0) } } }
+        }
+        if coded_sum(left, Rates {}) is .Some((n, code, _)) { if code.len() > 0u64 { return exchange(n, code, to.0) } }
+        return .None
+    }
+    .None
+}
+
+priv fn exchange(amount: f64, from: str, to: str) -> Option<Exchange> {
+    if from == to || !std.f64.is_finite(amount) { .None } else { .Some(Exchange { amount, from: from.clone(), to: to.clone() }) }
+}
+
+/// An amount without the signs that only shops write, and with its thousands together: `50,-`, `1 000 eur`.
+priv fn price_text(typed: str) -> str {
+    let s = typed.replace("\u{A0}", " ").replace("\u{202F}", " ").replace(",-", "").replace(".-", "").replace(",–", "").replace(".–", "")
+    let out = ""
+    let from: u64 = 0
+    let run: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 32u8 && run > 0u64 && run < 4u64 && digits_end(s, i + 1u64) == i + 4u64 {
+            out.push(s[from..i])
+            from = i + 1u64
+            run = 0
+        } else { run = if is_digit(b) { run + 1u64 } else { 0u64 } }
+    }
+    out.push(s[from..])
+    out
+}
+
+/// An amount with nothing else beside it.
+priv fn lone_amount(typed: str) -> Option<(f64, str)> {
+    let r = read(price_text(typed))
+    let code = r.money_code()
+    let n = r.much()
+    // Euro 2024 is a cup.
+    if code is .None || n is .None || r.tokens[0u64].text.len() > 3u64 {
+        r.at = 0
+        n = r.much()
+        let counted = COUNTED_MONEY.split(" ").contains(r.peek(0u64))
+        code = r.wanted_money()
+        if code is .Some(c) { if counted || typed.contains(c.0) { code = .Some((c.0.clone(), true)) } }
+    }
+    let (from, sure) = code?
+    if sure && r.done() { .Some((n?, from)) } else { .None }
+}
+
+/// `$20` alone in the `most` currencies that the user converts to most, or else in those that most people do. 100 pounds are a weight
+/// first.
+pub fn lone_money(s: State, typed: str, score: i64, most: u64) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    if !s.prefs.currency || s.rates.each.len() == 0u64 || !has_digit(typed) { return out }
+    let .Some((amount, from)) = lone_amount(said_numbers(typed, s.style)) else { return out }
+    let common: Vec<(f64, str)> = []
+    for line in MONEY_NAMES.lines() {
+        let to = line.split("|")[0].clone()
+        if to.len() > 0u64 && to != from { common.push((heat_of(s.habits, "$MONEY_KEY$to", s.now), to)) }
+    }
+    common.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    for c in common {
+        if out.len() == most { break }
+        let .Some(x) = exchange(amount, from, c.1) else { continue }
+        let .Some(a) = exchanged(x, s.rates, moment_of(s)) else { continue }
+        out.push(money_answer(a, c.1, score - out.len().to_i64(), "Results"))
+    }
+    out
+}
+

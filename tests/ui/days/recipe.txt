@@ -1,0 +1,26 @@
+[days]
+fetch http://127.0.0.1:PORT/days
+header Authorization: Bearer {secret:account}
+each .
+  row {name}
+  beside {what}
+  do up {name}
+  question file Which File
+  kind file
+  label Send a File
+  do take
+  label Take a File
+end
+
+[do days up]
+fetch http://127.0.0.1:PORT/up
+header Authorization: Bearer {secret:account}
+part day {value}
+attach file {answer.file}
+say {said}
+
+[do days take]
+fetch http://127.0.0.1:PORT/up
+header Authorization: Bearer {secret:account}
+send ~/Documents/leaf.txt
+say {said}

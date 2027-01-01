@@ -1,0 +1,37 @@
+namespace bloodcast
+
+test "Cmd+Enter does the next most useful thing" {
+    let s = fixture()
+    for want in [("safari", "reveal", "/Applications/Safari.app"), ("github", "copy", "https://github.com"), ("open config", "copy", "open ~/.bloodcast"), ("sleep", "none", ""), ("clipboard history", "none", "")] {
+        s.action = .None
+        update(mut s, .SetQuery(want.0.clone()))
+        update(mut s, .SecondAction)
+        assert action_tag(s.action) == want.1 && action_text(s.action) == want.2
+    }
+}
+
+test "pasting is not offered when there is no app to paste into" {
+    let s = fixture()
+    update(mut s, .SetMode(.Clipboard))
+    s.front_app = "Notes"
+    update(mut s, .OpenActions)
+    assert s.menu.items.find_index(|m| m.label == "Turn On Pasting") is .Some(_)
+    s.menu.open = false
+    s.front_app = ""
+    update(mut s, .OpenActions)
+    assert s.menu.items.find_index(|m| m.label == "Turn On Pasting") is .None
+}
+
+test "Enter pastes where macOS allows it, and Cmd+Enter only copies" {
+    let s = fixture()
+    update(mut s, .SetMode(.Clipboard))
+    assert action_tag(action_of(s, s.results[0u64])) == "copy" && primary_label(s, s.results[0u64]) == "Copy" && key_hints(s)[0].1 == "Copy" && key_hints(s)[1].1 == "Actions"
+    s.can_paste = true
+    s.front_app = "Notes"
+    rebuild(mut s)
+    assert key_hints(s)[0].1 == "Paste into Notes" && key_hints(s)[1].0 == "⌘↩" && key_hints(s)[1].1 == "Copy"
+    update(mut s, .ActivateSelected)
+    assert action_tag(s.action) == "paste" && action_text(s.action) == "https://example.com/page"
+    update(mut s, .SecondAction)
+    assert action_tag(s.action) == "copy"
+}

@@ -1,0 +1,231 @@
+/// What Romanian words ask the computer to do or to find: oprește wifi-ul, închide Safari, caută pisici pe YouTube, notează lapte.
+namespace bloodcast
+
+priv const RO_ON: str = "da drumul la|porneste|porniti|activeaza|activati|deschide|deschideti|aprinde"
+priv const RO_OFF: str = "opreste|opriti|inchide|inchideti|dezactiveaza|dezactivati|stinge|taie"
+priv const RO_OPEN: str = "deschide|deschideti|porneste|porniti|lanseaza|ruleaza|intra in|intra pe|mergi la|mergi in|arata-mi|arata"
+priv const RO_FORCE: str = "inchide fortat|opreste fortat|forteaza inchiderea"
+priv const RO_QUIT: str = "inchide|inchideti|opreste|opriti|termina|iesi din"
+priv const RO_HIDE: str = "ascunde|minimizeaza"
+priv const RO_AGAIN: str = "reporneste|restarteaza|restart|redeschide"
+/// Said before a name, they add nothing to it.
+priv const RO_KINDS: str = "aplicatia|programul|dosarul|folderul|directorul"
+priv const RO_COMPUTER: str = "calculatorul|calculator|computerul|computer|mac-ul|mac|laptopul|laptop|pc-ul|pc|sistemul"
+priv const RO_SCREEN: str = "ecranul|ecran|monitorul|displayul"
+priv const RO_TRASH: str = "cosul de gunoi|cosul|cos|gunoiul|gunoi"
+priv const RO_WINDOW: str = "muta fereastra|pune fereastra|fereastra|muta|pune"
+priv const RO_PLAYED: str = "muzica|melodia|piesa|redarea"
+
+/// Whether the last words are one of `phrases`.
+pub fn Romanian.ends(mut r: Romanian, phrases: str) -> bool {
+    let start = r.at
+    if r.takes(phrases) && r.done() { return true }
+    r.at = start
+    false
+}
+
+/// What the computer, its screen, the trash and the music have done to them.
+pub fn Romanian.to_computer(mut r: Romanian) -> Option<str> {
+    if r.takes("$RO_AGAIN|repornire|restartare") && r.ends(RO_COMPUTER) { return .Some("restart") }
+    r.at = 0
+    if r.takes("$RO_OFF|oprire|inchidere") {
+        if r.ends(RO_COMPUTER) { return .Some("shut down") }
+        if r.ends(RO_SCREEN) { return .Some("sleep displays") }
+        if r.ends(RO_PLAYED) { return .Some("pause") }
+    }
+    r.at = 0
+    if r.takes("blocheaza|blocati|blocare|incuie") && r.ends("$RO_COMPUTER|$RO_SCREEN") { return .Some("lock screen") }
+    r.at = 0
+    if r.takes("adoarme|pune") && r.takes(RO_COMPUTER) && (r.done() || r.ends("in sleep|in repaus|in adormire|sa doarma")) { return .Some("sleep") }
+    r.at = 0
+    if r.takes("goleste|goliti|sterge|golire") && r.ends(RO_TRASH) { return .Some("empty trash") }
+    r.at = 0
+    if r.takes("$RO_ON|pune|canta|reda|da drumul la") && r.ends(RO_PLAYED) { return .Some("play") }
+    .None
+}
+
+/// oprește wifi-ul, wifi pornit, arată fișierele ascunse
+pub fn Romanian.switched(mut r: Romanian) -> Option<str> {
+    let n = r.words.len()
+    if r.takes("arata|afiseaza") { return if english_of(RO_STATES, r.rest()) == .Some("hidden files") { .Some("show hidden files") } else { .None } }
+    if r.takes("ascunde") { return if english_of(RO_STATES, r.rest()) == .Some("hidden files") { .Some("hide hidden files") } else { .None } }
+    let on = r.takes(RO_ON)
+    if on || r.takes(RO_OFF) { return english_name(RO_STATES, r.rest()).map { move what => "turn ${if on { "on" } else { "off" }} $what" } }
+    let last = r.words[n - 1u64]
+    if n < 2u64 || !among(last, "pornit|pornita|activat|activata|oprit|oprita|dezactivat|dezactivata|inchis|stins") { return .None }
+    english_name(RO_STATES, r.text(0u64, n - 1u64)).map { move what => "turn ${if among(last, "pornit|pornita|activat|activata") { "on" } else { "off" }} $what" }
+}
+
+/// volumul la 30, dă volumul mai tare
+pub fn Romanian.volume(mut r: Romanian) -> Option<str> {
+    if r.takes("creste|mareste|ridica") { return if r.ends("volumul|sunetul") { .Some("volume up") } else { .None } }
+    if r.takes("scade|redu|micsoreaza|coboara") { return if r.ends("volumul|sunetul") { .Some("volume down") } else { .None } }
+    let _ = r.takes("seteaza|setati|pune|da|fixeaza")
+    if !r.takes("volumul|volum") { return .None }
+    if r.ends("mai tare|mai sus") { return .Some("volume up") }
+    if r.ends("mai incet|mai jos") { return .Some("volume down") }
+    let _ = r.takes("la")
+    let level = without_end(r.next(0u64), "%")
+    if (plain_number(level) ?? 101) > 100 { return .None }
+    r.at += 1
+    let _ = r.takes("%|la suta")
+    if r.done() { .Some("volume $level") } else { .None }
+}
+
+/// ține ecranul aprins 2 ore, împiedică adormirea până la 18
+pub fn Romanian.awake(mut r: Romanian) -> Option<str> {
+    if !r.takes("tine ecranul aprins|tine ecranul pornit|tine mac-ul treaz|tine calculatorul treaz|tine laptopul treaz|tine treaz|tine-ma treaz|nu adormi|impiedica adormirea|nu lasa ecranul sa se stinga|nu stinge ecranul") { return .None }
+    if r.done() { return .Some("keep awake") }
+    if r.takes("pana") {
+        let _ = r.takes("la")
+        let at = r.hour_of_day()?
+        return if r.done() { .Some("keep awake until $at") } else { .None }
+    }
+    let _ = r.takes("timp de|pentru")
+    let s = r.span()?
+    if r.done() { .Some("keep awake for $s") } else { .None }
+}
+
+/// parolă de 16 caractere, pin din 4 cifre, număr aleator între 1 și 100
+pub fn Romanian.made_up(mut r: Romanian) -> Option<str> {
+    let _ = r.takes("genereaza|fa|alege")
+    let _ = r.takes("un|o")
+    if r.takes("parola") {
+        let _ = r.takes("noua")
+        let _ = r.takes("de|cu|din")
+        let n = r.number()?
+        let _ = r.takes("de")
+        return if r.done() || r.ends("caractere|semne|litere") { .Some("password $n") } else { .None }
+    }
+    if r.takes("cod pin|pin") {
+        if r.done() { return .Some("random pin") }
+        let _ = r.takes("de|cu|din")
+        let n = r.number()?
+        let _ = r.takes("de")
+        return if r.done() || r.ends("cifre") { .Some("$n digit pin") } else { .None }
+    }
+    if !r.takes("numar aleator|numar aleatoriu|numar la intamplare|numar random") { return .None }
+    if r.done() { return .Some("random number") }
+    let _ = r.takes("intre|de la")
+    let a = r.number()?
+    if !r.takes("si|la|pana la") { return .None }
+    let b = r.number()?
+    if r.done() { .Some("random number $a to $b") } else { .None }
+}
+
+/// The rest as the English name of an app or a page, or as it was typed.
+pub fn Romanian.thing(mut r: Romanian) -> str {
+    let _ = r.takes(RO_KINDS)
+    if english_of(RO_NAMES, r.rest()) is .Some(name) { return name }
+    // Chrome-ul, Excelul
+    let own = r.own_rest()
+    if own.contains(" ") || own.len() < 6u64 { own } else { without_end(without_end(own, "ul"), "-") }
+}
+
+pub fn Romanian.doing(mut r: Romanian) -> Option<str> {
+    for i in 0..4u64 {
+        r.at = 0
+        let got = match i {
+            0 => r.to_computer()
+            1 => r.switched()
+            2 => r.volume()
+            _ => r.awake()
+        }
+        if got is .Some(to) { return .Some(to) }
+    }
+    r.at = 0
+    if r.made_up() is .Some(to) { return .Some(to) }
+    r.at = 0
+    let _ = r.takes(RO_WINDOW)
+    let _ = r.takes("in|pe|la|spre")
+    if english_of(RO_SPOTS, r.rest()) is .Some(spot) { return .Some(spot) }
+    r.at = 0
+    if r.takes("ce ruleaza pe portul|ce asculta pe portul|cine asculta pe portul|portul") { return if all_digits(r.rest()) && !r.done() { .Some("port ${r.rest()}") } else { .None } }
+    if r.takes("$RO_QUIT|omoara|elibereaza") {
+        if r.takes("portul") { return if all_digits(r.rest()) && !r.done() { .Some("kill port ${r.rest()}") } else { .None } }
+        if r.takes("procesul") { return if r.done() { .None } else { .Some("kill ${r.own_rest()}") } }
+    }
+    r.at = 0
+    // Setări wifi, deschide setările de sunet
+    let _ = r.takes(RO_OPEN)
+    if r.takes("setari|setarile|configurari|configurarile|preferinte|preferintele") {
+        let _ = r.takes("pentru|de|la")
+        if r.done() { return .Some("system settings") }
+        return .Some("${english_name(RO_STATES, r.rest()) ?? r.thing()} settings")
+    }
+    r.at = 0
+    let verb = if r.takes(RO_FORCE) { "force quit" } else if r.takes("omoara") { "kill" } else if r.takes(RO_QUIT) { "quit" } else if r.takes(RO_HIDE) { "hide" } else if r.takes(RO_AGAIN) { "restart" } else if r.takes(RO_OPEN) { "open" } else { "" }
+    if verb.len() > 0u64 { return if r.done() { .None } else { .Some("$verb ${r.thing()}") } }
+    .None
+}
+
+pub fn Romanian.note(mut r: Romanian) -> Option<str> {
+    if !r.takes("noteaza ca|noteaza-ti|noteaza|adauga o notita|adauga notita|adauga o nota|adauga nota|scrie o notita|scrie o nota|fa o notita|notita noua|nota noua|notita|nota") { return .None }
+    let _ = r.takes(":")
+    if r.done() { .None } else { .Some("note ${r.own_rest()}") }
+}
+
+/// The language that a text is to be in, by its name at the end.
+pub fn Romanian.language(r: Romanian) -> Option<str> {
+    let n = r.words.len()
+    if n < r.at + 3u64 || !among(r.words[n - 2u64], "in|din") { return .None }
+    english_of(RO_LANGUAGES, r.words[n - 1u64])
+}
+
+/// What is asked about words: tradu salut în engleză, ce înseamnă serendipity, salut cu majuscule.
+pub fn Romanian.wording(mut r: Romanian) -> Option<str> {
+    let n = r.words.len()
+    let told = r.takes("traduce|traduceti|tradu|traducere|traducerea|cum se spune|cum se zice|cum spui|cum zici")
+    if r.language() is .Some(to) { return .Some("translate ${joined_words(r.own, r.at, n - 2u64)} to $to") }
+    if told { return if r.done() || (n - r.at == 2u64 && r.next(0u64) == "in") || r.words[0u64] == "cum" { .None } else { .Some("translate ${r.own_rest()}") } }
+    if r.takes("ce inseamna cuvantul|ce inseamna|defineste|definitia cuvantului|definitia lui|definitie|definitia|sensul cuvantului|sensul lui|explica cuvantul|dex") { return if r.done() || n - r.at > 3u64 || has_digit(r.rest()) { .None } else { .Some("define ${r.own_rest()}") } }
+    if n == 2u64 && among(r.words[1u64], "definitie|definitia") { return .Some("define ${r.own[0u64]}") }
+    if r.takes("majuscule|litere mari|cu majuscule|cu litere mari") { return if r.done() { .None } else { .Some("uppercase ${r.own_rest()}") } }
+    if r.takes("minuscule|litere mici|cu minuscule|cu litere mici") { return if r.done() { .None } else { .Some("lowercase ${r.own_rest()}") } }
+    if r.takes("lungimea textului|lungimea cuvantului|lungimea|lungime") { return if r.done() || has_digit(r.rest()) { .None } else { .Some("length of ${r.own_rest()}") } }
+    if r.takes("cate caractere are|cate litere are|numar de caractere in|numarul de caractere din") { return if r.done() { .None } else { .Some("characters in ${r.own_rest()}") } }
+    if r.takes("cate cuvinte are|numar de cuvinte in|numarul de cuvinte din") { return if r.done() { .None } else { .Some("word count of ${r.own_rest()}") } }
+    for (tail, lead) in [("cu majuscule", "uppercase"), ("cu litere mari", "uppercase"), ("cu minuscule", "lowercase"), ("cu litere mici", "lowercase")] {
+        let long = tail.split(" ").len()
+        if n > long && r.text(n - long, n) == tail { return .Some("$lead ${joined_words(r.own, 0u64, n - long)}") }
+    }
+    .None
+}
+
+/// The website that the words from `from` up to `to` name.
+pub fn Romanian.site(r: Romanian, from: u64, to: u64) -> bool {
+    let said = r.text(from, to)
+    SITES.any(|s| among(said, s.0))
+}
+
+/// What is looked for somewhere: caută pisici pe YouTube, hartă București, steagul României, emoji foc.
+pub fn Romanian.lookup(mut r: Romanian) -> Option<str> {
+    let n = r.words.len()
+    if r.takes("imagini cu|poze cu|fotografii cu") { return if r.done() { .None } else { .Some("images of ${r.own_rest()}") } }
+    if r.takes("drum spre|drumul spre|drum la|drumul pana la|cum ajung la|cum ajung in|directii spre|traseu spre") { return if r.done() { .None } else { .Some("directions to ${r.own_rest()}") } }
+    if r.takes("harta|harti") {
+        let _ = r.takes("cu|la")
+        return if r.done() { .None } else { .Some("maps ${r.own_rest()}") }
+    }
+    if r.takes("culoarea|culoare") { return if r.done() { .None } else { .Some("color ${r.own_rest()}") } }
+    if r.takes("copiat|copiate") { return if r.done() { .None } else { .Some("copied ${r.own_rest()}") } }
+    if r.takes("semne de carte|marcaje") { return if r.done() { .None } else { .Some("bookmarks ${r.own_rest()}") } }
+    if r.takes("fisiere|fisierele") { return if r.done() { .None } else { .Some("files ${r.own_rest()}") } }
+    if r.takes("fisier|fisierul") { return if r.done() { .None } else { .Some("file ${r.own_rest()}") } }
+    if r.takes("steagul|steag|drapelul|drapel") { return if r.done() { .None } else { .Some("flag ${ro_place(r.rest())}") } }
+    if r.takes("simbolul|simbol|semnul") { return english_name(RO_SYMBOLS, r.rest()).map { move what => "$what symbol" } }
+    let led = r.takes("emoji cu|emoji|emoticon cu|emoticon")
+    if led || (n > 1u64 && among(r.words[n - 1u64], "emoji|emoticon")) {
+        let what = if led { r.rest() } else { r.text(0u64, n - 1u64) }
+        return english_name(RO_EMOJI, what).map { move to => "emoji $to" }
+    }
+    let seeks = r.takes("cauta|cautati|cauta-mi|gaseste|gaseste-mi")
+    let from = r.at
+    if seeks && r.takes("pe|in") { for i in r.at + 1u64..n { if r.site(r.at, i) { return .Some("${r.text(r.at, i)} ${joined_words(r.own, i, n)}") } } }
+    r.at = from
+    for i in from + 1u64..n { if r.words[i] == "pe" && i + 1u64 < n && r.site(i + 1u64, n) { return .Some("${r.text(i + 1u64, n)} ${joined_words(r.own, from, i)}") } }
+    if seeks && r.takes("pe net|pe internet|pe web|online") { return if r.done() { .None } else { .Some("search for ${r.own_rest()}") } }
+    if seeks && r.takes("fisierul|fisier|documentul|document") { return if r.done() { .None } else { .Some("find file ${r.own_rest()}") } }
+    if seeks || (r.takes("unde e|unde este") && r.rest().contains(".")) { return if r.done() { .None } else { .Some("find ${r.own_rest()}") } }
+    .None
+}

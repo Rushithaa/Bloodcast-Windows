@@ -1,0 +1,207 @@
+/// Sound Output and Sound Input: what this computer plays through and listens with, and choosing another device. They are
+/// looked for when a view is open or the words ask for one, and forgotten after that.
+namespace bloodcast
+
+pub struct SoundDevice {
+    pub input: bool
+    /// The one that is in use for its direction.
+    pub used: bool
+    /// What the system knows it by, also after it was unplugged.
+    pub id: str
+    pub name: str
+}
+
+/// What came of looking for them.
+@derive(Copy, Eq)
+pub enum Hearing {
+    Unknown
+    Known
+    /// The system did not answer.
+    Silent
+    /// Linux without a tool that knows them.
+    Missing
+}
+
+pub struct Sounds {
+    pub all: Vec<SoundDevice> = []
+    pub state: Hearing = .Unknown
+    /// They are being looked for.
+    pub asked: bool = false
+    /// When they were found last, in nanoseconds.
+    pub at: u64 = 0
+    /// The one that is being chosen: what it is called, and for what.
+    pub choosing: Option<(str, bool)> = .None
+}
+
+priv const LISTEN_AGAIN_NS: u64 = 2000000000
+/// Each question that hangs keeps a thread of the system.
+priv const SILENT_NS: u64 = 10000000000
+priv const MOST_DEVICES_TOLD: u64 = 65536
+
+priv const OUTPUT_WORDS: str = "sound output device|audio output device|sound output|audio output|output device|output|speakers|speaker|headphones|headset"
+priv const INPUT_WORDS: str = "sound input device|audio input device|sound input|audio input|input device|input|microphone|mic"
+/// Before the name of a device alone, and what says the same only beside a direction.
+priv const DEVICE_VERBS: str = "switch to|change to|use|play on|play through|listen on|listen through"
+priv const DIRECTED_VERBS: str = "switch|change|set|select|choose|pick"
+
+/// What `typed` may call a device, and whether for listening, where it says so: `airpods` in `use airpods`, `sound output airpods`
+/// and `set microphone to airpods`.
+fn asked_device(typed: str) -> Option<(str, Option<bool>)> {
+    let words = telling_words(typed)
+    let to = words.len()
+    if to < 2u64 || to > 10u64 { return .None }
+    let verb = led_by(words, 0u64, DEVICE_VERBS)
+    let from = if verb > 0u64 { verb } else { led_by(words, 0u64, DIRECTED_VERBS) }
+    if verb == 0u64 && led_by(words, from, "$OUTPUT_WORDS|$INPUT_WORDS|sound|audio") == to - from { return .None }
+    let input: Option<bool> = .None
+    for (said, side) in [(INPUT_WORDS, true), (if from > 0u64 { "$OUTPUT_WORDS|sound device|audio device|sound|audio" } else { OUTPUT_WORDS }, false)] {
+        let lead = led_by(words, from, said)
+        if lead > 0u64 && from + lead < to {
+            input = .Some(side)
+            from += lead
+            if from + 1u64 < to && among(words[from], "to") { from += 1u64 }
+            break
+        }
+        let tail = tail_from(words, from + 1u64, to, said)
+        if tail < to {
+            input = .Some(side)
+            to = if tail > from + 1u64 && among(words[tail - 1u64], "as|for") { tail - 1u64 } else { tail }
+            break
+        }
+    }
+    // A number is a volume.
+    if (verb == 0u64 && input is .None) || all_digits(joined_words(words, from, to)) { .None } else { .Some((joined_words(words, from, to), input)) }
+}
+
+/// Where the last words before `to` begin that are one of `phrases`, from `from` on, or `to`.
+priv fn tail_from(words: Vec<str>, from: u64, to: u64, phrases: str) -> u64 {
+    for i in from..to { if led_by(words, i, phrases) == to - i { return i } }
+    to
+}
+
+/// Whether each word of `asked` begins one of `name`. Some scripts write no spaces.
+fn is_device_called(name: str, asked: str) -> bool {
+    let all = " ${lower_word(plain(name)).replace("-", " ").replace("(", " ")}"
+    asked.len() > 0u64 && lower_word(plain(asked)).replace("-", " ").split(" ").all(|w| all.contains(if w.len() > 0u64 && w.byte(0u64) < 128u8 { " $w" } else { w.clone() }))
+}
+
+/// Whether what is on screen needs the devices.
+priv fn wants_sounds(s: State) -> bool { s.mode is .SoundOutput | .SoundInput || (s.mode is .All && !is_busy(s) && s.prefs.system && asked_device(s.asked) is .Some(_)) }
+
+pub fn sounds_pending(s: State) -> bool { s.mode is .SoundOutput | .SoundInput && s.sounds.state is .Unknown }
+
+/// A line for each device: `in` or `out`, whether it is in use, what the system knows it by, and its name. Those of one name get a number.
+pub fn read_sounds(told: str) -> Vec<SoundDevice> {
+    let out: Vec<SoundDevice> = []
+    for line in told.lines() {
+        let p = line.split("\t")
+        if p.len() != 4u64 || p[2].len() == 0u64 || !(p[0] == "in" || p[0] == "out") { continue }
+        let input = p[0] == "in"
+        if out.any(|d| d.input == input && d.id == p[2]) { continue }
+        let name = one_line(p[3], 80u64)
+        out.push(SoundDevice { input, used: p[1] == "1", id: p[2].clone(), name: if name.len() > 0u64 { name } else { one_line(p[2], 80u64) } })
+    }
+    out.sort_by { a, b => if a.name == b.name { a.id.cmp(b.id) } else { lower_word(a.name).cmp(lower_word(b.name)) } }
+    let called = [d.name.clone() for d in out]
+    for i in 0..out.len() {
+        let nth: u64 = 1
+        for j in 0..i { if out[j].input == out[i].input && called[j] == called[i] { nth += 1u64 } }
+        if nth > 1u64 { out[i].name = "${called[i]} ($nth)" }
+    }
+    out
+}
+
+priv fn sound_mode(input: bool) -> Mode { if input { .SoundInput } else { .SoundOutput } }
+
+priv fn device_row(d: SoundDevice, note: str) -> ResultItem {
+    ResultItem { kind: .System, title: d.name.clone(), note: note.clone(), payload: sound_mode(d.input).symbol(), action: .Hear { id: d.id.clone(), input: d.input } }
+}
+
+/// The rows of a view, the device in use first.
+pub fn add_sounds(mut out: Vec<ResultItem>, s: State, f: Search) {
+    for used in [true, false] {
+        for d in s.sounds.all {
+            if d.used != used || d.input != (s.mode is .SoundInput) { continue }
+            let .Some(score) = rank(f, fit_score(f, s, d.name, ""), 0, "") else { continue }
+            add(mut out, ResultItem { score, ..device_row(d, if used { "In use" } else { "" }) })
+        }
+    }
+}
+
+/// The devices that `asked` names, in the search: with `sided` where it says that they are for playing or listening. Without that an
+/// app, a window or the volume in `out` comes first: `switch to teams`.
+pub fn add_asked_sounds(mut out: Vec<ResultItem>, s: State, asked: str, most: i64, sided: bool) {
+    if s.sounds.all.len() == 0u64 || !s.prefs.system { return }
+    let .Some((name, input)) = asked_device(asked) else { return }
+    if (input is .Some(_)) != sided { return }
+    let best: i64 = 0
+    for r in out { if r.kind is .App | .Window && r.score > best { best = r.score } }
+    let score = if sided || best == 0 || best - 2 > most { most } else { best - 2 }
+    for d in s.sounds.all {
+        if (input ?? d.input) == d.input && is_device_called(d.name, name) { out.push(ResultItem { score: if d.input { score } else { score + 1 }, ..device_row(d, sound_mode(d.input).title()) }) }
+    }
+}
+
+/// What an empty view says, and below that what helps.
+pub fn no_sounds(s: State) -> (str, str) {
+    if s.sounds.state is .Silent { return ("The sound does not answer", "") }
+    (if s.mode is .SoundInput { "No microphone found" } else { "No speakers found" }, if s.sounds.state is .Missing { "This needs PipeWire or PulseAudio" } else { "What you connect appears here" })
+}
+
+/// Take what the system told at `now`, in nanoseconds: in the first line what it is about.
+pub fn take_sounds(mut s: State, told: str, now: u64) {
+    let state: Hearing = if told.starts_with("here\n") { .Known } else if told == "none" { .Missing } else { .Silent }
+    // What was there a moment ago is not gone because of one answer that is late.
+    let all = if state is .Silent { s.sounds.all.clone() } else { read_sounds(told) }
+    s.sounds = Sounds { all, state: if all.len() > 0u64 { .Known } else { state }, at: now }
+    s.dirty = true
+    rebuild_around(mut s)
+}
+
+/// What to say when `name` was not chosen, or `""`.
+pub fn not_chosen(name: str, told: str) -> str {
+    match told {
+        "done" => ""
+        "gone" => "${head_of(name, 60u64)} is not connected any more"
+        _ => no_answer(head_of(name, 60u64))
+    }
+}
+
+fn choose_sound(mut s: State, id: str, input: bool) needs { Native } {
+    let .Some(at) = s.sounds.all.find_index(|d| d.id == id && d.input == input) else { return }
+    let name = s.sounds.all[at].name.clone()
+    Native.sounds_ask(if input { 2u64 } else { 1u64 }, id)
+    s.sounds.choosing = .Some((name, input))
+    s.sounds.asked = true
+}
+
+/// Look for the devices while something on screen needs them, and tell how choosing one ended.
+fn poll_sounds(mut s: State, visible: bool) needs { Native, std.sys.Clock } {
+    if s.sounds.asked {
+        let told = text_from(MOST_DEVICES_TOLD) { mut out => Native.sounds_told(mut out) }
+        if told.len() > 0u64 {
+            s.sounds.asked = false
+            if s.sounds.choosing.clone() is .Some((name, input)) {
+                s.sounds = Sounds {}
+                let problem = not_chosen(name, told)
+                if visible { finish(mut s, problem.len() == 0u64, problem) }
+                if problem.len() == 0u64 { Native.tell("${s.tongue.say(sound_mode(input).title())}: $name") } else if !visible { Native.tell(s.tongue.say(problem)) }
+                return
+            }
+            if visible && wants_sounds(s) { take_sounds(mut s, told, std.sys.Clock.now()) }
+        }
+    }
+    if s.sounds.choosing is .Some(_) { return }
+    if !visible || !wants_sounds(s) {
+        if !(s.sounds.state is .Unknown) { s.sounds = Sounds { asked: s.sounds.asked } }
+        return
+    }
+    let now = std.sys.Clock.now()
+    if s.sounds.asked || (s.sounds.at > 0u64 && now - s.sounds.at < (if s.sounds.state is .Silent { SILENT_NS } else { LISTEN_AGAIN_NS })) { return }
+    if s.sandbox { return take_sounds(mut s, MADE_UP_SOUNDS, now) }
+    Native.sounds_ask(0u64, "")
+    s.sounds.asked = true
+}
+
+/// What the self-check shows.
+pub const MADE_UP_SOUNDS: str = "here\nout\t1\tbuilt-in\tMacBook Pro Speakers\nout\t0\tpods\tAda’s AirPods\nout\t0\tusb-1\tUSB Audio\nout\t0\tusb-2\tUSB Audio\nin\t1\tbuilt-in\tMacBook Pro Microphone\nin\t0\tpods\tAda’s AirPods\n"

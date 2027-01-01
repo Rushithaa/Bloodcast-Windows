@@ -1,0 +1,167 @@
+namespace bloodcast
+
+// Everything in these files is made up.
+
+priv fn piles(got: Export) -> str {
+    match got {
+        .Read { found, .. } => std.text.join(["${if f.kind is .Links { "Links" } else if f.kind is .Snippets { "Snippets" } else { f.kind.folder() }}: ${std.text.join(["${x.name}|${x.extra}|${x.body}${if x.off { "|off" } else { "" }}${if x.bad.len() > 0u64 { "|${x.bad}" } else { "" }}" for x in f.items], "; ")}" for f in found], "\n")
+        .Bad(why) => "(bad) $why"
+        .Asks => "(asks)"
+        .Wrong => "(wrong)"
+    }
+}
+
+test "a whole setup gives its snippets and links, whichever way it is written" {
+    let new = r#"{"settings":{"theme":"dark"},"clipboardHistory":[{"text":"x"}],"snippets":[{"title":"Hi","text":"Hello {selectedText}","keyword":"!hi"},{"title":"Empty","text":""},5],"quicklinks":{"quicklinks":[{"name":"Docs","link":"https://a.example/?q={Query}","openWith":"/Applications/Safari.app"},{"name":"Off","link":"https://b.example","isEnabled":false}],"openWithPlatforms":[]}}"#
+    assert piles(read_export(new, "")) == "Snippets: Hi|!hi|Hello {selection}; Empty|||It has no text; |||It can’t be read\nLinks: Docs|Safari|https://a.example/?q={Query}; Off||https://b.example|off"
+    let old = r#"{"builtin_package_snippets":{"snippets":[{"name":"Hi","text":"Hello"}]},"builtin_package_quicklinks":{"quicklinks":[{"name":"Docs","link":"https://a.example"}]}}"#
+    assert piles(read_export(old, "")) == "Snippets: Hi||Hello\nLinks: Docs||https://a.example"
+    assert piles(read_export(r#"{"settings":{}}"#, "")).starts_with("(bad) There is nothing")
+    assert piles(read_export(r#"{"snippets":7,"quicklinks":null}"#, "")).starts_with("(bad)")
+    // Cut anywhere, nothing falls over.
+    for n in 0..new.len() { if new.is_char_boundary(n) { let _ = read_export(new[0u64..n].clone(), "") } }
+}
+
+test "a locked setup opens with its passphrase" {
+    let t = Taken { snippets: [Exported { name: "Hi", body: "Hello\n\"you\"", extra: "hi" }], links: [Exported { name: "Docs", body: "https://a.example/?q={argument}" }] }
+    let salt = Vec.filled<u8>(16u64, 7u8)
+    let .Some(box) = locked_box(setup_text(t), EXPORT_WORDS, salt, salt) else {
+        assert false
+        return
+    }
+    assert piles(read_export(box, "")) == "(asks)" && piles(read_export(box, "other")) == "(wrong)"
+    assert piles(read_export(box, EXPORT_WORDS)) == "Snippets: Hi|hi|Hello\n\"you\"\nLinks: Docs||https://a.example/?q={argument}"
+}
+
+@tag("mac")
+test "a backup made of files gives its snippets, links, notes and commands" {
+    provide { Native } {
+        let told = text_from(MAX_BACKUP) { mut out => Native.backup_files("tests/samples/made-up.tinycast", mut out) }
+        let got = piles(read_backup(told))
+        for some in ["Meeting \"Notes\"|!notes|Hi {argument name=\"Name\"},\n{clipboard | trim}\n", "Plain||Just a body, no head. {selection}", "Docs folder||~/Documents", "Issues||https://example.com/issues?q={argument}", "A note||# A note\n\nSome text", "Disk space||#!/bin/zsh -l\n# @bloodcast.title Disk space\n# @bloodcast.mode silent\n# @bloodcast.currentDirectoryPath ~\n\ndf -h /\n|off"] {
+            if !got.contains(some) { assert got == some }
+        }
+        // A file that is none, one that is not there, and one that is damaged.
+        for (path, why) in [("README.md", "damaged"), ("tests/samples/none", "damaged")] { assert piles(read_backup(text_from(MAX_BACKUP) { mut out => Native.backup_files(path, mut out) })).contains(why) }
+        assert text_from(100u64) { mut out => Native.backup_files("tests/samples/made-up.tinycast", mut out) } == "large"
+    }
+}
+
+priv fn script_of(text: str) -> Exported { if object_in(text) is .Some(c) { script_from(c) } else { Exported { name: "" } } }
+
+test "a backup with a byte order mark in its links is read" {
+    let body = "\u{FEFF}{\"quicklinks\":{\"quicklinks\":[{\"name\":\"A\",\"link\":\"https://a.b\"}]}}"
+    let told = "manifest.json\t2\n{}quicklinks.json\t${body.len()}\n$body"
+    assert piles(read_backup(told)) == "Links: A||https://a.b"
+}
+
+test "a command becomes a script that asks for the same and runs in the same place" {
+    let hi = script_of(r#"{"name":"Say hi","command":"echo \"hi $1\"\necho done","arguments":[{"name":"Who","isOptional":false},{"name":"How","isOptional":true}],"workingDirectory":"~/Desktop","loadsShellEnvironment":true,"requiresConfirmation":true,"showsOutput":true}"#)
+    assert hi.off && hi.bad == "" && script_shown(hi.body) == "echo \"hi $$1\" ⏎ echo done"
+    let problems: Vec<str> = []
+    let .Some(c) = read_script("/s", "Say hi.sh", hi.body, true, "/h", mut problems) else {
+        assert false
+        return
+    }
+    assert problems.len() == 0u64 && c.name == "Say hi" && c.confirm && c.printed is .Shown && c.asks.len() == 2u64 && c.asks[0].name == "Who" && !c.asks[0].optional && c.asks[1].optional && c.command.contains("/h/Desktop")
+    let py = script_of(r##"{"name":"P\n# @bloodcast.mode x","command":"#!/usr/bin/env python3\nprint(1)"}"##)
+    assert py.body.starts_with("#!/usr/bin/env python3\n# @bloodcast.title P # @bloodcast.mode x\n") && py.body.ends_with("\nprint(1)\n")
+    // What runs it can be a command by itself.
+    assert script_shown(script_of(r##"{"name":"P","command":"#!/bin/zsh -c touch${IFS}x\necho hi"}"##).body).starts_with("#!/bin/zsh -c touch")
+    assert script_of(r#"{"name":"N"}"#).bad == "It has no text"
+}
+
+test "facts at the top of a file are read, and a file without them is all text" {
+    let a = backup_snippet("x.md", "---\r\nname: \"A \\\"b\\\"\"\r\nkeyword: k\r\nenabled: false\r\n---\r\n\r\nbody\r\n")
+    assert a.name == "A \"b\"" && a.extra == "k" && a.body == "body\n" && a.off
+    assert backup_snippet("x.md", "--- no\nbody").body == "--- no\nbody" && backup_snippet("Y.md", "---\nname: z").name == "Y"
+    assert backup_snippet("x.md", "---\n---\n").bad.len() > 0u64
+    assert files_in("a\t3\nabcb\t1\nd").len() == 2u64 && files_in("a\t9\nabc").len() == 0u64 && files_in("a\t2\né").len() == 1u64 && files_in("a\t1\né").len() == 0u64
+    assert files_in("a\t18446744073709551615\n").len() == 0u64 && files_in("a\t18446744073709551615").len() == 0u64
+}
+
+@tag("mac")
+test "several kinds come in at once, twice makes no difference, and undoing takes all of them back" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        set_up()
+        let told = text_from(MAX_BACKUP) { mut out => Native.backup_files("tests/samples/made-up.tinycast", mut out) }
+        let before = "${all_files()}${file_now("scripts/Disk space.sh")}"
+        let _ = try std.sys.Fs.make_dir_all("${tester()}/notes")
+        lay_file("notes/A note.md", "mine")
+        let own = read_files()
+        let p = Importing { file: "x" }
+        let .Read { found, .. } = read_backup(told) else {
+            assert false
+            return
+        }
+        for f in found {
+            let part = Batch { kind: f.kind, items: f.items.clone() }
+            plan_now(mut part, own)
+            p.parts.push(move part)
+        }
+        assert p.parts.len() == 4u64 && all_chosen(p) == 5u64
+        update_import(mut p, .PickAll(.Both))
+        update_import(mut p, .TakeAll(true))
+        assert all_chosen(p) == 8u64
+        run_import(mut p)
+        assert p.said == "Imported 8 entries from x"
+        assert file_now("notes/A note.md") == "mine" && file_now("notes/A note 2.md").contains("Some text") && file_now("scripts/Disk space.sh").contains("df -h /") && file_now("snippets/Plain.md").contains("{selection}")
+        // Once more, everything is there already.
+        let now = read_files()
+        for f in found { for r in plan_import(f.kind, f.items, now) { assert r.fate is .Same || r.name == "A note" } }
+        // What goes out comes in again as it was.
+        let .Ok(folder) = run_export("/home/tester", Tongue {}, Vec.filled<u8>(32u64, 5u8)) else {
+            assert false
+            return
+        }
+        assert folder == "/home/tester/Bloodcast Export" && file_there("$folder/Snippets.json").contains("!notes")
+        if (try std.sys.Fs.read("$folder/Bloodcast.rayconfig")).ok() is .Some(box) {
+            let .Read { found: back, .. } = read_export(box, EXPORT_WORDS) else {
+                assert false
+                return
+            }
+            for f in back { for r in plan_import(f.kind, f.items, now) { assert r.fate is .Same } }
+        }
+        run_undo(mut p)
+        assert p.said == "The import is undone" && file_now("notes/A note 2.md") == "(none)"
+        let _ = try std.sys.Fs.remove("${tester()}/notes/A note.md")
+        assert "${all_files()}${file_now("scripts/Disk space.sh")}" == before
+    }
+}
+
+priv fn file_there(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "(none)" }
+
+test "an export refuses rather than dropping a snippet it cannot read" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let dir = "${tester()}/snippets"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/Good.md", "hello")?
+        let junk: Vec<u8> = [0xFFu8, 0xFEu8, 0u8]
+        std.sys.Fs.write("$dir/Bad.md", junk)?
+        let out = run_export("/home/tester", Tongue {}, Vec.filled<u8>(32u64, 5u8))
+        assert out is .Err(why) && why == "Snippet Bad.md can’t be read or is too long" && !(std.sys.Fs.exists("/home/tester/Bloodcast Export") ?? true)
+    }
+}
+
+test "an export that fails leaves no half folder behind" {
+    for n in 0..30u64 {
+        let reached = true
+        provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+            std.sys.Env.Test.set("HOME", "/home/tester")
+            let dir = "${tester()}/snippets"
+            let _ = try std.sys.Fs.make_dir_all(dir)
+            let _ = try std.sys.write_text("$dir/Good.md", "hello")
+            let left = std.sync.Shared.new_atomic<i64>(n.to_i64())
+            provide { Failing(left, false, false) } {
+                let out = run_export("/home/tester", Tongue {}, Vec.filled<u8>(32u64, 5u8))
+                if out is .Err(_) { assert !(std.sys.Fs.exists("/home/tester/Bloodcast Export") ?? true) }
+            }
+            reached = std.sync.Shared.with<std.sync.Atomic<i64>, i64>(left, |a| a.load(.SeqCst)) < 0
+            std.sync.Shared.release_atomic(move left)
+            assert (std.sys.Fs.read_text("$dir/Good.md") ?? "") == "hello"
+        }
+        if !reached { break }
+    }
+}

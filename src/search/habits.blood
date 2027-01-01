@@ -1,0 +1,120 @@
+/// What the user opens and pins: learned ranking and favorites, kept as plain files in
+/// `~/.bloodcast`.
+///
+/// Each use adds 1 to an item's heat, and heat halves every two weeks, so habits show up quickly
+/// and fade when they stop.
+namespace bloodcast
+
+pub const HALF_LIFE_S: f64 = 1209600.0
+pub const MAX_SUGGESTIONS: u64 = 5
+priv const MAX_HABITS: u64 = 400
+
+pub struct Habit {
+    pub key: str
+    pub heat: f64
+    /// When `heat` was last written, in seconds since 1970.
+    pub at: i64
+}
+
+/// The heat left at `now`.
+pub fn Habit.heat_at(h: Habit, now: i64) -> f64 {
+    let age = if now > h.at { now.to_f64() - h.at.to_f64() } else { 0.0 }
+    h.heat * std.f64.pow(0.5, age / HALF_LIFE_S)
+}
+
+/// Bring times that a wrong clock left in the future back to `now`, or those habits would never fade.
+pub fn settle_habits(mut habits: Vec<Habit>, now: i64) {
+    for h in mut habits { if h.at > now { h.at = now } }
+}
+
+pub fn heat_of(habits: Vec<Habit>, key: str, now: i64) -> f64 {
+    for h in habits {
+        if h.key == key { return h.heat_at(now) }
+    }
+    0.0
+}
+
+/// Record one use of `key`.
+pub fn note_use(mut habits: Vec<Habit>, key: str, now: i64) {
+    let heat = heat_of(habits, key, now) + 1.0
+    habits.retain(|h| h.key != key)
+    habits.push(Habit { key: key.clone(), heat, at: now })
+    if habits.len() > MAX_HABITS {
+        habits.sort_by { a, b => b.heat_at(now).cmp(a.heat_at(now)) }
+        habits.truncate(MAX_HABITS)
+    }
+}
+
+/// Take back a use from just now.
+pub fn undo_use(mut habits: Vec<Habit>, key: str, now: i64) {
+    let heat = heat_of(habits, key, now) - 1.0
+    habits.retain(|h| h.key != key)
+    if heat > 0.01 { habits.push(Habit { key: key.clone(), heat, at: now }) }
+}
+
+/// Search points for a habit: enough to win among similar matches, never enough to lift a loose
+/// match or the start of a longer name over an exact name. More use always counts for more.
+pub fn habit_points(heat: f64) -> i64 { (84.0 * heat / (heat + 3.0)).to_i64() }
+
+/// The points for a habit on top of the match `sc`. For initials and the start of a later
+/// word they count for more: "ch" is Google Chrome to someone who opens it every day, and not a Chess never
+/// played. An exact name still comes first.
+pub fn habit_lift(sc: i64, heat: f64) -> i64 {
+    let points = habit_points(heat)
+    points + if sc >= 660 && sc <= 750 { std.num.min(points * 2, 130) } else { 0 }
+}
+
+pub fn parse_habits(text: str) -> Vec<Habit> {
+    let out: Vec<Habit> = []
+    for line in text.lines() {
+        let parts = line.split("\t")
+        if parts.len() != 3u64 { continue }
+        let heat = std.num.parse_f64(parts[1]) ?? 0.0
+        let at = std.num.parse_i64(parts[2]) ?? 0
+        if heat > 0.0 && heat < 1.0e6 && at >= 0 && parts[0].len() > 0u64 { out.push(Habit { key: parts[0].clone(), heat, at }) }
+    }
+    if out.len() > MAX_HABITS {
+        out.sort_by { a, b => b.heat.cmp(a.heat) }
+        out.truncate(MAX_HABITS)
+    }
+    out
+}
+
+pub fn format_habits(habits: Vec<Habit>) -> str {
+    let out = ""
+    for h in habits {
+        out.push(h.key)
+        out.push("\t")
+        std.text.push_f64_trimmed(mut out, h.heat, 4u8)
+        out.push("\t")
+        std.text.push_i64(mut out, h.at)
+        out.push("\n")
+    }
+    out
+}
+
+pub fn load_habits(mut problems: Vec<str>) -> Vec<Habit> needs { std.sys.Fs, std.sys.Env } {
+    parse_habits(read_own("habits.tsv", mut problems))
+}
+
+pub fn load_favorites(mut problems: Vec<str>) -> Vec<str> needs { std.sys.Fs, std.sys.Env } {
+    keys_in(read_own("favorites.txt", mut problems))
+}
+
+/// One key per line, each once.
+pub fn keys_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new<str>()
+    for line in text.lines() {
+        let key = line.trim().clone()
+        if key.len() > 0u64 && seen.insert(key.clone()) { out.push(key) }
+    }
+    out
+}
+
+/// Write habits and favorites back. Returns false when either file could not be written.
+pub fn save_habits(habits: Vec<Habit>, favorites: Vec<str>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let a = write_own("habits.tsv", format_habits(habits))
+    let b = write_own("favorites.txt", std.text.join(favorites, "\n"))
+    a && b
+}

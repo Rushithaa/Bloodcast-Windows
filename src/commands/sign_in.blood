@@ -1,0 +1,287 @@
+/// Signing in to a service with the browser. The question for an account leads to its page, and Bloodcast waits on this computer
+/// alone for the one answer that has the right `state` (native/signin.h). What the service hands out is kept with the secrets.
+namespace bloodcast
+
+/// What the rows of an account answer with. Nobody can type these.
+priv const DO_SIGN_IN: str = "\0in"
+priv const DO_OPEN: str = "\0open"
+priv const DO_CANCEL: str = "\0cancel"
+priv const DO_SIGN_OUT: str = "\0out "
+priv const MAY_SIGN_IN_S: u64 = 300
+
+@derive(Copy, Eq)
+pub enum SignStep {
+    Idle
+    /// It was chosen, and the browser is about to open.
+    Begin
+    /// The page is open.
+    Waits
+    /// The service is asked for tokens, and then who that is.
+    Trades
+    Asks
+    Cancelled
+}
+
+/// What goes on while somebody signs in.
+@derive(Eq)
+pub struct Signing {
+    pub step: SignStep = .Idle
+    pub extension: str = ""
+    pub account: str = ""
+    /// Where to go on afterwards.
+    pub place: Option<ExtensionPlace> = Option.None
+    pub page: str = ""
+    pub back: str = ""
+    pub verifier: str = ""
+    pub talk: u64 = 0
+    pub got: Option<Tokens> = Option.None
+}
+
+/// Whether an account is on its way, or its token is renewed. Bloodcast does not start itself anew then.
+pub fn signs_in(s: State) -> bool { !(s.delivery.signing.step is .Idle) || s.delivery.renewing is .Some(_) }
+
+/// Whether the question on screen is for the account that is signed in to.
+priv fn at_account(s: State) -> bool {
+    let g = s.delivery.signing
+    is_setting_up(s) && extension_place(s).extension == g.extension && question(s).key == g.account
+}
+
+pub fn account_question(s: State) -> bool { is_setting_up(s) && question(s).kind == "account" }
+
+/// What there is to choose for an account: to sign in, to go on, or to sign out again.
+fn account_rows(s: State, section: str) -> Vec<ResultItem> {
+    let q = question(s)
+    if at_account(s) && !(s.delivery.signing.step is .Idle) { return account_answers("Waiting for your browser", [("Open the Page Again", "", "globe", DO_OPEN), ("Cancel", "", "cross", DO_CANCEL)]) }
+    let site = ""
+    let who = ""
+    if extension_of(s, extension_place(s).extension) is .Some(e) { if account_of(e, q.key) is .Some(a) {
+        site = host_of(account_address(e, a.sign_in))
+        who = a.name.clone()
+    } }
+    if q.values.len() > 0u64 { return account_answers(section, [("Keep it as it is", who, "lock", ""), ("Sign In Again", site, "globe", DO_SIGN_IN), ("Sign Out", "", "trash", FORGET)]) }
+    account_answers(section, if q.otherwise == .Some("") { [("Sign In", site, "globe", DO_SIGN_IN), ("Leave it empty", "", "lock", "")] } else { [("Sign In", site, "globe", DO_SIGN_IN)] })
+}
+
+/// Rows with a title, a note, a sign and an answer.
+fn account_answers(section: str, all: Vec<(str, str, str, str)>) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    for (title, note, sign, answer) in all { out.push(ResultItem { kind: .Fallback, title: title.clone(), note: note.clone(), payload: sign.clone(), action: .Answer(answer.clone()), section: section.clone(), order: out.len() }) }
+    out
+}
+
+/// What Return does with one of these.
+fn account_label(answer: Action) -> str {
+    let .Answer(a) = answer else { return "" }
+    if a == DO_SIGN_IN { "Sign In" } else if a == DO_OPEN { "Open" } else if a == DO_CANCEL { "Cancel" } else if a == FORGET { "Sign Out" } else { "Next" }
+}
+
+/// Take one of these answers. Returns false for every other.
+fn takes_sign_in(mut s: State, answer: str) -> bool {
+    if answer.starts_with(DO_SIGN_OUT) {
+        let (id, account) = word_and_text(answer[DO_SIGN_OUT.len()..])
+        sign_out(mut s, id, account)
+        return true
+    }
+    if answer == DO_CANCEL { s.delivery.signing.step = .Cancelled }
+    if answer == DO_OPEN { s.action = .Open(s.delivery.signing.page.clone()) }
+    if answer == DO_SIGN_IN && account_question(s) {
+        let p = extension_place(s)
+        // What was filled in before it is written first: it can be needed now.
+        s.delivery.settings = .Some((p.extension.clone(), given_answers(s)))
+        let old = s.delivery.signing.talk
+        s.delivery.signing = Signing { step: .Begin, extension: p.extension.clone(), account: question(s).key, place: .Some(p), talk: old }
+    }
+    if !(answer is "\0in" | "\0open" | "\0cancel") { return false }
+    rebuild_around(mut s)
+    s.dirty = true
+    true
+}
+
+/// Forget what the account of the extension `id` has.
+priv fn sign_out(mut s: State, id: str, account: str) {
+    let .Some(at) = s.extensions.find_index(|e| e.id == id) else { return }
+    s.delivery.settings = .Some((id.clone(), [(account.clone(), FORGET)]))
+    for x in mut s.extensions[at].settings { if x.id == account {
+        x.value = ""
+        x.account.name = ""
+    } }
+    s.dirty = true
+    if is_extending(s) && extension_place(s).extension == id {
+        s.extending.stale = true
+        if !is_asking(s) { let _ = fill_settings(mut s, extension_place(s), false) }
+    }
+    say(mut s, "Signed out")
+}
+
+/// The way out of each account that is signed in to, for the menu of an extension.
+fn add_sign_out(mut items: Vec<MenuItem>, s: State, id: str) {
+    let .Some(e) = extension_of(s, id) else { return }
+    for x in e.settings {
+        if x.kind != "account" || x.value.len() == 0u64 { continue }
+        items.push(MenuItem { label: if x.account.name.len() > 0u64 { "Sign Out of ${head_of(x.account.name, 40u64)}" } else { "Sign Out" }, act: .Run(.Answer("$DO_SIGN_OUT$id ${x.id}")) })
+    }
+}
+
+fn secrets_file(s: State, id: str) -> str { "${s.own_dir}/secrets/$id.txt" }
+
+/// All that is kept for the accounts and the secrets of the extension `id`.
+fn kept_secrets(s: State, id: str) -> Vec<(str, str)> needs { std.sys.Fs } { pairs_in(load_text(secrets_file(s, id))) }
+
+/// Keep what the account of an extension got, or that it has nothing any more. Returns false when that failed.
+fn keep_tokens(mut s: State, id: str, account: str, t: Option<Tokens>) -> bool needs { std.sys.Fs } {
+    let .Some(at) = s.extensions.find_index(|e| e.id == id) else { return false }
+    let hidden = with_tokens(load_text(secrets_file(s, id)), account, t)
+    let kept = write_private("${s.own_dir}/secrets", "$id.txt", hidden)
+    read_settings(mut s.extensions[at], load_text("${s.own_dir}/extensions/$id/settings.txt"), hidden)
+    kept
+}
+
+/// Do the next step of signing in, once it can be done.
+fn poll_sign_in(mut s: State, visible: bool) needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Random } {
+    if only_shows(s) { return }
+    match s.delivery.signing.step {
+        .Idle => {}
+        .Begin => if s.delivery.settings is .None { open_sign_in(mut s, visible) }
+        .Waits => hear_browser(mut s, visible)
+        .Trades | .Asks => if Native.talk_ready(s.delivery.signing.talk) == 1u64 { hear_service(mut s, visible) }
+        .Cancelled => {
+            leave_sign_in(mut s)
+            rebuild_around(mut s)
+            say(mut s, "Signing in was cancelled")
+            s.dirty = true
+        }
+    }
+    poll_renewal(mut s)
+}
+
+/// Whoever signs in to `id` right now does so where an older version of it led to.
+fn stop_signing_in(mut s: State, id: str) { if s.delivery.signing.extension == id && !(s.delivery.signing.step is .Idle) { s.delivery.signing.step = .Cancelled } }
+
+/// Stop all of it. Nobody listens any more.
+priv fn leave_sign_in(mut s: State) needs { Native } {
+    Native.signin_stop()
+    if s.delivery.signing.talk > 0u64 { Native.talk_close(s.delivery.signing.talk) }
+    s.delivery.signing = Signing {}
+}
+
+/// The account that is signed in to, with what the user filled in for it.
+priv fn signing_account(s: State) -> Option<Account> needs { std.sys.Fs } {
+    let g = s.delivery.signing
+    let e = extension_of(s, g.extension)?
+    filled_account(e, g.account, kept_secrets(s, g.extension))
+}
+
+priv fn random_word() -> str needs { std.sys.Random } { code_word((try std.sys.Random.bytes(32u64)).ok() ?? []) }
+
+priv fn open_sign_in(mut s: State, visible: bool) needs { Native, std.sys.Fs, std.sys.Random } {
+    let next = Signing { talk: 0, ..s.delivery.signing.clone() }
+    leave_sign_in(mut s)
+    s.delivery.signing = next.clone()
+    let .Some(a) = signing_account(s) else { return sign_in_failed(mut s, visible, "Fill in the client ID first") }
+    let verifier = random_word()
+    let state = random_word()
+    if verifier.len() < 43u64 || state.len() < 43u64 { return sign_in_failed(mut s, visible, "Could not start it. Try again") }
+    let page = "<!doctype html><html lang=\"${s.tongue.code}\" dir=\"${if s.tongue.right { "rtl" } else { "ltr" }}\"><meta charset=\"utf-8\"><title>Bloodcast</title><style>:root{color-scheme:light dark}body{font:17px system-ui;margin:20vh auto;text-align:center}</style><p>${s.tongue.say("You can close this page")}"
+    let port = Native.signin_listen(a.port, MAY_SIGN_IN_S, state, page)
+    if port == 0u64 { return sign_in_failed(mut s, visible, if a.port > 0u64 { "Another app uses port ${a.port}" } else { "Could not start it. Try again" }) }
+    next.back = comes_back(port)
+    next.verifier = verifier
+    next.page = sign_in_page(a, next.back, state, next.verifier)
+    next.step = .Waits
+    // The self-check opens it itself, without a browser.
+    let opened = if s.sandbox { 1u64 } else { Native.open(0u64, next.page) }
+    s.delivery.signing = next
+    if opened == 0u64 { sign_in_failed(mut s, visible, "Could not open your browser") }
+    s.dirty = true
+}
+
+priv fn hear_browser(mut s: State, visible: bool) needs { Native, std.sys.Fs } {
+    let bytes = Vec.filled<u8>(16384u64, 0u8)
+    let n = Native.signin_answer(mut bytes)
+    if n == -1 { return }
+    let words = if n > 0 { std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "" } else { "" }
+    Native.signin_stop()
+    if words.len() == 0u64 { return sign_in_failed(mut s, visible, "Nobody signed in within 5 minutes") }
+    let .Some(a) = signing_account(s) else { return sign_in_failed(mut s, visible, "Fill in the client ID first") }
+    let (code, error) = brought(words)
+    if error == "access_denied" { return sign_in_failed(mut s, visible, "Signing in was refused") }
+    if code.len() == 0u64 { return sign_in_failed(mut s, visible, refused_by(a.sign_in, error)) }
+    let (head, body) = first_ask(a, code, s.delivery.signing.back, s.delivery.signing.verifier)
+    s.delivery.signing.talk = Native.talk_open()
+    s.delivery.signing.step = .Trades
+    Native.talk_fetch(s.delivery.signing.talk, tokens_request(a, head, body))
+}
+
+priv fn refused_by(address: str, why: str) -> str { "${host_of(address)} refused it: ${head_of(one_line(why, 80u64), 80u64)}" }
+
+/// What came for the place `at` of `talk` as a text.
+fn talk_text(talk: u64, at: u64) -> str needs { Native } { text_from(262144u64) { mut out => Native.talk_read(talk, at, mut out) } }
+
+priv fn hear_service(mut s: State, visible: bool) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let g = s.delivery.signing.clone()
+    let code = Native.talk_failed(g.talk, 0u64)
+    let text = if code == 0u64 { talk_text(g.talk, 0u64) } else { "" }
+    let .Some(a) = signing_account(s) else { return sign_in_failed(mut s, visible, "Fill in the client ID first") }
+    if g.step is .Asks {
+        let t = g.got.clone() ?? Tokens { access: "" }
+        t.who = one_line(json_at(text, a.who_at), 100u64)
+        return signed_in(mut s, visible, t)
+    }
+    if code > 0u64 { return sign_in_failed(mut s, visible, if code >= 300u64 { refused_by(a.tokens, "$code") } else { "Could not reach ${host_of(a.tokens)}" }) }
+    // Some say with a good answer that it is none.
+    let .Some(t) = read_tokens(text, wall_seconds()) else { return sign_in_failed(mut s, visible, refused_by(a.tokens, json_at(text, "error"))) }
+    let e = extension_of(s, g.extension) ?? Extension { id: "", name: "" }
+    if a.who.len() == 0u64 || t.who.len() > 0u64 || !may_tell(e, g.account, a.who) { return signed_in(mut s, visible, t) }
+    Native.talk_close(g.talk)
+    s.delivery.signing.talk = Native.talk_open()
+    s.delivery.signing.step = .Asks
+    Native.talk_fetch(s.delivery.signing.talk, who_request(a, t.access))
+    s.delivery.signing.got = .Some(t)
+}
+
+/// Keep what there is now, and go on where it was asked for.
+priv fn signed_in(mut s: State, visible: bool, t: Tokens) needs { Native, std.sys.Fs } {
+    let here = at_account(s)
+    let g = s.delivery.signing.clone()
+    leave_sign_in(mut s)
+    s.dirty = true
+    if !keep_tokens(mut s, g.extension, g.account, .Some(t.clone())) { return errand_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}")) }
+    if here {
+        if !finish_extension_questions(mut s, "") {
+            s.query = ""
+            s.views += 1
+            if take_answer(mut s, "") is .Some(said) { restart_at(mut s, said) } else { restart(mut s) }
+        }
+        say(mut s, "Signed in")
+    } else if visible {
+        // The user does something else by now.
+        Native.tell(s.tongue.say("Signed in"))
+        return
+    } else if g.place is .Some(p) {
+        if p.quiet && p.setup { return Native.tell(s.tongue.say("Signed in")) }
+        come_back_to(mut s, p)
+    }
+    if !visible && !s.want_hide { s.summon = true }
+}
+
+/// Open the extension again that Bloodcast left for the browser.
+priv fn come_back_to(mut s: State, p: ExtensionPlace) {
+    update(mut s, .CloseMenu)
+    enter(mut s, .All)
+    let _ = goes_on_extending(mut s, .Enter(p.clone()))
+}
+
+/// Say why nobody is signed in, at the question for it.
+priv fn sign_in_failed(mut s: State, visible: bool, problem: str) needs { Native } {
+    let here = at_account(s)
+    let g = s.delivery.signing.clone()
+    leave_sign_in(mut s)
+    s.dirty = true
+    if visible {
+        if here { rebuild_around(mut s) }
+        return complain(mut s, problem)
+    }
+    if !here { if g.place is .Some(p) { come_back_to(mut s, ExtensionPlace { setup: true, value: g.account.clone(), ..p }) } }
+    s.notice = problem.clone()
+    s.summon = true
+}

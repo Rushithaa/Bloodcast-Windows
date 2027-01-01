@@ -1,0 +1,249 @@
+/// Upcoming Events: what the calendar of this computer has for today and the next days. Off until it is turned on, because
+/// it needs a permission. It is only ever read, when the view opens or the next event is asked for, and forgotten when the
+/// search closes.
+namespace bloodcast
+
+@derive(Eq)
+pub struct Event {
+    /// In seconds, as every other time.
+    pub start: i64
+    pub end: i64
+    pub all_day: bool = false
+    pub title: str
+    pub place: str = ""
+    /// Where its call is, or `""`.
+    pub call: str = ""
+    /// What opens it in the calendar.
+    pub show: str
+}
+
+/// What macOS says about reading the calendar.
+@derive(Copy, Eq)
+pub enum CalendarRight {
+    Unknown
+    Allowed
+    /// It was never asked.
+    Unasked
+    Refused
+    /// Nothing on this computer has a calendar to read.
+    Missing
+}
+
+pub struct Events {
+    pub all: Vec<Event> = []
+    pub may: CalendarRight = .Unknown
+    pub read: bool = false
+    /// It is being read, and since when it is known, in nanoseconds.
+    pub asked: bool = false
+    pub at: u64 = 0
+}
+
+/// Today and so many days after it.
+priv const EVENT_DAYS: u64 = 7
+priv const MOST_EVENTS_TOLD: u64 = 2097152
+/// While the view stays open it is read again this often, and looked whether that is allowed by now.
+priv const READ_AGAIN_NS: u64 = 60000000000
+priv const ASK_AGAIN_NS: u64 = 1000000000
+/// What began so long ago is still the next one: whoever asks is late for it.
+priv const LATE_S: i64 = 900
+/// How soon the time that is left says more than the time of day.
+priv const SOON_S: i64 = 3600
+/// The number of the permission in `Native.allow`'s action.
+pub const ALLOW_CALENDAR: u64 = 5
+
+priv const NEXT_WORDS: str = "next event|next meeting|next appointment|next call|my next event|my next meeting|my next appointment|my next call|when is my next event|when is my next meeting|when is my next appointment|upcoming event|upcoming meeting"
+
+/// Sites where people meet: where a link to one of their calls starts, without the scheme and what comes before the site.
+priv const CALLS: str = "zoom.us/j/|zoom.us/my/|zoom.us/w/|zoom.us/s/|zoomgov.com/j/|meet.google.com/|teams.microsoft.com/l/meetup-join/|teams.microsoft.com/meet/|teams.live.com/meet/|webex.com/|facetime.apple.com/join|whereby.com/|meet.jit.si/|gotomeeting.com/join/|meet.goto.com/|chime.aws/|bluejeans.com/|skype.com/|slack.com/huddle/|discord.gg/|discord.com/channels/|v.ringcentral.com/join/|meet.proton.me/|vc.larksuite.com/j/|meeting.tencent.com/"
+
+/// Whether `link` leads to a call.
+priv fn is_call(link: str) -> bool {
+    let bare = std.text.ascii_lower_str(std.text.strip_prefix(link, "https://") ?? "")
+    if bare.len() == 0u64 { return false }
+    for c in CALLS.split("|") {
+        let at = bare.find(c) ?? continue
+        // Only its site may stand before it: us02web.zoom.us, and not a page that has it somewhere.
+        let before = bare[0u64..at]
+        if at == 0u64 || (before.ends_with(".") && !before.contains("/") && !before.contains("?") && !before.contains("@")) { return bare.len() > c.len() || c.ends_with("join") }
+    }
+    false
+}
+
+/// The first link to a call in what an event says of itself, or `""`.
+pub fn call_in(words: str) -> str {
+    let from: u64 = 0
+    loop {
+        let at = words.find_from("https://", from) ?? return ""
+        let end = at
+        while end < words.len() && !ends_link(words.byte(end)) { end += 1u64 }
+        let link = words[at..end].clone()
+        while link.len() > 0u64 && among(link[link.floor_char_boundary(link.len() - 1u64)..], ".|,|;|:|!|?|)|]|'") { link = link[0u64..link.len() - 1u64].clone() }
+        if is_call(link) && is_link(link) { return link }
+        from = at + 8u64
+    }
+}
+
+/// A space, a quote or a bracket: notes may be written as a page of the web.
+priv fn ends_link(b: u8) -> bool { b <= 32u8 || b == 34u8 || b == 60u8 || b == 62u8 || b == 92u8 || b == 124u8 }
+
+/// Lines of start, end, whether it takes all day, what shows it, title, place, and all else that may have a link.
+pub fn read_events(told: str) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for line in told.lines() {
+        let p = line.split("\t")
+        if p.len() != 7u64 { continue }
+        let .Some(start) = whole_number(p[0]) else { continue }
+        let .Some(end) = whole_number(p[1]) else { continue }
+        if end < start || out.any(|e| e.start == start && e.show == p[3]) { continue }
+        let place = one_line(p[5], 80u64)
+        let call = call_in("${p[5]} ${p[6]}")
+        let title = one_line(p[4], 200u64)
+        out.push(Event { start, end, all_day: p[2] == "1", title, place: if place.contains("://") { "" } else { place }, call, show: p[3].clone() })
+    }
+    // What takes all day goes on top of its day.
+    out.sort_by { a, b => if a.start != b.start { a.start.cmp(b.start) } else if a.all_day != b.all_day { if a.all_day { .Less } else { .Greater } } else { a.end.cmp(b.end) } }
+    out
+}
+
+/// Whether `typed` asks what comes next.
+pub fn asks_next(typed: str) -> bool { among(lower_word(typed.trim().replace("?", "").replace("'s", " is")), NEXT_WORDS) }
+
+/// Whether what is on screen needs the calendar.
+priv fn wants_events(s: State) -> bool { s.prefs.calendar && (s.mode is .Events || (s.mode is .All && !is_busy(s) && asks_next(s.asked))) }
+
+/// Whether it is still to come.
+pub fn events_pending(s: State) -> bool { wants_events(s) && !s.events.read && (s.events.may is .Unknown | .Allowed) }
+
+fn poll_events(mut s: State, visible: bool) needs { Native, std.sys.Clock } {
+    if !visible || !wants_events(s) {
+        if s.events.asked { Native.events_drop() }
+        if !visible && !(s.events.may is .Unknown) || s.events.asked { s.events = Events {} }
+        return
+    }
+    let now = std.sys.Clock.now()
+    if s.events.asked {
+        let nothing: Vec<u8> = []
+        let n = Native.events(mut nothing)
+        if n == STILL_READING { return }
+        if n == NO_CALENDAR { return take_events(mut s, .Missing, [], now) }
+        return take_events(mut s, .Allowed, read_events(if n > 0u64 && n <= MOST_EVENTS_TOLD { text_from(n) { mut out => Native.events(mut out) } } else { "" }), now)
+    }
+    let known = s.events.may
+    if !(known is .Unknown) && now - s.events.at < (if known is .Allowed | .Missing { READ_AGAIN_NS } else { ASK_AGAIN_NS }) { return }
+    if s.sandbox { return take_events(mut s, .Allowed, made_up_events(s.now), now) }
+    match Native.events_right() {
+        1 => {
+            s.events.asked = true
+            Native.events_read(EVENT_DAYS)
+        }
+        0 => settle_right(mut s, .Unasked, now)
+        _ => settle_right(mut s, .Refused, now)
+    }
+}
+
+/// What `Native.events` returns instead of a length.
+priv const STILL_READING: u64 = 18446744073709551615
+priv const NO_CALENDAR: u64 = 18446744073709551614
+
+priv fn settle_right(mut s: State, may: CalendarRight, now: u64) {
+    if s.events.may == may { s.events.at = now } else { take_events(mut s, may, [], now) }
+}
+
+pub fn take_events(mut s: State, may: CalendarRight, move all: Vec<Event>, now: u64) {
+    s.events = Events { all, may, read: true, at: now }
+    s.dirty = true
+    rebuild_around(mut s)
+}
+
+/// Both times of an event, the way the system writes them.
+priv fn span_text(s: State, e: Event) -> str {
+    if e.all_day { return s.tongue.say("All day") }
+    let from = s.tongue.say(time_of_day(s, e.start))
+    if e.end == e.start { from } else { "$from – ${s.tongue.say(time_of_day(s, e.end))}" }
+}
+
+/// The time of `e`, before it how soon that is, or that it goes on now.
+priv fn when_text(s: State, e: Event) -> str {
+    let span = span_text(s, e)
+    if e.all_day { return span }
+    let left = e.start - s.now
+    if left <= 0 { return "${s.tongue.say("Now")}  ·  $span" }
+    if left > SOON_S { return span }
+    "${s.tongue.say(if left > SOON_S - 60 { "in 1 hour" } else if left <= 60 { "in 1 minute" } else { "in ${(left + 59) / 60} minutes" })}  ·  $span"
+}
+
+/// What the list calls the day of `e`. What began before today is listed today.
+priv fn day_heading(s: State, e: Event) -> str {
+    let m = moment_of(s)
+    let day = day_at(e.start, m)
+    let away = day - day_at(s.now, m)
+    if away <= 0 { "Today" } else if away == 1 { "Tomorrow" } else { weekday_name(day) }
+}
+
+priv fn event_row(s: State, e: Event, at: u64, note: str) -> ResultItem {
+    ResultItem { kind: .Event, title: if e.title.len() > 0u64 { e.title.clone() } else { s.tongue.say("Untitled") }, note: note.clone(), payload: if e.call.len() > 0u64 { "video" } else { "calendar" }, action: .Open(e.show.clone()), source: at }
+}
+
+/// Without them, the one row that says how to get them, if there is one.
+priv fn events_help(s: State) -> Option<ResultItem> {
+    if !s.prefs.calendar { return .Some(ResultItem { kind: .Command, title: "Turn On Upcoming Events", note: "Reads your calendar, and only when you look", payload: "sliders", action: .OpenPage(.Search), section: "Settings" }) }
+    if s.events.may is .Unasked | .Refused { return .Some(ResultItem { kind: .Command, title: "Allow Bloodcast to Read Your Calendar", payload: "lock", action: .Allow(ALLOW_CALENDAR), section: "macOS wants your permission for this first" }) }
+    .None
+}
+
+/// The rows of the view.
+pub fn add_events(mut out: Vec<ResultItem>, s: State, f: Search) {
+    if events_help(s) is .Some(r) { add(mut out, r); return }
+    for i in 0..s.events.all.len() {
+        let e = s.events.all[i]
+        if e.end <= s.now && e.start < s.now { continue }
+        let day = day_heading(s, e)
+        // Whoever wants to know what is on tomorrow types that.
+        let .Some(score) = rank(f, fit_score(f, s, e.title, "${e.title} ${e.place} $day ${s.tongue.say(day)}"), 0, "") else { continue }
+        // The days stay in their order, whatever fits best.
+        add(mut out, ResultItem { score: if f.q.len() > 0u64 { 0 } else { score }, section: day, ..event_row(s, e, i, when_text(s, e)) })
+    }
+}
+
+/// The one that comes next: what takes all day only when nothing else does.
+priv fn next_event(s: State) -> Option<u64> {
+    for all_day in [false, true] {
+        for i in 0..s.events.all.len() {
+            let e = s.events.all[i]
+            if e.all_day == all_day && e.end >= s.now && (all_day || e.start > s.now - LATE_S) { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// Answer `next event` in the search.
+pub fn add_next_event(mut out: Vec<ResultItem>, s: State, asked: str, score: i64) {
+    if !asks_next(asked) || events_pending(s) { return }
+    if events_help(s) is .Some(r) {
+        out.push(ResultItem { score, ..r })
+        return
+    }
+    if next_event(s) is .Some(at) {
+        let e = s.events.all[at]
+        let day = day_heading(s, e)
+        out.push(ResultItem { score, ..event_row(s, e, at, if day == "Today" { when_text(s, e) } else { "${s.tongue.say(day)}  ·  ${when_text(s, e)}" }) })
+        return
+    }
+    out.push(ResultItem { kind: .Command, title: if s.events.may is .Missing { "No Calendar Found" } else { "Nothing in the Next 7 Days" }, payload: "calendar", action: .Go(.Events), score })
+}
+
+pub fn event_of(s: State, item: ResultItem) -> Option<Event> { if item.kind is .Event { s.events.all.get_cloned(item.source) } else { .None } }
+
+pub fn made_up_events(now: i64) -> Vec<Event> {
+    let out: Vec<Event> = []
+    let hour = now - now % 3600
+    let some: Vec<(i64, i64, bool, str, str, str)> = [
+        (now - now % 86400, 1440, true, "Ada’s birthday", "", "")
+        (now + 1500, 30, false, "Design review", "", "https://meet.google.com/abc-defg-hij")
+        (hour + 5 * 3600, 60, false, "Dentist", "12 Garden Street", "")
+        (hour + 26 * 3600, 45, false, "Call with the bank", "", "https://us02web.zoom.us/j/123456789")
+        (hour + 50 * 3600, 120, false, "Dinner with Sam", "Corner Kitchen", "")
+    ]
+    for (from, minutes, all_day, title, place, call) in some { out.push(Event { start: from, end: from + minutes * 60, all_day, title: title.clone(), place: place.clone(), call: call.clone(), show: "https://calendar.example.com" }) }
+    out
+}

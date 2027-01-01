@@ -1,0 +1,32 @@
+/// What the search and its views look up elsewhere: each asks once it is needed, and takes the answer when it is there.
+namespace bloodcast
+
+fn poll_sources(mut s: State, visible: bool) needs { Native, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random } {
+    poll_files(mut s, visible)
+    poll_windows(mut s, visible)
+    poll_bookmarks(mut s, visible)
+    poll_events(mut s, visible)
+    poll_projects(mut s, visible)
+    poll_notes(mut s, visible)
+    poll_reading(mut s)
+    poll_extension(mut s, visible)
+    poll_sign_in(mut s, visible)
+    poll_mark(mut s)
+    poll_market(mut s, visible)
+    poll_offers(mut s, visible, std.sys.Clock.now())
+    if !s.sandbox { mind_waiting(mut s, visible, std.sys.Clock.now()) }
+    mind_return(mut s, std.sys.Clock.now())
+    poll_hosts(mut s, visible)
+    poll_meaning(mut s)
+    poll_places(mut s)
+    poll_far_apps(mut s)
+    poll_processes(mut s, visible)
+    poll_chance(mut s)
+    poll_machine(mut s)
+    poll_awake(mut s, wall_seconds())
+    poll_sound(s)
+    poll_sounds(mut s, visible)
+    let _ = poll_timers(mut s, wall_seconds(), visible)
+    follow_zone(mut s, wall_seconds())
+    poll_app_menus(mut s, visible)
+}

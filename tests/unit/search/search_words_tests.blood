@@ -1,0 +1,68 @@
+namespace bloodcast
+
+priv const READ: str = "- bao dai ding fu ka kai lan le qi shen shi she shu su tian wang wei xin yi yin yue zhi zhong chong"
+
+/// A few characters, as the whole table would have them.
+priv fn few() -> Pinyin {
+    let known = [("设", "she"), ("置", "zhi"), ("微", "wei"), ("信", "xin"), ("支", "zhi"), ("付", "fu"), ("宝", "bao"), ("音", "yin"), ("乐", "le"), ("重", "zhong"), ("启", "qi")]
+    let names = READ.split(" ")
+    let at = [33u8 for i in 0..41984u64]
+    for k in known {
+        for c in k.0.chars() {
+            let n = names.find_index(|x| x == k.1) ?? 0u64
+            at[2u64 * (c - 0x4E00u32).to_u64() + 1u64] = 33u8 + n.to_u8()
+        }
+    }
+    let codes = ""
+    for b in at { std.text.push_scalar(mut codes, b.to_u32()) }
+    pinyin_of("$READ\n$codes\n乐yue 重chong\n")
+}
+
+test "Chinese names are found by how they are read" {
+    let p = few()
+    assert p.is_known() && has_chinese("Q音乐") && !has_chinese("Müsli на か")
+    let whole = pinyin_score(p, "shezhi", "设置")
+    assert whole > 700 && pinyin_score(p, "sz", "设置") > 700 && pinyin_score(p, "she zhi", "设置") == whole
+    assert pinyin_score(p, "shez", "设置") > 700 && pinyin_score(p, "szhi", "设置") > 700 && pinyin_score(p, "zhi", "设置") > 600
+    assert pinyin_score(p, "hezhi", "设置") == -1 && pinyin_score(p, "s", "设置") == -1 && pinyin_score(p, "szx", "设置") == -1
+    // Those that are read in more than one way, and words in between.
+    assert pinyin_score(p, "qqyinyue", "QQ音乐") > 700 && pinyin_score(p, "yinle", "QQ音乐") > 600 && pinyin_score(p, "yy", "QQ音乐") > 600
+    assert pinyin_score(p, "chongqi", "重启") > 700 && pinyin_score(p, "weixin", "微信") > 700
+    assert pinyin_score(Pinyin {}, "weixin", "微信") == -1 && pinyin_score(p, "mail", "Mail") == -1
+}
+
+test "names in other scripts are found as people type them" {
+    assert score("настр", "Настройки") > 800 && score("НАСТРОЙКИ", "Настройки") == 1000 && score("зеленый", "Зелёный") == 1000
+    assert score("ρυθμισεις", "Ρυθμίσεις") == 1000 && score("ΡΥΘΜΙΣΕΙΣ", "Ρυθμίσεις") == 1000
+    assert score("cai dat", "Cài đặt") == 1000 && score("ÉCRAN", "Verrouiller l’écran") > 500 && score("uberall", "Überall") == 1000
+    assert score("الاعدادات", "الإعدادات") == 1000 && score("الرسايل", "الرسائل") == 1000 && score("العايله", "العائلة") == 1000 && score("القوايم", "القوائم") == 1000
+    assert score("फिल्में", "फ़िल्में") == 1000 && score("घडी", "घड़ी") == 1000 && score("दस्तावेज", "दस्तावेज़") == 1000
+    assert score("โนต", "โน้ต") == 1000 && score("เมาส", "เมาส์") == 1000 && score("การตังคาระบบ", "การตั้งค่าระบบ") == 1000
+    assert score("设置", "系统设置") > 500 && score("定", "システム設定") > 500 && score("ค่า", "การตั้งค่า") > 500
+    // First letters, but nothing out of half a letter.
+    assert score("нс", "Новая Схема") == 750 && score("нк", "Настройки") == -1 && score("件文", "文件") == -1 && score("аб", "Вгде") == -1
+}
+
+test "commands are found in the user's language and in English" {
+    let s = State {}
+    s.system = [SystemEntry { name: "Lock Screen", command: LOCK_COMMAND, symbol: "lock" }]
+    s.tongue = tongue_of("zh-Hans", "0\tLock Screen\n0\tClipboard History\n0\tDownloads", "简体中文\t0\t0\t0\t0\n锁定屏幕\n剪贴板历史记录\n下载") ?? Tongue {}
+    s.prefs.files = true
+    s.folders = [AppEntry { name: "Downloads", path: "/Users/me/Downloads" }]
+    for typed in ["锁定", "屏幕", "lock sc"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results.len() > 0u64 && s.results[0].title == "Lock Screen"
+        assert said_title(s, s.results[0]) == "锁定屏幕"
+    }
+    update(mut s, .SetQuery("剪贴"))
+    assert s.results[0].title == "Clipboard History"
+    update(mut s, .SetQuery("下载"))
+    assert s.results.any(|r| r.key == "dir:/Users/me/Downloads" && said_title(s, r) == "下载")
+}
+
+
+test "a damaged pinyin file is no reading rather than a trap" {
+    let codes = " ".repeat(41984u64)
+    let p = pinyin_of("a b\n$codes\n")
+    assert pinyin_score(p, "ab", "一") == -1 && pinyin_score(p, "ab", "丁") == -1
+}

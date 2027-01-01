@@ -1,0 +1,114 @@
+namespace bloodcast
+
+/// Noon on some day.
+priv const SOME_NOON: i64 = 20000 * 86400 + 43200
+
+priv const WATCHER: str = "name Watcher\nneeds internet api.example.org\nneeds internet {typed}\nneeds clipboard\nneeds folder ~/Notes\nneeds folder ~/Pictures save\nneeds app Music\nneeds app Notes\nneeds tool git\ncommand look Look\nevery 15\n"
+
+priv fn watching() -> State {
+    let s = State { home: "/Users/jo", own_dir: "/Users/jo/.bloodcast", now: SOME_NOON }
+    s.extensions = [read_extension("watcher", WATCHER) ?? Extension { id: "", name: "" }]
+    s
+}
+
+/// What was counted, with a `!` before what was refused.
+priv fn counted_uses(s: State) -> Vec<str> { ["${if u.used.refused { "!" } else { "" }}${u.used.what} ${this_week(u.used, s.now)}" for u in s.uses] }
+
+test "how often is counted by the day, and a week later it is over" {
+    let all: Vec<Used> = []
+    for (at, n) in [(SOME_NOON, 2u64), (SOME_NOON + 86400, 3u64), (SOME_NOON - 86400, 1u64)] { add_use(mut all, Used { what: "clipboard", last: at, days: [n] }) }
+    assert all.len() == 1u64 && all[0].last == SOME_NOON + 86400 && this_week(all[0], SOME_NOON + 86400) == 6u64
+    assert this_week(all[0], SOME_NOON + 5 * 86400) == 6u64 && this_week(all[0], SOME_NOON + 6 * 86400) == 5u64 && this_week(all[0], SOME_NOON + 7 * 86400) == 3u64 && this_week(all[0], SOME_NOON + 8 * 86400) == 0u64
+    assert use_words(all, "clipboard", false, SOME_NOON + 86400 + 180) == "3 minutes ago  ·  6 times this week" && use_words(all, "clipboard", false, SOME_NOON + 20 * 86400) == "19 days ago"
+    assert use_words(all, "clipboard", true, SOME_NOON) == "" && use_words(all, "selection", false, SOME_NOON) == ""
+}
+
+test "what an extension did is noted by the line that allows it, never by what it asked" {
+    let s = watching()
+    let e = s.extensions[0].clone()
+    for text in ["fetch https://api.example.org/me?token=hidden\n", "fetch https://api.example.org/other\n", "run git\narg secret-branch\n", "script tell application \"Music\" to play track \"private\"\n"] { note_allowed(mut s, e, read_wants(text)[0]) }
+    note_allowed(mut s, e, read_wants("fetch https://api.example.org/a.jpg\nsave a.jpg\ninto ~/Pictures\n")[0])
+    // Which address it was that the user typed is not kept.
+    note_allowed(mut s, e, read_wants("fetch https://my-bank.example/\n")[0])
+    assert counted_uses(s) == ["internet api.example.org 3", "tool git 1", "app Music 1", "folder ~/Pictures save 1", "internet {typed} 1"] || counted_uses(s) == ["internet api.example.org 3", "tool git 1", "app Music 1", "internet {typed} 1", "folder ~/Pictures save 1"]
+    // An app that it never named is stopped by the lock of the script.
+    note_allowed(mut s, e, read_wants("script tell application \"Mail\" to quit\n")[0])
+    assert s.uses.any(|u| u.used.refused && u.used.what == "app Mail")
+}
+
+test "a program that starts for each letter used its folder once" {
+    let s = watching()
+    let e = s.extensions[0].clone()
+    for i in 0..5 {
+        note_start(mut s, e, Thinking { given: "clipboard \"private\"\n" })
+        s.now += 2
+    }
+    assert counted_uses(s) == ["clipboard 1", "folder ~/Notes 1"]
+    s.now += 100
+    note_start(mut s, e, Thinking { rests: true, given: "every yes\n" })
+    assert counted_uses(s) == ["clipboard 1", "folder ~/Notes 2", "@every 1"]
+}
+
+test "what was refused is told by a name that says nothing of the user" {
+    let e = read_extension("a", "name A\nneeds internet a.example\nneeds tool git\ncommand a A\n") ?? Extension { id: "", name: "" }
+    let all: Vec<(str, str)> = [("fetch https://what-i-typed.evil.example/my/words?q=1\n", "internet evil.example"), ("fetch https://x.co.uk/\n", "internet x.co.uk"), ("fetch https://a.b.co.uk/\n", "internet b.co.uk"), ("fetch http://192.168.1.7:80/a\n", "internet 192.168.1.7"), ("run curl\narg https://x\n", "tool curl"), ("script tell application \"Mail\" to quit\n", "app Mail"), ("script do shell script \"rm\"\n", ""),
+        // It may have these. That one was not asked for in a way that works is another matter.
+        ("fetch https://a.example/\nmethod NONSENSE\n", ""), ("run git\n", ""), ("run ../../x y\"z\n", "")]
+    for (text, what) in all { for w in read_wants(text) { assert lacking(e, w) == what } }
+    // Where addresses are typed, the site could be the user's own.
+    assert lacking(watching().extensions[0], read_wants("fetch https://my-bank.example/\n")[0]) == ""
+}
+
+test "an extension that asks for new names again and again fills nothing" {
+    let s = watching()
+    for i in 0..300 { count_use(mut s, "watcher", "internet a$i.example", true, false) }
+    assert s.uses.len() == 20u64
+    let many: Vec<Used> = [Used { what: "internet ${"b".repeat(50u64)}$i.example", refused: true, last: SOME_NOON - i.to_i64(), days: [1u64, 2u64, 3u64, 4u64, 5u64, 6u64, 7u64] } for i in 0u64..300u64]
+    let text = used_text(many, s.extensions[0], SOME_NOON)
+    assert text.len() < 4097u64 && text.lines().len() == 20u64 && read_used(text).len() == 20u64 && read_used(text)[0] == many[0]
+}
+
+test "the file is written while it rests, and says the same when it is read" {
+    provide { std.sys.MemFs } {
+        let s = watching()
+        let folder = "/Users/jo/.bloodcast/extensions/watcher"
+        let _ = try std.sys.Fs.make_dir_all(folder)
+        let _ = try std.sys.write_text("$folder/about.txt", WATCHER)
+        count_use(mut s, "watcher", "clipboard", false, false)
+        count_use(mut s, "watcher", "internet evil.example", true, false)
+        count_use(mut s, "gone", "clipboard", false, false)
+        assert !may_rest(s)
+        // A newer one is on its way into that folder.
+        s.market.work = .Install
+        save_uses(mut s)
+        assert load_text("$folder/used.txt") == "" && s.uses.len() == 3u64
+        s.market.work = .Idle
+        save_uses(mut s)
+        assert s.uses.len() == 0u64 && may_rest(s) && !(std.sys.Fs.exists("/Users/jo/.bloodcast/extensions/gone") ?? true)
+        count_use(mut s, "watcher", "clipboard", false, false)
+        save_uses(mut s)
+        let known = read_used(load_text("$folder/used.txt"))
+        assert known.len() == 2u64 && use_words(known, "clipboard", false, SOME_NOON) == "just now  ·  2 times this week" && use_words(known, "internet evil.example", true, SOME_NOON) == "just now  ·  once this week"
+        // What it may not do any more is no line of it, and what was refused is forgotten in time.
+        let less = Extension { needs: ["selection"], ..s.extensions[0].clone() }
+        assert used_text(known, less, SOME_NOON).lines().len() == 1u64 && used_text(known, less, SOME_NOON + 31 * 86400) == ""
+    }
+}
+
+test "a file that somebody wrote nonsense into is read without harm" {
+    for bad in ["", "x", "1 1 used", "1 1 maybe clipboard", "x 1 used clipboard", "1 1,1,1,1,1,1,1,1 used clipboard", "1 99999999999 used clipboard", "x".repeat(5000u64)] { assert read_used(bad).len() == 0u64 }
+    assert read_used("99999999999999999 1 used clipboard").len() == 1u64 && this_week(read_used("99999999999999999 1 used clipboard")[0], SOME_NOON) == 0u64
+}
+
+test "the view of what it may use says what it did, and what it tried" {
+    let s = watching()
+    s.extensions[0].alone = true
+    update(mut s, .SetQuery("Look"))
+    update(mut s, .OpenActions)
+    update(mut s, .Pick(s.menu.items.find_index(|i| i.label == "Permissions") ?? 99u64))
+    assert s.asking.shows && s.results.all(|r| !r.note.contains("ago"))
+    show_uses(mut s, [Used { what: "internet api.example.org", last: SOME_NOON - 180, days: [12u64] }, Used { what: "clipboard", last: SOME_NOON - 7200, days: [1u64] }, Used { what: "@every", last: SOME_NOON - 600, days: [40u64] }, Used { what: "internet evil.example", refused: true, last: SOME_NOON - 60, days: [1u64] }])
+    let shown = [(r.title.clone(), r.note.clone(), r.section.clone()) for r in s.results if r.note.contains("ago")]
+    assert shown == [("Run in the Background", "10 minutes ago  ·  40 times this week", "Permissions"), ("api.example.org", "Contact website  ·  3 minutes ago  ·  12 times this week", "Permissions"), ("Read the clipboard", "2 hours ago  ·  once this week", "Permissions"), ("evil.example", "Contact website  ·  1 minute ago  ·  once this week", "Not Allowed")]
+    assert s.results.all(|r| r.action is .None)
+}

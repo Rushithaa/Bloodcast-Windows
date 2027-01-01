@@ -1,0 +1,898 @@
+/// Questions in German, French and Spanish, with and without marks, and the English ones that they are answered as.
+namespace bloodcast
+
+/// What is read in the language `code` other than each line of `pairs` says.
+priv fn misread(code: str, pairs: str) -> str {
+    let app = State { tongue: Tongue { code: code.clone() } }
+    learn_speeches(mut app)
+    let wrong = ""
+    for line in pairs.trim().split("\n") {
+        let at = line.find(" = ") ?? continue
+        let typed = line[0u64..at].clone()
+        let want = line[at + 3u64..].clone()
+        let without = plain(typed)
+        let ways: Vec<str> = [typed.clone()]
+        if without != typed { ways.push(without) }
+        for q in ways {
+            let got = as_asked(app, q)
+            let ok = if want == "none" { got == q } else { plain(got) == plain(want) }
+            if !ok { wrong.push("$q: $got, not $want\n") }
+        }
+    }
+    wrong
+}
+
+/// What is taken for a question in the language `code` and is none.
+priv fn taken_for(code: str, all: Vec<str>) -> str {
+    let s = speech_of(code, speech_text(code))
+    let taken = ""
+    for q in all { if asked_in_speech(s, q) is .Some(to) { if to != q { taken.push("$q: $to\n") } } }
+    taken
+}
+
+test "questions in German" {
+    assert misread("de", """
+was ist der 9. november 1989 für ein tag = what day is november 9 1989
+auf welchen tag fällt der 1. mai = what day is may 1
+timer 5 minuten = timer 5 minutes
+timer für 10 minuten = timer 10 minutes
+stell einen timer auf 20 minuten = timer 20 minutes
+10-minuten-timer = timer 10 minutes
+timer 5 min tee = timer 5 minutes for tee
+timer nudeln 8 minuten = timer 8 minutes for nudeln
+timer eine halbe stunde = timer 30 minutes
+timer anderthalb stunden = timer 1.5 hours
+timer 1 stunde 30 minuten = timer 1 hours 30 minutes
+timer zweieinhalb minuten = timer 2.5 minutes
+timer fünfunddreißig sekunden = timer 35 seconds
+eieruhr 6 minuten = timer 6 minutes
+stoppuhr = stopwatch
+timer stoppen = stop timer
+wecker 7:30 = alarm at 7:30
+wecker um halb acht = alarm at 7:30
+wecker um viertel nach sieben = alarm at 7:15
+wecker um zehn vor acht = alarm at 7:50
+wecker auf 6 uhr morgens = alarm at 6am
+wecker 7 uhr montags = alarm at 7 every monday
+wecker um 7 jeden tag = alarm at 7 every day
+wecker um 7 von montag bis freitag = alarm at 7 every monday to friday
+wecker morgen früh um 6 = alarm tomorrow at 6am
+weck mich um 8 = alarm at 8
+erinnere mich um 18 uhr an milch = remind me at 18 about milch
+erinnere mich morgen um 9 daran, Mama anzurufen = remind me tomorrow at 9 about Mama anzurufen
+erinnere mich an den Termin morgen um 14 uhr = remind me tomorrow at 14 about Termin
+erinnere mich in 10 minuten = remind me in 10 minutes
+erinnere mich in 2 stunden an die Wäsche = remind me in 2 hours about Wäsche
+erinnere mich jeden montag um 9 an den Müll = remind me at 9 every monday about Müll
+erinnere mich heute abend an Wäsche = remind me today at 6pm about Wäsche
+erinnere mich morgen an das meeting um 14 uhr = remind me tomorrow at 14 about meeting
+erinnere mich am 24. dezember um 10 an Geschenke = remind me december 24 at 10 about Geschenke
+tage bis weihnachten = days until christmas
+wie viele tage bis weihnachten = days until christmas
+wie viele tage sind es noch bis ostern = days until easter
+wie lange noch bis silvester = days until new years eve
+wie lange noch bis 17 uhr = time until 17
+wochen bis 1. juni = weeks until june 1
+wann ist ostern 2027 = when is easter 2027
+wann ist pfingsten = when is pentecost
+welcher tag ist heute = today
+heute in 10 tagen = in 10 days
+in 3 wochen = in 3 weeks
+vor 2 wochen = 2 weeks ago
+morgen + 10 tage = tomorrow + 10 days
+1. märz 2027 = march 1 2027
+welcher wochentag war der 9. november 1989 = what day is november 9 1989
+nächsten freitag = next friday
+tage zwischen 1. märz und 1. juni = days between march 1 and june 1
+kw 12 = week 12
+welche kw = what week is it
+in welcher woche ist der 1. mai = what week is may 1
+welche kalenderwoche hat der 1. mai = what week is may 1
+ist 2028 ein schaltjahr = is 2028 a leap year
+wie spät ist es = time now
+wie spät ist es in tokio = time in tokyo
+uhrzeit new york = time in new york
+zeitunterschied berlin und new york = time difference between berlin and new york
+von 9:00 bis 17:30 = 9:00 to 17:30
+alter geboren 12. mai 1990 = age may 12 1990
+20% von 50 = 20% of 50
+20 prozent von 80 = 20% of 80
+19% mwst auf 100 = 19% vat of 100
+100 + 19% mwst = 100 + 19% vat
+wurzel aus 16 = square root of 16
+50 mal 3 = 50 * 3
+100 geteilt durch 4 = 100 / 4
+wie viel prozent sind 20 von 80 = 20 is what percent of 80
+100 euro in dollar = 100 eur in usd
+100€ in dollar = 100 € in usd
+50 dollar in euro = 50 usd in eur
+wie viel sind 100 dollar in euro = 100 usd in eur
+1000 yen in euro = 1000 jpy in eur
+euro in dollar = eur in usd
+5 km in meilen = 5 km in miles
+70 kilo in pfund = 70 kg in pounds
+wie viel sind 5 meilen in kilometer = 5 miles in km
+30 grad in fahrenheit = 30 celsius in fahrenheit
+100 ps in kw = 100 PS in kw
+2 stunden in minuten = 2 hours in minutes
+10 zoll in cm = 10 inches in cm
+2 millionen euro in dollar = 2 million eur in usd
+lautstärke 30 = volume 30
+lautstärke auf 50% = volume 50
+lauter = volume up
+leiser = volume down
+ton aus = mute
+wlan aus = turn off wifi
+schalte bluetooth ein = turn on bluetooth
+wlan ausschalten = turn off wifi
+dunkelmodus an = turn on dark mode
+dunkelmodus = dark mode
+herunterfahren = shut down
+neustart = restart
+ruhezustand = sleep
+bildschirm sperren = lock screen
+papierkorb leeren = empty trash
+rechner = calculator
+systemeinstellungen = system settings
+einstellungen ton = sound settings
+öffne safari = open safari
+safari beenden = quit safari
+beende mail = quit mail
+schließe safari = quit safari
+fenster links = left half
+vollbild = toggle full screen
+übersetze hallo ins englische = translate hallo to english
+was heißt danke auf spanisch = translate danke to spanish
+was bedeutet serendipity = define serendipity
+suche katzen auf youtube = youtube katzen
+wetter = weather
+wetter berlin = weather berlin
+notiz milch kaufen = note milch kaufen
+neues passwort = new password
+passwort mit 20 zeichen = password 20
+münze werfen = flip a coin
+laufzeit = uptime
+port 3000 beenden = kill port 3000
+kleinschreibung hallo = lowercase hallo
+würfeln = roll dice
+zufallszahl zwischen 1 und 100 = random number 1 to 100
+akku = battery
+speicherplatz = disk space
+meine ip = my ip
+herz = emoji heart
+emoji feuer = emoji fire
+flagge deutschland = flag germany
+wach bleiben 2 stunden = keep awake for 2 hours
+beende port 3000 = kill port 3000
+hallo in großbuchstaben = uppercase hallo
+255 in hexadezimal = 255 in hex
+zeige versteckte dateien = show hidden files
+nächster termin = next event
+heute = today
+morgen = tomorrow
+timer 10m = timer 10 minutes
+wecker um 5 vor halb acht = alarm at 7:25
+wecker um zehn nach halb acht = alarm at 7:40
+erinnere mich daran, um 17 uhr den Müll rauszubringen = remind me at 17 about den Müll rauszubringen
+denk dran milch zu kaufen = remind me about milch zu kaufen
+wie viele stunden bis mitternacht = hours until 12am
+wie viele tage hat februar 2028 = days in february 2028
+trinkgeld 10% auf 45 = 10% tip on 45
+50 geteilt durch 3 personen = split 50 between 3 people
+kurs dollar euro = 1 usd in eur
+dollarkurs = 1 usd in eur
+öffne die einstellungen = system settings
+öffne wlan einstellungen = wifi settings
+alarm milch um 18 uhr = alarm at 18 for milch
+wecker 7 uhr sport = alarm at 7 for sport
+stell den wecker auf 6:45 = alarm at 6:45
+wecker für morgen um 7 uhr = alarm tomorrow at 7
+wecker übermorgen um 9 = alarm in 2 days at 9
+alarm in 20 minuten = alarm in 20 minutes
+wecke mich in 30 minuten = alarm in 30 minutes
+5 minuten timer = timer 5 minutes
+starte einen 5 minuten timer = timer 5 minutes
+timer pizza 12 min = timer 12 minutes for pizza
+countdown 10 minuten = timer 10 minutes
+erinnere mich nächsten montag an die steuer = remind me next monday about steuer
+erinnere mich in einer stunde = remind me in 1 hours
+erinnere mich in einer woche an arzt = remind me in 1 weeks about arzt
+wie viele wochen bis ostern = weeks until easter
+wann ist muttertag = when is mothers day
+wann beginnt der fruehling = when is spring
+wann beginnt der sommer = when is summer
+wann ist nikolaus = when is december 6
+wann ist heiligabend = when is christmas eve
+welcher tag ist der 24.12.2027 = what day is december 24 2027
+was für ein tag war der 3. oktober 1990 = what day is october 3 1990
+welches datum ist in 90 tagen = in 90 days
+welcher tag war vor 100 tagen = 100 days ago
+wie alt ist jemand geboren 1.1.2000 = age january 1 2000
+freitag in einer woche = next friday
+wie viele arbeitstage bis ostern = business days until easter
+wie spät ist es gerade in los angeles = time in los angeles
+wie viel uhr ist es in sydney = time in sydney
+wie spät ist es in der türkei = time in turkey
+9 uhr new york in berlin = 9:00 new york in berlin
+wie viel ist 15% von 230 = 15% of 230
+was sind 19 prozent von 250 = 19% of 250
+240 plus 19 prozent = 240 + 19%
+100 minus 20% = 100 - 20%
+5 hoch 3 = 5 ^ 3
+quadratwurzel von 144 = square root of 144
+3/4 von 200 = 3/4 of 200
+ein drittel von 90 = a third of 90
+200 euro mit 10% rabatt = 200 eur less 10% discount
+100 franken in euro = 100 chf in eur
+wechselkurs euro dollar = 1 eur in usd
+180 cm in fuß = 180 cm in feet
+6 fuß in cm = 6 feet in cm
+20 qm in quadratfuß = 20 m2 in ft2
+1 liter in ml = 1 l in ml
+3 tassen in ml = 3 cups in ml
+200 g in unzen = 200 g in oz
+37,5 grad in fahrenheit = 37,5 celsius in fahrenheit
+1 meile = 1 miles
+mach das wlan aus = turn off wifi
+bluetooth aus = turn off bluetooth
+bluetooth ausschalten = turn off bluetooth
+schalte den dunkelmodus aus = turn off dark mode
+nicht stören an = turn on do not disturb
+nächster song = next track
+mach die musik lauter = volume up
+helligkeit = brightness
+bildschirm aus = sleep displays
+computer sperren = lock screen
+mac neu starten = restart
+wlan einstellungen = wifi settings
+öffne den ordner downloads = open downloads
+starte spotify = open spotify
+chrome beenden = quit chrome
+alle apps beenden = kill all
+fenster nach rechts = right half
+fenster maximieren = maximize
+suche nach rechnung = find rechnung
+finde datei vertrag = find file vertrag
+wie sagt man guten morgen auf japanisch = translate guten morgen to japanese
+übersetze "wie geht es dir" ins französische = translate "wie geht es dir" to french
+guten morgen auf englisch = translate guten morgen to english
+bedeutung von ambivalent = define ambivalent
+wetter in hamburg = weather hamburg
+route nach münchen = directions to münchen
+wie komme ich nach köln = directions to köln
+bilder von katzen = images of katzen
+emoji lachen = emoji laugh
+grad zeichen = degree symbol
+euro zeichen = euro symbol
+pfeil rechts = emoji right arrow
+mwst 19% von 119 = 19% vat of 119
+wie viel speicherplatz habe ich = disk space
+welche macos version = macos version
+videoanruf = video call
+iphone suchen = find my iphone
+passwort ändern = change password
+airpods verbinden = connect headphones
+drucker hinzufügen = install printer
+""") == ""
+}
+
+test "questions in French" {
+    assert misread("fr", """
+minuteur 5 minutes = timer 5 minutes
+mets un minuteur de 10 minutes = timer 10 minutes
+minuteur une demi-heure = timer 30 minutes
+minuteur une heure et demie = timer 1 hours 30 minutes
+minuteur 1h30 = timer 1 hours 30 minutes
+minuteur pâtes 8 minutes = timer 8 minutes for pâtes
+minuteur 5 min pour le thé = timer 5 minutes for le thé
+minuteur trois quarts d'heure = timer 45 minutes
+chronomètre = stopwatch
+réveil 7h30 = alarm at 7:30
+réveil à 7h = alarm at 7
+réveil à 7 heures et demie = alarm at 7:30
+réveil à 8 heures moins le quart = alarm at 7:45
+réveil à 8h moins 10 = alarm at 7:50
+réveil à midi = alarm at 12pm
+réveil 7h tous les jours = alarm at 7 every day
+réveil à 7h en semaine = alarm at 7 weekdays
+réveil 7h le lundi et mercredi = alarm at 7 every monday and wednesday
+réveil 9h tous les lundis = alarm at 9 every monday
+réveil demain matin à 6h = alarm tomorrow at 6am
+réveille-moi à 8h = alarm at 8
+rappelle-moi demain à 9h d'appeler maman = remind me tomorrow at 9 about appeler maman
+rappelle-moi d'appeler maman demain à 9h = remind me tomorrow at 9 about appeler maman
+rappelle-moi dans 10 minutes = remind me in 10 minutes
+rappelle-moi dans 2 heures de sortir le linge = remind me in 2 hours about sortir le linge
+rappelle-moi ce soir de sortir les poubelles = remind me today at 6pm about sortir les poubelles
+rappelle-moi lundi à 14h30 la réunion = remind me monday at 14:30 about réunion
+rappelle-moi le 24 décembre à 10h les cadeaux = remind me december 24 at 10 about cadeaux
+rappelle-moi à 18h d'acheter du lait = remind me at 18 about acheter du lait
+rappelle-moi tous les lundis à 9h de payer = remind me at 9 every monday about payer
+combien de jours avant noël = days until christmas
+jours avant noël = days until christmas
+combien de jours jusqu'à pâques = days until easter
+combien de temps avant 17h = time until 17
+combien de temps avant noël = days until christmas
+semaines avant le 1er juin = weeks until june 1
+quand est pâques 2027 = when is easter 2027
+c'est quand la pentecôte = when is pentecost
+pâques 2027 = when is easter 2027
+quel jour sommes-nous = today
+quel jour était le 14 juillet 1989 = what day is july 14 1989
+dans 10 jours = in 10 days
+il y a 2 semaines = 2 weeks ago
+demain + 10 jours = tomorrow + 10 days
+1er mars 2027 = march 1 2027
+vendredi prochain = next friday
+vendredi dernier = last friday
+jours entre le 1er mars et le 1er juin = days between march 1 and june 1
+semaine 12 = week 12
+est-ce que 2028 est une année bissextile = is 2028 a leap year
+quelle heure est-il = time now
+quelle heure est-il à tokyo = time in tokyo
+heure à new york = time in new york
+heure au japon = time in japan
+15h londres à paris = 15:00 london in paris
+15:00 à londres à paris = 15:00 london in paris
+décalage horaire entre paris et new york = time difference between paris and new york
+décalage horaire avec le japon = time difference japan
+de 9h à 17h30 = 9:00 to 17:30
+âge né le 12 mai 1990 = age may 12 1990
+20% de 50 = 20% of 50
+20 pour cent de 80 = 20% of 80
+20% de réduction sur 80 = 20% off 80
+100 + 20% tva = 100 + 20% vat
+tva 20% sur 100 = 20% vat of 100
+racine carrée de 16 = square root of 16
+50 fois 3 = 50 * 3
+100 divisé par 4 = 100 / 4
+quel pourcentage représente 20 sur 80 = 20 is what percent of 80
+100 euros en dollars = 100 eur in usd
+combien font 100 dollars en euros = 100 usd in eur
+100€ en dollars = 100 € in usd
+100 $$ en euros = 100 $$ in eur
+50 livres sterling en euros = 50 gbp in eur
+euro en dollar = eur in usd
+5 km en miles = 5 km in miles
+70 kilos en livres = 70 kg in pounds
+30 degrés en fahrenheit = 30 celsius in fahrenheit
+500 mo en go = 500 mb in gb
+1 heure en secondes = 1 hours in seconds
+90 km/h en mph = 90 km/h in mph
+la moitié de 80 = half of 80
+volume à 50% = volume 50
+monte le son = volume up
+couper le son = mute
+désactiver le wifi = turn off wifi
+active le bluetooth = turn on bluetooth
+mode sombre = dark mode
+activer le mode sombre = turn on dark mode
+éteindre = shut down
+redémarrer = restart
+veille = sleep
+verrouiller l'écran = lock screen
+vider la corbeille = empty trash
+calculatrice = calculator
+calculette = calculator
+réglages = system settings
+réglages son = sound settings
+ouvre safari = open safari
+ferme safari = quit safari
+quitter mail = quit mail
+fenêtre à gauche = left half
+plein écran = toggle full screen
+traduis bonjour en anglais = translate bonjour to english
+comment dit-on merci en espagnol = translate merci to spanish
+bonjour en allemand = translate bonjour to german
+que veut dire sérendipité = define sérendipité
+cherche des chats sur youtube = youtube des chats
+météo = weather
+météo paris = weather paris
+nouveau mot de passe = new password
+mot de passe de 20 caractères = password 20
+pile ou face = flip a coin
+temps de fonctionnement = uptime
+lancer un dé = roll dice
+nombre aléatoire entre 1 et 100 = random number 1 to 100
+batterie = battery
+espace disque = disk space
+mon ip = my ip
+cœur = emoji heart
+emoji feu = emoji fire
+drapeau de la france = flag france
+rester éveillé 2 heures = keep awake for 2 hours
+fermer le port 3000 = kill port 3000
+bonjour en majuscules = uppercase bonjour
+255 en hexadécimal = 255 in hex
+afficher les fichiers cachés = show hidden files
+prochain rendez-vous = next event
+aujourd'hui = today
+demain = tomorrow
+quatre-vingt-dix minutes en heures = 90 minutes in hours
+minuteur vingt-cinq minutes = timer 25 minutes
+soixante-quinze euros en dollars = 75 eur in usd
+mets le réveil à 6h45 = alarm at 6:45
+réveil pour demain à 7h = alarm tomorrow at 7
+alarme dans 20 minutes = alarm in 20 minutes
+réveille-moi dans 30 minutes = alarm in 30 minutes
+lance un minuteur de 5 minutes = timer 5 minutes
+minuteur 12 min pizza = timer 12 minutes for pizza
+rappelle-moi lundi prochain de payer le loyer = remind me next monday about payer le loyer
+rappelle-moi dans une heure = remind me in 1 hours
+rappelle-moi que j'ai rendez-vous demain à 10h = remind me tomorrow at 10 about j'ai rendez-vous
+combien de semaines avant pâques = weeks until easter
+combien d'heures avant minuit = hours until 12am
+quand est la fête des pères = when is fathers day
+quand est la fête des mères = when is mothers day in france
+quand commence le printemps = when is spring
+quel jour est le 24/12/2027 = what day is december 24 2027
+quelle date dans 90 jours = in 90 days
+quel jour était le 3 octobre 1990 = what day is october 3 1990
+combien de jours en février 2028 = days in february 2028
+quelle heure est-il maintenant à los angeles = time in los angeles
+quelle heure est-il en turquie = time in turkey
+quelle heure est-il au canada = time in canada
+9h à new york à paris = 9:00 new york in paris
+combien font 15% de 230 = 15% of 230
+240 plus 20 pour cent = 240 + 20%
+100 moins 20% = 100 - 20%
+5 puissance 3 = 5 ^ 3
+racine de 144 = square root of 144
+un tiers de 90 = a third of 90
+200 euros avec 10% de réduction = 200 eur less 10% discount
+pourboire de 10% sur 45 = 10% tip on 45
+50 divisé par 3 personnes = split 50 between 3 people
+taux de change euro dollar = 1 eur in usd
+cours du dollar = 1 usd in eur
+100 francs suisses en euros = 100 chf in eur
+180 cm en pieds = 180 cm in feet
+20 mètres carrés en pieds carrés = 20 m2 in ft2
+1 litre en ml = 1 l in ml
+3 tasses en ml = 3 cups in ml
+200 g en onces = 200 g in oz
+350 fahrenheit en celsius = 350 fahrenheit in celsius
+coupe le wifi = turn off wifi
+éteins le bluetooth = turn off bluetooth
+wifi désactivé = turn off wifi
+mets en pause = pause
+chanson suivante = next track
+luminosité = brightness
+éteindre l'écran = sleep displays
+redémarre le mac = restart
+ouvre les réglages = system settings
+ouvre les réglages wifi = wifi settings
+ouvre le dossier téléchargements = open downloads
+lance spotify = open spotify
+quitter chrome = quit chrome
+agrandir la fenêtre = maximize
+fenêtre à droite = right half
+cherche facture = find facture
+cherche le fichier contrat = find file contrat
+comment on dit bonjour en japonais = translate bonjour to japanese
+traduis "comment ça va" en anglais = translate "comment ça va" to english
+signification de ambivalent = define ambivalent
+météo à lyon = weather lyon
+itinéraire vers lyon = directions to lyon
+images de chats = images of chats
+symbole euro = euro symbol
+flèche droite = emoji right arrow
+combien d'espace reste-t-il = disk space
+appel vidéo = video call
+trouver mon iphone = find my iphone
+changer le mot de passe = change password
+connecter mes airpods = connect headphones
+navigateur web = web browser
+""") == ""
+}
+
+test "questions in Spanish" {
+    assert misread("es", """
+temporizador 5 minutos = timer 5 minutes
+pon un temporizador de 10 minutos = timer 10 minutes
+temporizador media hora = timer 30 minutes
+temporizador hora y media = timer 90 minutes
+temporizador una hora y media = timer 1 hours 30 minutes
+temporizador 1h30 = timer 1 hours 30 minutes
+temporizador pasta 8 minutos = timer 8 minutes for pasta
+temporizador 5 min para el té = timer 5 minutes for el té
+temporizador tres cuartos de hora = timer 45 minutes
+cronómetro = stopwatch
+alarma 7:30 = alarm at 7:30
+alarma a las 7 = alarm at 7
+alarma a las 7 y media = alarm at 7:30
+alarma a las 8 menos cuarto = alarm at 7:45
+alarma a las 8 menos diez = alarm at 7:50
+alarma a las siete y veinte = alarm at 7:20
+alarma a mediodía = alarm at 12pm
+alarma a las 7 todos los días = alarm at 7 every day
+alarma a las 7 de lunes a viernes = alarm at 7 weekdays
+alarma a las 7 los lunes y miércoles = alarm at 7 every monday and wednesday
+alarma a las 9 cada lunes = alarm at 9 every monday
+alarma mañana a las 6 de la mañana = alarm tomorrow at 6am
+despiértame a las 8 = alarm at 8
+recuérdame mañana a las 9 llamar a mamá = remind me tomorrow at 9 about llamar a mamá
+recuérdame llamar a mamá mañana a las 9 = remind me tomorrow at 9 about llamar a mamá
+recuérdame en 10 minutos = remind me in 10 minutes
+recuérdame en 2 horas sacar la ropa = remind me in 2 hours about sacar la ropa
+recuérdame esta noche sacar la basura = remind me tonight about sacar la basura
+recuérdame el lunes a las 14:30 la reunión = remind me monday at 14:30 about reunión
+recuérdame el 24 de diciembre a las 10 los regalos = remind me december 24 at 10 about regalos
+recuérdame a las 6 de la tarde comprar leche = remind me at 6pm about comprar leche
+recuérdame a las 9 de la noche tomar la pastilla = remind me at 9pm about tomar la pastilla
+recuérdame cada lunes a las 9 pagar = remind me at 9 every monday about pagar
+cuántos días faltan para navidad = days until christmas
+días para navidad = days until christmas
+días hasta navidad = days until christmas
+cuánto falta para navidad = days until christmas
+cuando es el día de la madre = when is mothers day in spain
+cuando empieza la primavera = when is spring
+cuánto falta para las 5 = time until 5
+semanas hasta el 1 de junio = weeks until june 1
+cuándo es semana santa = when is palm sunday
+cuándo es viernes santo = when is good friday
+cuándo es pascua 2027 = when is easter 2027
+qué día es hoy = today
+qué día fue el 12 de octubre de 1992 = what day is october 12 1992
+en 10 días = in 10 days
+dentro de 3 semanas = in 3 weeks
+hace 2 semanas = 2 weeks ago
+mañana + 10 días = tomorrow + 10 days
+1 de marzo de 2027 = march 1 2027
+viernes que viene = next friday
+el próximo viernes = next friday
+viernes pasado = last friday
+días entre el 1 de marzo y el 1 de junio = days between march 1 and june 1
+semana 12 = week 12
+es bisiesto 2028 = is 2028 a leap year
+qué hora es = time now
+qué hora es en tokio = time in tokyo
+hora en nueva york = time in new york
+15:00 londres en madrid = 15:00 london in madrid
+diferencia horaria entre madrid y nueva york = time difference between madrid and new york
+de 9:00 a 17:30 = 9:00 to 17:30
+edad nacido el 12 de mayo de 1990 = age may 12 1990
+20% de 50 = 20% of 50
+20 por ciento de 80 = 20% of 80
+20% de descuento en 80 = 20% off 80
+100 + 21% iva = 100 + 21% vat
+100 más 21% de iva = 100 + 21% vat
+raíz cuadrada de 16 = square root of 16
+50 por 3 = 50 * 3
+100 entre 4 = 100 / 4
+100 dividido por 4 = 100 / 4
+qué porcentaje es 20 de 80 = 20 is what percent of 80
+100 euros en dólares = 100 eur in usd
+100 euros a dólares = 100 eur in usd
+cuánto son 100 dólares en euros = 100 usd in eur
+100€ en dólares = 100 € in usd
+100 pesos mexicanos en euros = 100 mxn in eur
+euro a dólar = eur in usd
+5 km en millas = 5 km in miles
+70 kilos en libras = 70 kg in pounds
+30 grados en fahrenheit = 30 celsius in fahrenheit
+1 hora en segundos = 1 hours in seconds
+la mitad de 80 = half of 80
+volumen 30 = volume 30
+volumen al 50% = volume 50
+sube el volumen = volume up
+silenciar = mute
+apagar wifi = turn off wifi
+desactivar el wifi = turn off wifi
+enciende el bluetooth = turn on bluetooth
+modo oscuro = dark mode
+activar modo oscuro = turn on dark mode
+apagar = shut down
+reiniciar = restart
+suspender = sleep
+bloquear pantalla = lock screen
+vaciar la papelera = empty trash
+calculadora = calculator
+ajustes = system settings
+ajustes de sonido = sound settings
+abre safari = open safari
+cierra safari = quit safari
+cerrar mail = quit mail
+ventana a la izquierda = left half
+pantalla completa = toggle full screen
+traduce hola al inglés = translate hola to english
+cómo se dice gracias en francés = translate gracias to french
+hola en alemán = translate hola to german
+qué significa serendipia = define serendipia
+busca gatos en youtube = youtube gatos
+tiempo = weather
+tiempo en madrid = weather madrid
+nota comprar leche = note comprar leche
+nueva contraseña = new password
+contraseña de 20 caracteres = password 20
+cara o cruz = flip a coin
+tiempo encendido = uptime
+tirar un dado = roll dice
+número aleatorio entre 1 y 100 = random number 1 to 100
+batería = battery
+espacio en disco = disk space
+mi ip = my ip
+corazón = emoji heart
+emoji fuego = emoji fire
+bandera de españa = flag spain
+mantener despierto 2 horas = keep awake for 2 hours
+cerrar puerto 3000 = kill port 3000
+hola en mayúsculas = uppercase hola
+255 en hexadecimal = 255 in hex
+mostrar archivos ocultos = show hidden files
+próxima reunión = next meeting
+hoy = today
+mañana = tomorrow
+treinta y cinco minutos en segundos = 35 minutes in seconds
+temporizador veinticinco minutos = timer 25 minutes
+pon la alarma a las 6:45 = alarm at 6:45
+alarma para mañana a las 7 = alarm tomorrow at 7
+alarma en 20 minutos = alarm in 20 minutes
+despiértame en 30 minutos = alarm in 30 minutes
+inicia un temporizador de 5 minutos = timer 5 minutes
+temporizador pizza 12 min = timer 12 minutes for pizza
+recuérdame el próximo lunes pagar el alquiler = remind me next monday about pagar el alquiler
+recuérdame en una hora = remind me in 1 hours
+recuérdame que tengo cita mañana a las 10 = remind me tomorrow at 10 about tengo cita
+cuántas semanas faltan para semana santa = weeks until palm sunday
+cuántas horas faltan para medianoche = hours until 12am
+cuándo es el día de reyes = when is epiphany
+qué día es el 24/12/2027 = what day is december 24 2027
+qué fecha será en 90 días = in 90 days
+qué día fue el 3 de octubre de 1990 = what day is october 3 1990
+cuántos días tiene febrero de 2028 = days in february 2028
+qué hora es ahora en los ángeles = time in los ángeles
+qué hora es en méxico = time in mexico
+hora en argentina = time in argentina
+9:00 nueva york en madrid = 9:00 new york in madrid
+cuánto es el 15% de 230 = 15% of 230
+240 más 20 por ciento = 240 + 20%
+100 menos 20% = 100 - 20%
+5 elevado a 3 = 5 ^ 3
+un tercio de 90 = a third of 90
+200 euros con 10% de descuento = 200 eur less 10% discount
+propina del 10% de 45 = 10% tip on 45
+50 entre 3 personas = split 50 between 3 people
+cambio euro dólar = 1 eur in usd
+precio del dólar = 1 usd
+100 dólares a pesos mexicanos = 100 usd in mxn
+180 cm en pies = 180 cm in feet
+20 metros cuadrados en pies cuadrados = 20 m2 in ft2
+3 tazas en ml = 3 cups in ml
+200 g en onzas = 200 g in oz
+350 fahrenheit a celsius = 350 fahrenheit in celsius
+quita el wifi = turn off wifi
+apaga el bluetooth = turn off bluetooth
+siguiente canción = next track
+brillo = brightness
+apaga la pantalla = sleep displays
+abre los ajustes = system settings
+abre ajustes de wifi = wifi settings
+abre la carpeta descargas = open downloads
+abre spotify = open spotify
+cierra chrome = quit chrome
+maximizar ventana = maximize
+busca factura = find factura
+busca el archivo contrato = find file contrato
+cómo se dice buenos días en japonés = translate buenos días to japanese
+significado de ambivalente = define ambivalente
+clima en bogotá = weather bogotá
+cómo llegar a sevilla = directions to sevilla
+imágenes de gatos = images of gatos
+símbolo del euro = euro symbol
+flecha derecha = emoji right arrow
+cuánto espacio queda = disk space
+videollamada = video call
+buscar mi iphone = find my iphone
+conectar auriculares = connect headphones
+panel de control = control panel
+cerrar todas las apps = quit all apps
+""") == ""
+}
+
+test "what is no question in German, French and Spanish stays a search" {
+    assert taken_for("de", ["die beste pizza in berlin", "rechnung 2027", "urlaub planen", "anna müller", "karte 5", "hotel in wien", "3 zimmer wohnung berlin", "rezept für 4 personen", "an mama", "bis morgen", "von a nach b", "alarm für cobra 11", "timer", "um 9", "wecker um 25 uhr"]) == ""
+    assert taken_for("fr", ["recette pour 4 personnes", "facture 2027", "le petit prince", "carte bleue", "carte d'identité", "hôtel à paris", "à demain", "3 pièces à lyon", "un deux trois soleil", "dé", "où est la bibliothèque", "réveil à 25h"]) == ""
+    assert taken_for("es", ["receta para 4 personas", "factura 2027", "el señor de los anillos", "mapa mental", "hotel en madrid", "hasta mañana", "3 habitaciones en sevilla", "por la noche", "dónde está la biblioteca", "alarma a las 25"]) == ""
+}
+
+test "German is read without its marks as it is typed then" {
+    assert misread("de", "stell einen timer fuer fuenf minuten = timer 5 minutes\nluebeck uhrzeit = none\nschliesse safari = quit safari\nmaerz 5 = none\nnaechsten freitag = next friday") == ""
+}
+
+/// The gaps of an English sentence that none of what is said for it fills.
+priv fn unfilled(code: str) -> str {
+    let out = ""
+    let speech = speech_of(code, speech_text(code))
+    for all in [speech.sentences, speech.sums] { for one in all {
+        for part in one.english.split("{")[1u64..] {
+            let name = "{${part.split("}")[0u64]}}"
+            if !one.parts.any(|p| if p is .Gap(_, of) { of == name } else { false }) { out.push("${one.english}\n") }
+        }
+    } }
+    out
+}
+
+test "every gap of an English sentence is filled" {
+    assert unfilled("de") == "" && unfilled("fr") == "" && unfilled("es") == ""
+}
+
+test "examples are shown in the language that is on, and are understood" {
+    assert own_example("timer 10m", "de") == "Timer 10 Minuten" && own_example("timer 10m", "fr-CA") == "Minuteur 10 minutes" && own_example("timer 10m", "") == "timer 10m" && own_example("timer 10m", "pl") == "timer 10m" && own_example("ssh", "es") == "ssh"
+    let wrong = ""
+    for code in ["de", "fr", "es"] {
+        let s = speech_of(code, speech_text(code))
+        for e in EXAMPLES {
+            let own = own_example(e.2, code)
+            if own != e.2 && asked_in_speech(s, own) is .None { wrong.push("$own\n") }
+        }
+    }
+    assert wrong == ""
+}
+
+test "the languages of the system are read too, after the one that is on" {
+    let s = State { tongue: Tongue { code: "fr", also: ["en", "de"] }, now: 1798642000, utc_offset: 7200, zone: "Europe/Paris" }
+    s.tongue.also = also_spoken("en-US de-AT")
+    learn_speeches(mut s)
+    assert as_asked(s, "minuteur 5 minutes") == "timer 5 minutes" && as_asked(s, "wecker 7:30") == "alarm at 7:30"
+    s.tongue.code = ""
+    s.tongue.speeches = []
+    learn_speeches(mut s)
+    assert as_asked(s, "minuteur 5 minutes") == "minuteur 5 minutes" && as_asked(s, "tage bis ostern") == "days until easter"
+    for q in ["gift", "art", "open mail", "10 km to mi", "tag"] { assert as_asked(s, q) == q }
+}
+
+test "English alarms and colors keep their meaning beside other languages" {
+    let m = Moment { now: 1798468920, offset: -18000, zone: "America/New_York" }
+    for lang in ["de", "fr", "es", "ro"] {
+        let s = State { tongue: Tongue { also: [lang.clone()] }, now: m.now, utc_offset: m.offset, zone: m.zone.clone() }
+        learn_speeches(mut s)
+        assert as_asked(s, "#c8152f") == "#c8152f" && as_asked(s, "#c8152f to hsl") == "#c8152f to hsl"
+        let want = asked_alarms("alarm 7am", m)
+        let got = asked_alarms(as_asked(s, "alarm 7am"), m)
+        assert got.len() == want.len() && got[0u64].ends == want[0u64].ends && got[0u64].name == want[0u64].name
+        let days = asked_again("alarm 7:30 weekly", m) ?? []
+        let also = asked_again(as_asked(s, "alarm 7:30 weekly"), m) ?? []
+        assert also.len() == days.len() && also[0u64].days == days[0u64].days && also[0u64].at == days[0u64].at && also[0u64].name == days[0u64].name
+        let week = asked_again("alarm 7:30 weekdays", m) ?? []
+        let same = asked_again(as_asked(s, "alarm 7:30 weekdays"), m) ?? []
+        assert same.len() == week.len() && same[0u64].days == week[0u64].days && same[0u64].name == week[0u64].name
+    }
+    let de = State { tongue: Tongue { code: "de" } }
+    learn_speeches(mut de)
+    assert as_asked(de, "#c8152f") == "#c8152f" && as_asked(de, "alarm 7am") == "alarm at 7am"
+    assert as_asked(de, "alarm 7:30pm") == "alarm at 7:30pm" && as_asked(de, "Wecker um 7 am Montag") == "alarm monday at 7"
+}
+
+test "an English currency question stays itself beside French" {
+    let s = State { tongue: Tongue { also: ["fr"] }, now: 1798468920, utc_offset: -18000, zone: "America/New_York" }
+    learn_speeches(mut s)
+    for q in ["100 usd to eur", "usd to eur", "100 dollars to euros", "100 eur to usd", "100 usd to gbp", "€20 to $", "100 usd to eur, gbp"] {
+        assert as_asked(s, q) == q
+    }
+}
+
+test "the language that understands a question is taken before one that only leaves words as they are" {
+    let s = State { tongue: Tongue { also: ["de", "fr", "es", "ro"] }, now: 1798468920, utc_offset: -18000, zone: "America/New_York" }
+    learn_speeches(mut s)
+    assert as_asked(s, "alarma 7:30 in fiecare zi") == "alarm at 7:30 every day" && as_asked(s, "traduce salut in engleza") == "translate salut to english"
+    assert as_asked(s, "temporizador 5 minutos") == "timer 5 minutes" && as_asked(s, "minuteur 5 minutes") == "timer 5 minutes" && as_asked(s, "wecker 7:30") == "alarm at 7:30"
+}
+
+test "a day in another language comes before names that have its letters" {
+    let s = State { commands: builtin_commands(), tongue: Tongue { code: "es" }, now: 1798642000, utc_offset: 7200, zone: "Europe/Madrid" }
+    update(mut s, .SetQuery("hoy"))
+    assert s.results[0u64].kind is .Calculator
+}
+
+test "a mixed number is understood in every language, and in a name stays as typed" {
+    // With a comma before the decimals, 1.125 is over a thousand.
+    for comma in [false, true] {
+        let style = DateStyle { comma }
+        for (code, typed, want) in [("de", "1½ Stunden in Minuten", "90 minutes"), ("de", "1⅛ Zoll in cm", "2.8575 cm"), ("fr", "1½% de 200", "3"), ("es", "1 1/2 horas en minutos", "90 minutes"), ("ro", "1½ ore în minute", "90 minutes"), ("zh-Hans", "1½小时等于多少分钟", "90 minutes"), ("de", "1½ m bei 1:50", "3 cm"), ("de", "1½ m im Maßstab 1:50", "3 cm"), ("fr", "1½ m à 1:50", "3 cm"), ("fr", "1½ m à l'échelle 1:50", "3 cm"), ("es", "1½ m a escala 1:50", "3 cm")] {
+            let s = State { tongue: Tongue { code: code.clone() }, style: .Some(style) }
+            learn_speeches(mut s)
+            let a = answer(as_asked(s, typed), moment_of(s)) ?? Answer { text: "none" }
+            assert "$typed ${a.text}" == "$typed $want"
+        }
+    }
+    let de = State { tongue: Tongue { code: "de" } }
+    learn_speeches(mut de)
+    assert as_asked(de, "erinnere mich um 8 an ½ Liter Milch") == "remind me at 8 about ½ Liter Milch"
+}
+
+test "a negative number keeps its sign in every tongue" {
+    for code in ["de", "fr", "es"] {
+        let st = State { tongue: Tongue { code: code.clone() } }
+        learn_speeches(mut st)
+        assert as_asked(st, "-40 c") == "-40 c" && as_asked(st, "-25%") == "-25%"
+        assert (answer("-40 c", Moment {}) ?? Answer { text: "" }).text == "-40 °F" && (answer("-25%", Moment {}) ?? Answer { text: "" }).text == "-0.25"
+    }
+    let fr = speech_of("fr", speech_text("fr"))
+    assert asked_in_speech(fr, "-5 km en miles") == .Some("-5 km in miles")
+    assert (answer(asked_in_speech(fr, "-5 km en miles") ?? "none", Moment {}) ?? Answer { text: "" }).text == "-3.10686 mi"
+}
+
+test "a formula already read in English goes through every tongue untouched" {
+    let m = Moment { now: 1798642000, offset: 7200, zone: "Europe/Paris" }
+    for lang in ["de", "fr", "es"] {
+        let s = State { tongue: Tongue { code: lang.clone() }, now: m.now, utc_offset: m.offset, zone: m.zone.clone() }
+        learn_speeches(mut s)
+        for q in ["-40 c", "5!", "1/2", "0x100", "1e-2*100", "#f80 to hex", "1 GB to MB", "#00ff80", "100 usd to eur", "12d10f", "25!"] { assert as_asked(s, q) == q }
+    }
+    let fr = State { tongue: Tongue { code: "fr" }, now: m.now, utc_offset: m.offset, zone: m.zone.clone() }
+    learn_speeches(mut fr)
+    assert as_asked(fr, "-5 km en miles") == "-5 km in miles" && as_asked(fr, "1,5 km en miles") == "1,5 km in miles" && as_asked(fr, "le 1/2") == "february 1"
+    let de = State { tongue: Tongue { code: "de" }, now: m.now, utc_offset: m.offset, zone: m.zone.clone() }
+    learn_speeches(mut de)
+    assert as_asked(de, "Wecker um 7") == "alarm at 7"
+}
+
+test "a letter and a number stay as they are in French" {
+    let fr = State { tongue: Tongue { code: "fr" } }
+    learn_speeches(mut fr)
+    for q in ["A 2", "90s", "3m"] { assert as_asked(fr, q) == q }
+}
+
+test "a mixed number alone is no day in Romanian" {
+    let ro = State { tongue: Tongue { code: "ro" } }
+    learn_speeches(mut ro)
+    for q in ["3 1/2", "3½", "3 1/2 * 2"] { assert as_asked(ro, q) == q }
+    assert as_asked(ro, "1½ ore în minute") == "1.5 hours in minutes"
+}
+
+test "long numbers, halves and the first of a month in words" {
+    assert misread("de", """
+timer hundertzwanzig sekunden = timer 120 seconds
+timer einhundertzwanzig minuten = timer 120 minutes
+timer 1 stunde 30 = timer 1 hours 30 minutes
+zweitausend plus fünfhundert = 2000 + 500
+zweihundertfünfzigtausend durch acht = 250000 / 8
+fünfzehnhundert plus eins = 1500 + 1
+zehn prozent von zweihundert = 10% of 200
+zwei drittel von 90 = two thirds of 90
+die quadratwurzel von 81 = square root of 81
+zwei teelöffeln in ml = 2 tsp in ml
+drei esslöffeln in ml = 3 tbsp in ml
+ein halber liter in ml = 0.5 l in ml
+ein halbes kilo in gramm = 0.5 kg in g
+eine halbe million durch zwei = 0.5 million / 2
+wecker um sieben dreißig = alarm at 7:30
+erster mai = may 1
+der einunddreißigste märz = march 31
+tage bis zum zweiten mai = days until may 2
+""") == ""
+    assert misread("fr", """
+minuteur cent vingt minutes = timer 120 minutes
+minuteur une minute trente = timer 1 minutes 30 seconds
+deux mille plus cinq cents = 2000 + 500
+deux cent quatre-vingt-dix plus un = 290 + 1
+dix pour cent de deux cents = 10% of 200
+trois cuillerées à soupe en ml = 3 tbsp in ml
+un demi-litre en ml = 0.5 l in ml
+une demi-livre en grammes = 0.5 pounds in g
+un kilo et demi en grammes = 1.5 kg in g
+un million et demi d'euros en dollars = 1.5 million eur in usd
+le premier mai = may 1
+""") == ""
+    assert misread("es", """
+temporizador ciento veinte minutos = timer 120 minutes
+dos mil más quinientos = 2000 + 500
+doscientas treinta y cinco por dos = 235 * 2
+noventa y nueve más uno = 99 + 1
+diez por ciento de doscientos = 10% of 200
+dos mil millones entre cuatro = 2000 million / 4
+medio litro en ml = 0.5 l in ml
+un kilo y medio en gramos = 1.5 kg in g
+alarma a las diecisiete treinta = alarm at 17:30
+el primero de mayo = may 1
+""") == ""
+    // Names, and numbers that stand beside each other, stay what they are.
+    for (code, all) in [("de", "jahrhundert|tausendsassa|ein halber"), ("fr", "demi|cent ans de solitude|premier"), ("es", "medio|cien años de soledad|media")] { assert taken_for(code, all.split("|")) == "" }
+}
+
+test "letters beyond English after a number never stop a question in another language" {
+    let fr = speech_of("fr", speech_text("fr"))
+    assert asked_in_speech(fr, "volume 1 éé") is .None
+    assert asked_in_speech(fr, "volume 1 日本") is .None
+    assert asked_in_speech(fr, "volume 1 🙂") is .None
+}

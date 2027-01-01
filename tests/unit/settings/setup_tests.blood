@@ -1,0 +1,429 @@
+/// The steps of the setup, and what the opening types.
+namespace bloodcast
+
+test "the first start goes through the steps, and each is remembered" {
+    let s = State {}
+    first_setup(mut s)
+    assert s.setup.on && s.setup.film && setup_listens(s) && s.changed == [("opening", "shown"), ("setup", "1")]
+    setup_hears(mut s, 1000)
+    setup_hears(mut s, 5000)
+    assert s.setup.heard && s.setup.heard_at == 1000u64 && setup_title(s) == "That’s it"
+    setup_turn(mut s, 2000)
+    assert s.setup.step == 0u64
+    setup_turn(mut s, 2000000000)
+    assert s.setup.step == 1u64 && !s.setup.heard && !setup_listens(s) && s.prefs.setup == 2
+    update(mut s, .Setup(.Next))
+    update(mut s, .Setup(.Try("timer 10m")))
+    assert !s.setup.on && s.prefs.setup == 0 && s.query == "timer 10m" && s.changed[s.changed.len() - 1u64].1 == "0"
+}
+
+test "a setup that was closed goes on at its step, and one that is done stays away" {
+    let bad: Vec<str> = []
+    let s = State { prefs: parse_prefs("setup = 3\n", mut bad) }
+    resume_setup(mut s)
+    assert s.setup.on && !s.setup.film && s.setup.step == 2u64
+    for text in ["", "setup = 0\n", "setup = 9\n", "setup = x\n"] {
+        let other = State { prefs: parse_prefs(text, mut bad) }
+        resume_setup(mut other)
+        assert !other.setup.on
+    }
+    assert bad.len() == 0u64
+}
+
+/// A start of `version`, with what settings.txt says.
+priv fn started_as(text: str, version: str, first: bool, how: Begun) -> State {
+    let bad: Vec<str> = []
+    let s = State { prefs: parse_prefs(text, mut bad) }
+    s.news.own = version.clone()
+    start_setup(mut s, first, how)
+    s
+}
+
+/// What settings.txt says after what `s` changed.
+priv fn settings_after(s: State, text: str) -> str {
+    let out = text.clone()
+    for c in s.changed { out = with_setting(out, c.0, c.1) }
+    out
+}
+
+test "0.1.4 shows the opening once to everybody, and later versions only to who is new" {
+    // What it says, the version, whether it is the first start of all, and whether the opening is due.
+    let cases: Vec<(str, str, bool, bool)> = [
+        ("", "0.1.4", true, true)
+        ("", "0.1.4", false, true)
+        ("shown", "0.1.4", false, false)
+        ("shown", "0.1.5", false, false)
+        ("", "0.1.5", false, false)
+        ("", "0.1.5", true, true)
+        ("", "0.1.40", false, false)
+        ("", "", false, false)
+        ("waits", "0.1.5", false, true)
+    ]
+    for c in cases { assert opening_due(c.0, c.2, c.1) == c.3 }
+}
+
+test "the opening is written down as it begins, and changes no setting" {
+    let old = "hotkey = f5\nclipboard = off\nappearance = dark\n"
+    let s = started_as(old, "0.1.4", false, .ByHand)
+    assert s.setup.on && s.setup.film && s.prefs.hotkey == "f5" && setup_hotkeys(s)[0] == "f5" && !s.prefs.clipboard
+    let text = settings_after(s, old)
+    assert text.starts_with(old)
+    // Closed on the first step, and on the last one.
+    let again = started_as(text, "0.1.4", false, .ByHand)
+    assert again.setup.on && !again.setup.film && again.setup.step == 0u64 && again.changed.len() == 0u64
+    update(mut s, .Setup(.Go(2u64)))
+    let later = started_as(settings_after(s, old), "0.1.5", false, .ByHand)
+    assert later.setup.on && !later.setup.film && later.setup.step == 2u64
+    update(mut s, .Setup(.Skip))
+    assert s.prefs.hotkey == "f5" && !s.prefs.clipboard && s.prefs.appearance == "dark"
+    for version in ["0.1.4", "0.1.5"] { assert !started_as(settings_after(s, old), version, false, .ByHand).setup.on }
+}
+
+test "a copy that was tried before 0.1.4 came out sees the opening again" {
+    for step in ["0", "2"] {
+        let s = started_as("setup = $step\n", "0.1.4", false, .ByHand)
+        assert s.setup.on && s.setup.film && s.setup.step == 0u64 && s.prefs.setup == 1
+    }
+    let s = started_as("setup = 2\n", "0.1.5", false, .ByHand)
+    assert s.setup.on && !s.setup.film && s.setup.step == 1u64
+}
+
+test "started with nobody there, the opening waits for the search to open" {
+    for how in [Begun.AtLogin, .ToRest] {
+        let s = started_as("", "0.1.4", false, how)
+        assert !s.setup.on && s.setup.waits && s.changed.len() == 0u64
+        setup_at_last(mut s)
+        assert !s.setup.on
+        s.toggle = true
+        // Something else was asked for.
+        s.notice = "Time is up"
+        setup_at_last(mut s)
+        assert !s.setup.on && s.toggle
+        s.notice = ""
+        s.asking = Asking { questions: [Question { key: "a", name: "A" }] }
+        setup_at_last(mut s)
+        s.asking = Asking {}
+        s.log.on = true
+        setup_at_last(mut s)
+        assert !s.setup.on && s.setup.waits && s.toggle
+        s.log.on = false
+        setup_at_last(mut s)
+        assert s.setup.on && s.setup.film && !s.setup.waits && !s.toggle && s.changed[0] == ("opening", "shown")
+    }
+    // The first start of all is the first one only once.
+    let s = started_as("", "0.1.5", true, .AtLogin)
+    assert s.setup.waits && s.changed == [("opening", "waits")]
+    assert started_as(settings_after(s, ""), "0.1.5", false, .ToRest).setup.waits
+}
+
+test "the opening is shown once also when settings.txt cannot be written" {
+    let s = started_as("", "0.1.4", false, .ByHand)
+    assert s.setup.film && s.habits_dirty
+    s.changed.clear()
+    // The one that takes over while it rests, and one that starts anew with what is remembered elsewhere.
+    let next = State {}
+    next.news.own = "0.1.4"
+    assert unpack(mut next, pack(s))
+    start_setup(mut next, false, .ToRest)
+    let anew = State { habits: parse_habits(format_habits(s.habits)) }
+    anew.news.own = "0.1.4"
+    start_setup(mut anew, false, .ByHand)
+    for later in [next, anew] { assert !later.setup.on && !later.setup.waits }
+    let never = State {}
+    never.news.own = "0.1.4"
+    assert unpack(mut never, pack(State {}))
+    start_setup(mut never, false, .ToRest)
+    assert never.setup.waits
+}
+
+test "however Bloodcast starts, an unfinished setup goes on at its step without the opening" {
+    for how in [Begun.ByHand, .AtLogin, .ToRest] {
+        let s = started_as("opening = shown\nsetup = 2\n", "0.1.4", false, how)
+        assert s.setup.on && !s.setup.film && !s.setup.waits && s.setup.step == 1u64 && s.changed.len() == 0u64
+        assert !started_as("opening = shown\nsetup = 0\n", "0.1.4", false, how).setup.on
+    }
+}
+
+test "a self-check and Play Again leave the opening alone" {
+    let check = State { sandbox: true }
+    check.news.own = "0.1.4"
+    start_setup(mut check, true, .ByHand)
+    assert !check.setup.on && !check.setup.waits && check.changed.len() == 0u64
+    let again = started_as("opening = shown\n", "0.1.5", false, .ByHand)
+    update(mut again, .Pane(.Replay))
+    assert again.setup.on && again.setup.film && again.changed.len() == 0u64
+}
+
+priv fn setup_scene(mut s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+test "the second step has room for a switch in each row, which the keyboard turns" {
+    for os in [Os.Mac, Os.Linux] {
+        let s = State { os }
+        s.pane.login = 1
+        begin_setup(mut s, false)
+        s.setup.step = 1
+        let w = setup_scene(mut s)
+        assert (w.rect_of(came_id()) ?? ui.Rect.zero()).w == CAME_W
+        for row in setup_rows(s) {
+            let .Flip { key, .. } = row else { continue }
+            let r = w.rect_of(switch_id(key)) ?? ui.Rect.zero()
+            assert r.w == SWITCH_W && r.h == SWITCH_H && pane_event(s, key, "1") is .Some(_)
+        }
+        let clips = switch_id("switch:clipboard").child("action")
+        let sh = ui.FakeShell {}
+        for i in 0..20u64 {
+            if w.focused() == clips { break }
+            w.input_with(mut s, .Key { key: .Tab }, draw, on_msg)
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        }
+        assert w.focused() == clips && s.prefs.clipboard
+        w.input_with(mut s, .Key { key: .Space }, draw, on_msg)
+        assert !s.prefs.clipboard && s.setup.on && s.setup.step == 1u64
+    }
+}
+
+test "the rows of the second step are as wide as their words need, and inside the window" {
+    let s = State { os: .Mac }
+    begin_setup(mut s, false)
+    s.setup.step = 1
+    let rows = ui.key("root").child("step").child("rows")
+    assert (setup_scene(mut s).rect_of(rows) ?? ui.Rect.zero()).w == ROWS_LEAST
+    let title = "Paste into other apps"
+    for more in [8u64, 40u64] {
+        let long = title.clone()
+        for _ in 0..more { long = "$long and more" }
+        s.tongue = tongue_of("de", "0\t$title\n0\tDone", "de\t0\t0\t1\t0\n$long\nFertig") ?? s.tongue
+        assert s.tongue.say(title) == long
+        let w = setup_scene(mut s)
+        let r = w.rect_of(rows) ?? ui.Rect.zero()
+        assert r.w > ROWS_LEAST && r.w <= ROWS_MOST && r.x >= INSET && r.x + r.w <= WIN_W - INSET
+        let words = w.rect_of(rows.child("switch:paste").child("words").child("title")) ?? ui.Rect.zero()
+        let flip = w.rect_of(switch_id("switch:paste")) ?? ui.Rect.zero()
+        assert words.w > 300.0 && words.x + words.w <= flip.x && flip.x + flip.w == r.x + r.w
+    }
+}
+
+test "the rows of the second step keep their width when paste is asked for" {
+    let why = "Off until macOS allows it, like window commands and media keys"
+    let ask = "In System Settings, click + and choose Bloodcast"
+    let long = "Dies ist ein sehr langer Satz, der die Breite der Zeile bestimmt und viel mehr sagt, als nötig wäre"
+    let s = State { os: .Mac, tongue: tongue_of("de", "0\t$why\n0\t$ask\n", "de\t0\t0\t1\t0\n$long\nKurz\n") ?? Tongue {} }
+    begin_setup(mut s, false)
+    s.setup.step = 1
+    let rows = ui.key("root").child("step").child("rows")
+    let before = (setup_scene(mut s).rect_of(rows) ?? ui.Rect.zero()).w
+    s.pane.asked = .Some(true)
+    let after = (setup_scene(mut s).rect_of(rows) ?? ui.Rect.zero()).w
+    assert before > ROWS_LEAST && before == after
+}
+
+test "the question of the second step is there in full" {
+    let s = State { os: .Mac, clipboard: [Clip { text: "a", at: 1, pin: 1u64 }], tongue: tongue_of("de", "0\tClear all clipboard history?\n0\tClear History\n0\tCancel\n", "de\t0\t0\t1\t0\nGanzen Zwischenablageverlauf löschen und nie wieder?\nVerlauf löschen\nAbbrechen\n") ?? Tongue {} }
+    begin_setup(mut s, false)
+    s.setup.step = 1
+    update(mut s, .Pane(.Flip(.Clipboard)))
+    let w = setup_scene(mut s)
+    let rows = ui.key("root").child("step").child("rows")
+    let words = w.rect_of(rows.child("ask").child("title")) ?? ui.Rect.zero()
+    let cancel = w.rect_of(rows.child("ask").child("cancel")) ?? ui.Rect.zero()
+    // Cut off, it would have half of the row.
+    assert words.w > (w.rect_of(rows) ?? ui.Rect.zero()).w / 2.0 && words.x + words.w <= cancel.x
+}
+
+test "Esc answers the question of the second step before it leaves the setup" {
+    let s = State { os: .Mac, clipboard: [Clip { text: "a", at: 1, pin: 1u64 }] }
+    begin_setup(mut s, false)
+    s.setup.step = 1
+    update(mut s, .Pane(.Flip(.Clipboard)))
+    assert s.pane.sure == .Some(.DropPins)
+    let w = setup_scene(mut s)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on_msg)
+    assert s.pane.sure is .None && s.setup.on && s.prefs.clipboard
+    w.invalidate()
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, .Key { key: .Escape }, draw, on_msg)
+    assert !s.setup.on
+}
+
+test "the setup has the place of the search or of Settings, and the search keeps its own" {
+    let s = State { prefs: Prefs { moved: Away { right: 400, down: -60 } } }
+    begin_setup(mut s, true)
+    assert wanted_place(s) == s.prefs.moved
+    s.setup.place = .Some(Away { right: -200, down: 30 })
+    s.setup.film = false
+    assert wanted_place(s) == Away { right: -200, down: 30 }
+    update(mut s, .Setup(.Next))
+    assert wanted_place(s).right == -200
+    update(mut s, .Setup(.Skip))
+    assert wanted_place(s) == s.prefs.moved && s.prefs.moved.right == 400
+    // It is whole there, and as far from the middle as the opening is told.
+    let room = ui.Rect { x: 0.0, y: 0.0, w: 1512.0, h: 950.0 }
+    let far = palette_place(room, Away { right: 5000, down: 5000 })
+    let middle = palette_place(room, Away {})
+    assert far.0 == 1512.0 - WIN_W && far.1 == 0.0 && middle.0 == (1512.0 - WIN_W) / 2.0
+}
+
+test "the setup stays when the user goes elsewhere, and the search does not" {
+    let s = State { os: .Mac }
+    assert !setup_stays(s)
+    begin_setup(mut s, false)
+    assert setup_stays(s) && !setup_stays(State { os: .Linux, setup: Setup { on: true } })
+    update(mut s, .Setup(.Skip))
+    assert !setup_stays(s)
+}
+
+test "the setup leaves the keyboard layout alone until its last step, and the search switches it" {
+    let s = State { os: .Mac }
+    assert !switches_layout(s)
+    s.prefs.input_source = "latin"
+    assert switches_layout(s)
+    begin_setup(mut s, false)
+    assert !switches_layout(s)
+    update(mut s, .Setup(.Go(2u64)))
+    assert s.setup.on && switches_layout(s)
+    update(mut s, .Setup(.Go(1u64)))
+    assert !switches_layout(s)
+    update(mut s, .Setup(.Skip))
+    assert switches_layout(s) && !switches_layout(State { os: .Linux, prefs: Prefs { input_source: "latin" } })
+}
+
+test "the shortcut brings the setup back to the front, and hides it only from there" {
+    let s = State {}
+    begin_setup(mut s, false)
+    assert setup_pressed(mut s, true, 1000u64) && s.setup.heard && !s.summon
+    update(mut s, .Setup(.Go(1u64)))
+    assert setup_pressed(mut s, false, 1000u64) && s.summon && !s.setup.heard
+    s.summon = false
+    assert !setup_pressed(mut s, true, 1000u64) && !s.summon
+}
+
+test "played again from Settings, it writes nothing" {
+    let s = State {}
+    update(mut s, .Pane(pane_event(s, "opening", "") ?? .StopRecording))
+    assert s.setup.on && s.setup.film && s.pane.close
+    update(mut s, .Setup(.Go(2u64)))
+    update(mut s, .Setup(.Skip))
+    assert !s.setup.on && s.changed.len() == 0u64
+}
+
+test "the shortcut that is set is always among the choices" {
+    let s = State { prefs: Prefs { hotkey: "f5" } }
+    begin_setup(mut s, false)
+    assert setup_hotkeys(s) == ["f5", "ctrl+option+space", "option+shift+space"]
+    s.prefs.hotkey = "shift+option+space"
+    assert setup_hotkeys(s).len() == 3u64 && setup_hotkeys(s)[0] == "option+space"
+    update(mut s, .Setup(.Hotkey("option+space")))
+    assert s.setup.want == "option+space"
+}
+
+test "what the opening shows is what the search finds" {
+    for os in [Os.Mac, Os.Linux] {
+        let s = State { os, now: 1798468920, utc_offset: 3600, zone: "Europe/Berlin", apps: [AppEntry { name: "Calculator", path: "/c" }] }
+        let t = trial(s)
+        t.emoji.checked = true
+        t.mode = .Emoji
+        let text = opening_text(mut t)
+        let asked = [line[4u64..].clone() for line in text.lines() if line.starts_with("ask\t")]
+        assert asked == ["time in tokyo", "party", "timer 10m", "calcu"]
+        for part in ["list\tAnswer\ttime in tokyo  ·  Tokyo", "row\t5\t", "emoji\t🎉 ", "\tStart 10 Minute Timer\tStart\ttimer\n", "\t10 Minute Timer\t9:59 left  ·  Stop\ttimer\ntick\t9:58 left  ·  Stop\ntick\t9:57 left  ·  Stop\nask\tcalcu\n", "\tCalculator\tOpen\t/c\n"] { assert text.contains(part) }
+        assert s.timers.len() == 0u64 && s.query == ""
+    }
+}
+
+test "the icons of the opening are dark on a light Mac" {
+    let s = State { os: .Mac, now: 1798468920 }
+    let d = trial(s)
+    let dark = opening_text(mut d)
+    s.pane.light = true
+    let t = trial(s)
+    let light = opening_text(mut t)
+    assert dark.contains("\t${0xDCD9DAu32}\tStart 10 Minute Timer\t") && light.contains("\t${0x2F2C2Eu32}\tStart 10 Minute Timer\t")
+}
+
+test "the opening does without what is not there" {
+    let t = trial(State { now: 1798468920 })
+    t.emoji = EmojiBook { list: [Emoji { text: "→", name: "arrow", words: "party", group: "Arrows", symbol: true }], checked: true }
+    let text = opening_text(mut t)
+    assert text.contains("ask\ttime in tokyo") && !text.contains("ask\tparty") && text.contains("ask\ttimer 10m")
+}
+
+test "typing at the last step starts the search with it" {
+    let s = State {}
+    begin_setup(mut s, false)
+    setup_typed(mut s, "a")
+    assert s.setup.on && s.query == ""
+    update(mut s, .Setup(.Go(2u64)))
+    setup_typed(mut s, "a")
+    assert !s.setup.on && s.query == "a"
+}
+
+test "the keyboard reaches what can be tried at the last step" {
+    let s = State {}
+    begin_setup(mut s, false)
+    s.setup.step = 2
+    let w = setup_scene(mut s)
+    w.input_with(mut s, .Key { key: .Tab }, draw, on_msg)
+    w.input_with(mut s, .Key { key: .Space }, draw, on_msg)
+    assert !s.setup.on && s.query == SETUP_TRIES[0].1
+}
+
+test "the words of the search wait for the glass when it turns light or dark" {
+    let s = State { os: .Mac }
+    s.prefs.appearance = "dark"
+    assert !is_light(s)
+    s.pane.words_light = .Some(true)
+    assert is_light(s) && !pane_light(s)
+    s.pane.words_light = .Some(false)
+    assert !is_light(s)
+}
+
+test "a setup that was left makes room for what was asked for, and goes on with the next start" {
+    let s = started_as("", "0.1.4", false, .ByHand)
+    update(mut s, .Setup(.Go(1u64)))
+    setup_aside(mut s)
+    assert s.setup.on
+    let told = s.clone()
+    told.notice = "Nothing here has that name"
+    setup_aside(mut told)
+    assert !told.setup.on
+    s.mode = .Clipboard
+    setup_aside(mut s)
+    assert !s.setup.on && s.prefs.setup == 2
+    let later = started_as(settings_after(s, ""), "0.1.4", false, .ByHand)
+    assert later.setup.on && !later.setup.film && later.setup.step == 1u64
+}
+
+test "first key frame of the last setup step keeps the same button under the pointer" {
+    let s = State {}
+    begin_setup(mut s, false)
+    let next = ui.key("root").child("place").child("foot").child("buttons").child("next")
+    for label in ["Continue taking the tour", "Go"] {
+        s.tongue = tongue_of("de", "0\tContinue\n0\tDone (button)", "de\t0\t0\t1\t0\n$label\nFinished setting up") ?? Tongue {}
+        s.setup.step = 1
+        let a = setup_scene(mut s).rect_of(next) ?? ui.Rect.zero()
+        s.setup.step = 2
+        let b = setup_scene(mut s).rect_of(next) ?? ui.Rect.zero()
+        assert a.w > 104.0 && a.x == b.x && a.w == b.w && a.y == b.y
+    }
+}
+
+test "run from Downloads, opening at login says what is missing instead of pretending to be on" {
+    let s = State {}
+    s.pane.login = 4
+    let found = false
+    for row in setup_rows(s) {
+        let .Flip { key, sub, on, .. } = row else { continue }
+        if key == "login" { found = sub == MOVE_FIRST && !on }
+    }
+    assert found
+    s.pane.open = true
+    assert form(s).contains(MOVE_FIRST) && !control_keys(s).any(|k| k.0 == "login")
+}

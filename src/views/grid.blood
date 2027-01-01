@@ -1,0 +1,85 @@
+/// Views that stand their results in lines instead of rows.
+namespace bloodcast
+
+/// How many to a line, and how wide, apart and tall they are, with the `ROW_GAP` below.
+@derive(Copy)
+pub struct Grid {
+    pub across: u64
+    pub w: f32
+    pub gap: f32
+    pub h: f32
+    /// Where the first of a line starts.
+    pub left: f32
+    /// How far beyond each edge of the list they are kept drawn. Everything here is an image, and Blood holds only so many.
+    pub beyond: f32 = OVERSCAN
+    /// The corners of the light under the selected one. Those of an app go around the corners of its icon.
+    pub round: f32 = 12.0
+}
+
+priv const EMOJI_H: f32 = 54.0 + ROW_GAP
+/// The icon, two lines for its name, and what is around them.
+priv const APP_H: f32 = 106.0 + ROW_GAP
+
+pub fn Mode.grid(m: Mode) -> Grid {
+    match m {
+        .Emoji => Grid { across: 12u64, w: 58.0, gap: 4.0, h: EMOJI_H, left: EDGE, beyond: 2.0 * EMOJI_H }
+        .Apps => Grid { across: 8u64, w: 82.0, gap: 12.0, h: APP_H, left: EDGE, beyond: 2.0 * APP_H, round: 22.0 }
+        _ => Grid { across: TILES, w: TILE_W, gap: TILE_GAP, h: TILE_H, left: INSET - TILE_PAD }
+    }
+}
+
+pub fn Mode.is_grid(m: Mode) -> bool { m is .Screenshots | .Emoji | .Apps }
+
+pub fn is_grid(s: State) -> bool { s.mode.is_grid() || (s.mode is .Extension && s.extending.told.tiles && !is_busy(s)) }
+
+/// Where the tiles of column `col` start.
+pub fn tile_x(g: Grid, col: u64) -> f32 { g.left + col.to_f32() * (g.w + g.gap) }
+
+/// Put the selection on `item` and scroll there. Returns false when it is not in the list any more.
+fn follow(mut s: State, item: ResultItem) -> bool {
+    let there = select(mut s, item)
+    reveal_selection(mut s)
+    there
+}
+
+/// Select the tile that `key` has elsewhere. The one among the favorites goes when it is no favorite any more, and the same
+/// key on the keyboard has to take that back.
+pub fn go_to_other(mut s: State, key: str) {
+    let .Some(at) = s.results.find_index(|r| r.key == key) else { return }
+    s.sel = at
+    reveal_selection(mut s)
+}
+
+/// How far the list goes on after result `i`. The tiles of a line stand beside each other, so only its last one
+/// adds something.
+pub fn item_height(s: State, i: u64) -> f32 {
+    if is_grid(s) { return if i + 1u64 < s.results.len() && s.results[i + 1u64].col > 0u64 { 0.0 } else { s.mode.grid().h } }
+    cell_height(s, i)
+}
+
+/// How tall result `i` itself is.
+pub fn cell_height(s: State, i: u64) -> f32 {
+    if is_grid(s) { return s.mode.grid().h }
+    match s.results[i].kind { .Calculator => ANSWER_H, .Printed => LINE_H, .Meaning => meaning_height(s.results[i].title), _ => ROW_H }
+}
+
+/// The list's `y` where result `index` starts, its section header included.
+pub fn item_top(s: State, index: u64) -> f32 {
+    let y: f32 = 0.0
+    for i in 0..index { y += section_height(s, i) + item_height(s, i) }
+    y
+}
+
+/// The same, with the row called `title` selected when it is there.
+fn restart_at(mut s: State, title: str) {
+    restart(mut s)
+    if s.results.find_index(|r| r.title == title) is .Some(at) {
+        s.sel = at
+        reveal_selection(mut s)
+    }
+}
+
+/// A held tile has the same corners as the light behind it.
+fn tile_face(s: State, opacity: f32) -> ui.Style {
+    ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(press_ink(ground(s))), radius: s.mode.grid().round, corners: .Squircle, opacity }
+}

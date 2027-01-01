@@ -1,0 +1,110 @@
+namespace bloodcast
+
+priv fn page_of(first: u64, count: u64, more: str) -> str {
+    let out = ""
+    for i in first..first + count { out.push("row Leaf $i\ncopy $i\n") }
+    if more.len() > 0u64 { "${out}more $more\n" } else { out }
+}
+
+/// A list with its first page on screen.
+priv fn leafing(live: bool) -> State {
+    let s = State {}
+    s.extensions = [read_extension("leaves", "name Leaves\ncommand find Find a Leaf\n${if live { "live\n" } else { "" }}") ?? Extension { id: "", name: "" }]
+    update(mut s, .SetQuery("Find a Leaf"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), page_of(1u64, 40u64, "2\\\\a"), 0u64, false)
+    s
+}
+
+test "the next page is wanted near the end, and only of what is on screen whole" {
+    let s = leafing(false)
+    assert s.results.len() == 40u64 && s.extending.told.more == "2\\a" && wanted_further(s) == ""
+    s.sel = 35
+    assert wanted_further(s) == "2\\a"
+    s.sel = 0
+    s.scroll = list_end(s) - LIST_H
+    assert wanted_further(s) == "2\\a"
+    // What is typed narrows down what is there. A page for each letter would be asked for nothing.
+    s.query = "leaf 3"
+    assert wanted_further(s) == ""
+    assert read_told("row a\nmore ${"x".repeat(4001u64)}\n").more == "" && read_told("row a\nmore\n").more == ""
+}
+
+test "it goes behind the others, and nothing jumps" {
+    let s = leafing(true)
+    s.sel = 36
+    s.scroll = 300.0
+    take_further(mut s, asked_of(s), page_of(39u64, 12u64, "3"), 0u64)
+    // Two of them were there already: something new came in above meanwhile.
+    assert s.results.len() == 50u64 && s.sel == 36u64 && s.scroll == 300.0 && s.results[49].title == "Leaf 50" && s.extending.told.more == "3" && s.extending.view.pages == 1u64
+    // An answer to something else is none, nor one that comes after going back.
+    take_further(mut s, "other", page_of(90u64, 5u64, ""), 0u64)
+    assert s.results.len() == 50u64
+    // A page that only says the same again was the last.
+    take_further(mut s, asked_of(s), page_of(1u64, 9u64, "4"), 0u64)
+    assert s.results.len() == 50u64 && s.extending.told.more == "" && !s.status_bad
+}
+
+test "a page that does not come leaves the others, and tells why" {
+    let s = leafing(true)
+    take_further(mut s, asked_of(s), "say The site is not reachable\n", 0u64)
+    assert s.results.len() == 40u64 && s.status == "The site is not reachable" && s.extending.told.more == ""
+    let t = leafing(true)
+    take_further(mut t, asked_of(t), "row half", 1u64)
+    assert t.results.len() == 40u64 && t.status_bad && !t.extending.told.failed
+}
+
+test "a list ends at a thousand rows" {
+    let s = leafing(true)
+    for i in 1u64..12u64 { if s.extending.told.more.len() > 0u64 { take_further(mut s, asked_of(s), page_of(i * 100u64, 100u64, "on"), 0u64) } }
+    assert s.results.len() == 1000u64 && s.extending.told.more == ""
+}
+
+test "rows that are made anew come back with as many pages" {
+    let s = leafing(false)
+    take_further(mut s, asked_of(s), page_of(41u64, 40u64, "3"), 0u64)
+    s.sel = 60
+    s.extending.stale = true
+    // The first is gone now. Until all are there, the old ones stay.
+    take_told(mut s, asked_of(s), page_of(2u64, 40u64, "2"), 0u64, false)
+    assert s.results.len() == 80u64 && s.results[0].title == "Leaf 1" && wanted_further(s) == "2"
+    take_further(mut s, asked_of(s), page_of(42u64, 40u64, "3"), 0u64)
+    assert s.results.len() == 80u64 && s.results[0].title == "Leaf 2" && s.results[s.sel].title == "Leaf 61" && s.extending.told.more == "3" && s.extending.view.pages == 1u64
+    // Another question begins with one page.
+    assert !extension_due(mut s, 1u64)
+    let _ = leave_place(mut s)
+    s.only = "x"
+    take_told(mut s, asked_of(s), page_of(1u64, 5u64, "2"), 0u64, false)
+    assert s.results.len() == 5u64 && s.extending.view.pages == 0u64
+}
+
+test "pages do not go on for ever while nobody moves" {
+    let s = leafing(true)
+    s.sel = 39
+    let came: u64 = 0
+    while wanted_further(s).len() > 0u64 && came < 100u64 {
+        s.sel = 39
+        take_further(mut s, asked_of(s), page_of(100u64 + came, 1u64, "on"), 0u64)
+        s.scroll = list_end(s) - LIST_H
+        came += 1u64
+        s.extending.view.stood = s.sel
+        s.extending.view.stood_at = s.scroll
+    }
+    assert came == 10u64
+    s.sel += 1u64
+    assert wanted_further(s) == "on"
+}
+
+priv fn leaf(name: str, kind: str) -> str { "row $name\nsection $kind\ncopy $name\n" }
+
+test "a page puts nothing under the finger" {
+    let s = State {}
+    s.extensions = [read_extension("leaves", "name Leaves\ncommand find Find a Leaf\nlive\n") ?? Extension { id: "", name: "" }]
+    update(mut s, .SetQuery("Find a Leaf"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), "${leaf("A", "Old")}${leaf("B", "New")}${leaf("C", "New")}more 2\n", 0u64, false)
+    s.sel = 1
+    // It says that something belongs above.
+    take_further(mut s, asked_of(s), "${leaf("X", "Old")}${leaf("Y", "New")}", 0u64)
+    assert s.results.len() == 5u64 && s.results[s.sel].title == "B" && s.results[s.sel].action == Action.Copy("B")
+}

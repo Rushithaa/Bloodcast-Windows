@@ -1,0 +1,121 @@
+/// The way through Bloodcast's own places: the search, the pages of Settings and What's New. There is one window at a time,
+/// Back goes one step, and the arrow lists the steps when it is held.
+namespace bloodcast
+
+@derive(Copy, Eq)
+pub enum Stop {
+    Search
+    Page(Page)
+    News
+}
+
+/// How Settings was reached, kept while What's New is in its place.
+pub struct Way {
+    pub page: Page
+    pub past: Vec<Page>
+    pub came: bool
+}
+
+/// How long the arrow is held before it lists the way.
+pub const HOLD_NS: u64 = 350000000
+/// How many pages Back can return to.
+pub const MOST_PAGES: u64 = 32
+
+pub fn way_of(p: Pane) -> Way { Way { page: p.page, past: p.past.clone(), came: p.came } }
+
+/// From the start to where it is now. A page that was shown twice stands where it was last.
+priv fn stops(way: Option<Way>, news: bool) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    let .Some(w) = way else { return if news { [.Search, .News] } else { out } }
+    if w.came { out.push(.Search) }
+    let pages = w.past.clone()
+    pages.push(w.page)
+    for i in 0..pages.len() { if !pages[i + 1u64..].any(|p| p == pages[i]) { out.push(.Page(pages[i])) } }
+    if news { out.push(.News) }
+    out
+}
+
+pub fn pane_stops(s: State) -> Vec<Stop> { stops(.Some(way_of(s.pane)), false) }
+pub fn log_stops(s: State) -> Vec<Stop> { if is_reading(s) && !extension_page(s) { stops(s.log.way, true) } else { [] } }
+
+pub fn said_stop(s: State, stop: Stop) -> str {
+    match stop {
+        .Search => "Bloodcast"
+        .Page(p) => said_page(s, p.label())
+        .News => s.tongue.say("What’s New")
+    }
+}
+
+pub fn pane_has_way(p: Pane) -> bool { p.past.len() > 0u64 || p.came }
+
+/// Remember the page before moving to another one.
+pub fn pane_remember(mut p: Pane) {
+    p.past.push(p.page)
+    if p.past.len() > MOST_PAGES { p.past = p.past[1..MOST_PAGES + 1u64].to_vec() }
+}
+
+/// Go to `page`, remembering the one before it.
+pub fn pane_to(mut p: Pane, page: Page) {
+    if page == p.page { return }
+    pane_remember(mut p)
+    p.future.clear()
+    p.page = page
+}
+
+/// One page back, or to the search that Settings came out of.
+pub fn pane_back(mut p: Pane) {
+    p.find = ""
+    let n = p.past.len()
+    if n > 0u64 {
+        p.future.push(p.page)
+        p.page = p.past[n - 1u64]
+        p.past.truncate(n - 1u64)
+    } else if p.came {
+        p.close = true
+        p.leave = true
+    }
+}
+
+pub fn walk_to(mut s: State, i: u64) {
+    match pane_stops(s).get_cloned(i) {
+        .Some(.Search) => {
+            s.pane.close = true
+            s.pane.leave = true
+        }
+        .Some(.Page(to)) => while s.pane.page != to && s.pane.past.len() > 0u64 { pane_back(mut s.pane) }
+        _ => {}
+    }
+}
+
+/// From What's New back to the page that led there. Returns false when none did.
+pub fn back_to_settings(mut s: State) -> bool {
+    if !is_reading(s) { return false }
+    let .Some(w) = s.log.way.clone() else { return false }
+    s.log.way = .None
+    s.pane.page = w.page
+    s.pane.past = w.past
+    s.pane.future = []
+    s.pane.came = w.came
+    s.pane.back = true
+    s.pane.show = true
+    true
+}
+
+pub fn list_way(mut s: State) {
+    let all = log_stops(s)
+    if all.len() < 2u64 { return }
+    let items: Vec<MenuItem> = [MenuItem { label: said_stop(s, stop), act: .Stop(stop) } for stop in all]
+    s.pointer = Pointer {}
+    s.menus += 1
+    s.menu = Menu { open: true, title: "Go Back", keys: "", sel: items.len() - 1u64, items, x: EDGE, y: HEADER_H - 6.0 }
+    s.root = Root { x: 20.0, y: 16.0 }
+}
+
+/// What was chosen in that list.
+pub fn go_to_stop(mut s: State, to: Stop) {
+    match to {
+        .Search => update(mut s, .SetMode(.All))
+        .Page(p) => if back_to_settings(mut s) { while s.pane.page != p && s.pane.past.len() > 0u64 { pane_back(mut s.pane) } }
+        .News => {}
+    }
+}

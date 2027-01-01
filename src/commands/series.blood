@@ -1,0 +1,65 @@
+/// Several things after one Return: apps and links that are opened together, something copied before a page opens. Each waits for the one
+/// before it, and when one fails, those behind it are left.
+namespace bloodcast
+
+priv const MOST_THEN: u64 = 20
+
+/// Take a line `then WORD TEXT` behind `act`. Only what is done at once can follow: a list or a question can't stand in the middle.
+fn read_then(mut act: ExtensionAct, text: str) {
+    let (word, rest) = word_and_text(text)
+    let .Some(kind) = act_kind(word) else { return }
+    if !(kind is .Copy | .Paste | .Open | .Show | .Picture | .Clear | .Remind | .Large) || act.kind is .Do | .Go | .Page | .SetUp || act.then.len() >= MOST_THEN { return }
+    // What empties the clipboard asks, also when it comes last.
+    if kind is .Clear { act.asks = true }
+    act.then.push(ExtensionAct { kind, value: unwritten(rest), hidden: word == "copy-secret" })
+}
+
+/// The app that opens the last thing that `act` does.
+fn read_opener(mut act: ExtensionAct, app: str) {
+    let n = act.then.len()
+    if n > 0u64 { act.then[n - 1u64].with = app.clone() } else { act.with = app.clone() }
+}
+
+/// What `act` does, one after the other. Pasting goes to another app and closes the search, so nothing follows it.
+fn one_by_one(act: ExtensionAct) -> Vec<ExtensionAct> {
+    let out: Vec<ExtensionAct> = [ExtensionAct { then: [], ..act.clone() }]
+    for a in act.then { if !(out[out.len() - 1u64].kind is .Paste) { out.push(a.clone()) } }
+    out
+}
+
+/// What is done for `act` of the extension `id` without asking or showing anything, or `None` for all else.
+fn at_once(s: State, id: str, act: ExtensionAct) -> Option<Action> {
+    match act.kind {
+        .Open => .Some(opening(s, id, act))
+        .Picture => .Some(copying_kept(s, id, act.value))
+        .Remind => .Some(reminding(act.value, s.now))
+        .Clear => .Some(.EmptyClipboard)
+        .Wallpaper => .Some(onto_desktop(s, id, act.value))
+        .Copy | .Paste | .Show | .Large => .Some(action_for(s, act, ""))
+        _ => .None
+    }
+}
+
+/// Do all that a row says, from the next turn on.
+fn begin_series(mut s: State, act: ExtensionAct) {
+    let id = extension_place(s).extension
+    say(mut s, "")
+    s.delivery.message = ""
+    s.delivery.actions = []
+    for one in one_by_one(act) { if at_once(s, id, one) is .Some(a) { s.delivery.actions.push(a) } }
+    s.delivery.series = true
+    s.delivery.aside = false
+}
+
+/// Whether one of the series failed. Then nothing more of it is done, and why is said, also when the search is closed by now.
+fn series_failed(mut s: State) -> bool {
+    if !s.delivery.series || !s.status_bad { return false }
+    s.delivery.actions = []
+    s.delivery.series = false
+    s.delivery.message = ""
+    if !s.windows.seen {
+        s.notice = s.status.clone()
+        s.summon = true
+    }
+    true
+}

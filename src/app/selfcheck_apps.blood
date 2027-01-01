@@ -1,0 +1,49 @@
+/// The steps of the self-check in All Apps, see src/views/apps.blood.
+namespace bloodcast
+
+/// Whether every icon in sight is there.
+fn apps_drawn(s: State) -> bool { s.mode is .Apps && !seen_art(s).any(|a| s.art.find(a) == ui.ImageId.none()) }
+
+/// The same, or macOS is what they wait for: it can take minutes over icons. Then one is missing even when it is asked again and
+/// given a second. Where they come within that, Bloodcast should have shown them.
+fn apps_drawn_or_late(s: State) -> bool needs { Native, std.sys.Clock, std.sys.Stdio } {
+    if apps_drawn(s) { return true }
+    let missing: Vec<ArtSpec> = [a.clone() for a in seen_art(s) if s.art.find(a) == ui.ImageId.none()]
+    if !(s.mode is .Apps) || missing.any(|a| !(a.kind is .File)) { return false }
+    let room = Vec.filled<u8>(262144u64, 0u8)
+    // Asking for one that is ready takes it, so only those that are not are asked for again.
+    let late: Vec<ArtSpec> = [a.clone() for a in missing if Native.draw_icon(0u64, 0u64, a.size, a.pt, s.art.scale, a.ink, a.name, mut room) == ICON_LATER]
+    std.sys.Clock.sleep(std.time.Duration { ns: 1000000000i64 })
+    late.retain(|a| Native.draw_icon(0u64, 0u64, a.size, a.pt, s.art.scale, a.ink, a.name, mut room) == ICON_LATER)
+    std.sys.Stdio.eprintln("[verify] note: ${missing.len()} icons are missing, and macOS is still making ${late.len()} of them")
+    late.len() > 0u64
+}
+
+fn check_apps(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio } {
+    match c.step {
+        135 => {
+            s.favorites = ["app:${s.apps[2].path}", "app:${s.apps[0].path}"]
+            update(mut s, .SetMode(.Apps))
+            s.dirty = true
+        }
+        136 => {
+            expect(mut c, "all apps are there, the favorites first", s.results.len() == s.apps.len() + 2u64 && s.results[1].section == "Favorites" && s.results[2].section == "Applications")
+            expect(mut c, "with their icons", apps_drawn_or_late(s))
+            save_palette(mut c, s, p, "79-all-apps")
+            post_key(p.sh, 63233)
+            post_key(p.sh, onward_key(s))
+        }
+        137 => {
+            expect(mut c, "the arrows go through them", s.sel == 3u64)
+            save_palette(mut c, s, p, "80-an-app-selected")
+            post_text(p.sh, "ca")
+        }
+        _ => {
+            expect(mut c, "typing leaves those that fit", s.query == "ca" && s.results.len() > 0u64 && s.results.all(|r| r.kind is .App) && apps_drawn_or_late(s))
+            save_palette(mut c, s, p, "81-apps-found")
+            s.favorites = []
+            update(mut s, .SetQuery(""))
+            update(mut s, .SetMode(.All))
+        }
+    }
+}

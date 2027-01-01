@@ -1,0 +1,131 @@
+/// The user's files when something else writes them while Bloodcast runs: an editor, a backup that is put back, another computer they
+/// are synced with. Bloodcast runs for weeks. It would go on with what they once said, and write its own older lists over them.
+namespace bloodcast
+
+/// What the files were like when they were read last.
+@derive(std.Default)
+pub struct Outside {
+    /// Those in `OWN_LISTS`, or nothing before they were read.
+    lists: Vec<u64> = []
+    /// The favorites and what is hidden, as the files had them then.
+    favorites: Vec<str> = []
+    hidden: Vec<str> = []
+    /// All that the user writes.
+    files: u64 = 0
+    /// The opening at which those were looked at last.
+    looked: u64 = 0
+}
+
+/// What Bloodcast keeps by itself.
+priv const OWN_LISTS: [str; 3] = ["habits.tsv", "favorites.txt", "hidden.txt"]
+/// So many files are looked at in a folder.
+priv const MOST_MARKED: u64 = 2000
+
+priv fn mixed_in(mark: u64, n: u64) -> u64 { std.u64.wrapping_mul(mark ^ n, 1099511628211u64) }
+
+/// Where the own file called `name` is, when it is a link too.
+priv fn real_own(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let path = own_path(name)
+    std.sys.Fs.resolve(path) ?? path
+}
+
+/// What tells the file at `path` from the one that was there before, or 0 when there is none. `last` becomes when it was written, if
+/// that is later.
+priv fn mark_of(path: str, mut last: i64) -> u64 needs { std.sys.Fs } {
+    let .Ok(stat) = try std.sys.Fs.stat(path) else { return 0 }
+    if stat.kind is .Dir { return 1 }
+    last = std.num.max<i64>(last, std.num.max<i64>(stat.modified.ns, stat.changed.ns))
+    let mark = mixed_in(14695981039346656037u64, std.i64.unsigned_abs(stat.modified.ns))
+    mixed_in(mixed_in(mixed_in(mixed_in(mixed_in(mark, std.i64.unsigned_abs(stat.changed.ns)), stat.len), stat.inode), stat.inode_hi), stat.dev)
+}
+
+/// The same for all that is in `dir` and in its folders, in whatever order they are listed.
+priv fn mark_below(dir: str, mut last: i64) -> u64 needs { std.sys.Fs } {
+    let out: u64 = 0
+    let n: u64 = 0
+    let folders: Vec<str> = [""]
+    let at: u64 = 0
+    while at < folders.len() {
+        let inside = folders[at].clone()
+        at += 1u64
+        for e in (try std.sys.Fs.list("$dir/$inside")).ok() ?? [] {
+            if e.name.starts_with(".") || n >= MOST_MARKED { continue }
+            n += 1u64
+            let file = if inside.len() == 0u64 { e.name.clone() } else { "$inside/${e.name}" }
+            let mark = mark_of(if e.kind is .Symlink { std.sys.Fs.resolve("$dir/$file") ?? "" } else { "$dir/$file" }, mut last)
+            if mark == 1u64 && leads_on(file, folders.len()) { folders.push(file.clone()) }
+            for i in 0..file.len() { mark = mixed_in(mark, file.byte(i).to_u64()) }
+            out = std.u64.wrapping_add(out, mark)
+        }
+    }
+    out
+}
+
+/// What the user's files are like now.
+fn files_mark(mut last: i64) -> u64 needs { std.sys.Fs, std.sys.Env } {
+    let out: u64 = 0
+    for name in ["settings.txt", "commands.tsv", "bindings.tsv"] { out = mixed_in(out, mark_of(real_own(name), mut last)) }
+    for name in ["snippets", "scripts"] { out = mixed_in(out, mark_below(own_path(name), mut last)) }
+    out
+}
+
+/// What the own lists are like now: after they were read, and after they were written.
+fn note_lists(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    let last: i64 = 0
+    s.outside.lists = [mark_of(real_own(name), mut last) for name in OWN_LISTS]
+    s.outside.favorites = s.favorites.clone()
+    s.outside.hidden = s.hidden.clone()
+}
+
+/// What `ours` and `theirs` are together, which both were `was` before: what either added is there, what either took away is not.
+priv fn merged_keys(was: Vec<str>, ours: Vec<str>, theirs: Vec<str>) -> Vec<str> {
+    if ours == was { return theirs.clone() }
+    let out = [k.clone() for k in ours if !was.contains(k) || theirs.contains(k)]
+    for k in theirs { if !was.contains(k) && !out.contains(k) { out.push(k.clone()) } }
+    out
+}
+
+/// Take in the own lists that were changed from outside. What was used, marked or hidden here since then stays. One that is gone,
+/// empty or not readable changes nothing: whoever writes it may be halfway.
+fn take_lists(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    if s.sandbox || s.outside.lists.len() == 0u64 { return }
+    for i in 0..OWN_LISTS.len() {
+        let last: i64 = 0
+        let mark = mark_of(real_own(OWN_LISTS[i]), mut last)
+        if mark == s.outside.lists[i] { continue }
+        s.outside.lists[i] = mark
+        if mark == 0u64 { continue }
+        let .Ready(text) = load_own(OWN_LISTS[i]) else { continue }
+        if text.trim().len() == 0u64 { continue }
+        if i == 0u64 {
+            let habits = parse_habits(text)
+            if s.habits_dirty { for h in s.habits { if !habits.any(|k| k.key == h.key && k.at >= h.at) {
+                habits.retain(|k| k.key != h.key)
+                habits.push(h.clone())
+            } } }
+            settle_habits(mut habits, s.now)
+            s.habits = habits
+        } else {
+            let keys = keys_in(text)
+            if i == 1u64 {
+                s.favorites = merged_keys(s.outside.favorites, s.favorites, keys)
+                s.outside.favorites = keys
+            } else {
+                s.hidden = merged_keys(s.outside.hidden, s.hidden, keys)
+                s.outside.hidden = keys
+            }
+        }
+    }
+}
+
+/// Whether the user's files have to be read again, which is looked at once at each opening. Not before whoever writes them is done,
+/// not over a change that is still to be saved, and not when they are gone: then what they said still counts.
+fn files_changed(mut s: State) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if s.outside.looked == s.shows || s.pane.open || s.changed.len() > 0u64 || s.binding_edits.len() > 0u64 || s.saving.left.len() > 0u64 || s.saving.keys.len() > 0u64 { return false }
+    let last: i64 = 0
+    let mark = files_mark(mut last)
+    let age = std.sys.Clock.wall().ns - last
+    if age >= 0 && age < QUIET_NS { return false }
+    s.outside.looked = s.shows
+    mark != s.outside.files && mark_of(real_own("settings.txt"), mut last) != 0u64
+}

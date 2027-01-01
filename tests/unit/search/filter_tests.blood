@@ -1,0 +1,282 @@
+namespace bloodcast
+
+priv fn many_kinds() -> State {
+    let s = State { os: .Mac, home: "/Users/me", now: 1000000, settings: settings_panes(.Mac), system: builtin_system(.Mac, Desk {}) }
+    s.apps = [AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }, AppEntry { name: "Safari", path: "/Applications/Safari.app" }, AppEntry { name: "Slack", path: "/Applications/Slack.app" }]
+    s.commands = [CommandEntry { name: "Source Hub", kind: "url", value: "https://example.com" }, CommandEntry { name: "Sort Mail", kind: "shell", value: "true" }]
+    s.snippets = [SnippetEntry { name: "Signature", body: "Bye", preview: "Bye" }]
+    rebuild(mut s)
+    s
+}
+
+/// Choose the filter with the value `only` in the menu.
+priv fn narrow_to(mut s: State, only: str) {
+    update(mut s, .OpenFilter)
+    let .Some(at) = s.menu.items.find_index(|m| m.act is .Only(o) && o == only) else { assert false }
+    update(mut s, .Pick(at))
+}
+
+priv fn kinds_of(s: State) -> str { std.text.join([f.1.clone() for f in filters_now(s)], ",") }
+
+test "the filter comes with two kinds, and stays until the words are gone" {
+    let s = many_kinds()
+    assert !has_filter(s)
+    update(mut s, .OpenFilter)
+    assert !s.menu.open
+    // Web searches are offered for any words.
+    update(mut s, .SetQuery("slack"))
+    assert s.results.len() > 1u64 && !has_filter(s)
+    update(mut s, .SetQuery("s"))
+    assert has_filter(s) && kinds_of(s) == "Everything,Apps,Files,Commands,Settings,Web"
+    update(mut s, .SetQuery("slack"))
+    assert has_filter(s) && kinds_of(s) == "Everything,Apps,Files,Web"
+    update(mut s, .SetQuery(""))
+    assert !has_filter(s)
+}
+
+test "each kind shows only its own, under its name" {
+    let s = many_kinds()
+    update(mut s, .SetQuery("s"))
+    let all = s.results.len()
+    for (only, name) in [("app", "Apps"), ("command", "Commands"), ("setting", "Settings"), ("web", "Web")] {
+        narrow_to(mut s, only)
+        assert s.only == only && filter_name(s) == name && s.query == "s" && s.sel == 0u64 && s.scroll == 0.0
+        assert s.results.len() > 0u64 && s.results.len() < all
+        assert s.results.all(|r| r.section == (if r.kind is .Fallback { "Look elsewhere" } else { name }))
+    }
+    narrow_to(mut s, "")
+    assert s.results.len() == all && filter_name(s) == "Everything"
+}
+
+test "a row is of the kind that it is called" {
+    let s = many_kinds()
+    let bit_of = [("source hub", "web"), ("sort mail", "command"), ("signature", "command"), ("lock screen", "command"), ("bluetooth", "setting"), ("bloodcast settings", "setting"), ("clipboard history", "command")]
+    for (query, only) in bit_of {
+        update(mut s, .SetQuery(""))
+        update(mut s, .SetQuery(query.clone()))
+        let first = s.results[0].title.clone()
+        s.only = only.clone()
+        rebuild(mut s)
+        assert std.text.ascii_lower_str(first) == query && s.results.any(|r| r.title == first)
+    }
+    // A file on this computer is no link, also when its path is filled in first.
+    for path in ["~/Notes/{date}.md", "~/Notes/{query}.md", "~/Notes/log.md"] {
+        s.commands = [CommandEntry { name: "Daily Log", kind: "app", value: path.clone() }]
+        s.only = ""
+        update(mut s, .SetQuery(""))
+        update(mut s, .SetQuery("daily log"))
+        assert kind_bit(s.results[0]) == IS_COMMAND
+    }
+    let dictionary = ResultItem { kind: .Fallback, title: "Look Up", payload: "", action: .Open("dict://a") }
+    let answer = ResultItem { kind: .Calculator, title: "4", payload: "", action: .Copy("4") }
+    assert kind_bit(dictionary) == 0u64 && kind_bit(answer) == 0u64
+}
+
+test "a filter goes with the words it was chosen for" {
+    let acts: Vec<Msg> = [Msg.SetQuery(""), .CycleMode(false), .SetMode(.Files), .SetQuery("> ls"), .SetQuery("~/"), .Hide]
+    for act in acts {
+        let s = many_kinds()
+        update(mut s, .SetQuery("s"))
+        narrow_to(mut s, "app")
+        update(mut s, .SetQuery("sl"))
+        assert s.only == "app" && s.results.len() == 1u64
+        s.look.folder = Folder { path: "/Users/me", read: true, inside: [Inside { name: "Movies", folder: true }] }
+        update(mut s, act.clone())
+        assert s.only == "" && !s.want_hide
+    }
+    // Esc takes both at once, and what was looked for before comes back among everything.
+    let s = many_kinds()
+    update(mut s, .SetQuery("s"))
+    narrow_to(mut s, "app")
+    update(mut s, .Hide)
+    assert s.query == "" && !has_filter(s)
+    s.past = ["sa"]
+    s.sel = 0u64
+    assert recall(mut s) && s.query == "sa" && s.only == ""
+    narrow_to(mut s, "app")
+    reset_after_hide(mut s)
+    assert s.only == "" && !has_filter(s)
+}
+
+test "narrowed to files, all of them are looked for, from the first letter" {
+    let s = many_kinds()
+    update(mut s, .SetQuery("s"))
+    assert wanted_files(s) == ""
+    narrow_to(mut s, "file")
+    assert wanted_files(s) == "files\n-\n${s.prefs.files_in}\n0\ns"
+    // The one who asks Spotlight is told not to. Linux has none.
+    s.prefs.own_files = true
+    s.os = .Mac
+    assert wanted_files(s) == "files\n-\n${s.prefs.files_in}\n0o\ns"
+    s.os = .Linux
+    assert wanted_files(s) == "files\n-\n${s.prefs.files_in}\n0\ns"
+    narrow_to(mut s, "")
+    update(mut s, .SetQuery("sla"))
+    assert wanted_files(s).starts_with("few\n")
+    s.prefs.files = false
+    rebuild(mut s)
+    assert !kinds_of(s).contains("Files")
+}
+
+test "the files that are there stay until the others come" {
+    let s = many_kinds()
+    update(mut s, .SetQuery("s"))
+    update(mut s, .SetQuery("sla"))
+    s.look.found = [Found { path: "/Users/me/sla $i.txt", kind: "t" } for i in 1..10]
+    s.look.asked = wanted_files(s)
+    rebuild(mut s)
+    let shown = [r.clone() for r in s.results if r.kind is .File]
+    assert shown.len() == 5u64
+    narrow_to(mut s, "file")
+    assert s.results.len() == 9u64 && s.results.all(|r| r.section == "Files")
+    narrow_to(mut s, "")
+    let again = [r.clone() for r in s.results if r.kind is .File]
+    assert again.len() == 5u64
+}
+
+test "the menu is where it is in every view, and a letter finds a kind" {
+    let s = many_kinds()
+    update(mut s, .SetQuery("s"))
+    narrow_to(mut s, "setting")
+    update(mut s, .OpenFilter)
+    assert s.menu.title == "Show" && s.menu.keys == "⌘P" && s.menu.items[s.menu.sel].label == "Settings"
+    update(mut s, .CloseMenu)
+    assert s.only == "setting"
+}
+
+test "what is chosen stays to be chosen when nothing of it is left" {
+    let s = many_kinds()
+    update(mut s, .SetQuery("s"))
+    narrow_to(mut s, "app")
+    update(mut s, .SetQuery("zzzz"))
+    assert s.results.len() == 0u64 && empty_subtitle(s) == "Showing Apps only. Press ⌘P to change that" && kinds_of(s).contains("Apps")
+    update(mut s, .SetQuery("slakc"))
+    assert s.results.len() == 1u64 && s.results[0].section == "Did you mean"
+}
+
+test "the button moves nothing, and what it lists is what there is" {
+    let s = many_kinds()
+    s.native_glass = true
+    let sh = ui.FakeShell {}
+    let w = ui.Scene.open<Msg>(4096u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let button = main_id().child("header").child("search_row").child("filter")
+    update(mut s, .SetQuery("slack"))
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    let list = w.rect_of(list_id()) ?? ui.Rect.zero()
+    assert w.rect_of(button) is .None
+    let end: f32 = 0.0
+    for only in ["", "app", "setting"] {
+        update(mut s, .SetQuery("s"))
+        narrow_to(mut s, only)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let .Some(r) = w.rect_of(button) else { assert false }
+        let now = w.rect_of(list_id()) ?? ui.Rect.zero()
+        assert (end == 0.0 || std.f32.abs(r.x + r.w - end) < 0.5) && r.h == 24.0 && now.y == list.y && now.h == list.h
+        end = r.x + r.w
+    }
+    for m in [Mode.All, .Clipboard, .Files, .Screenshots, .Emoji, .Windows, .Processes, .Apps, .Snippets, .Notes] {
+        update(mut s, .SetMode(m))
+        assert has_filter(s) == (filters_now(s).len() > 0u64)
+        update(mut s, .SetQuery("s"))
+        assert has_filter(s) == (filters_now(s).len() > 0u64)
+    }
+}
+
+test "a folded bar has no filter" {
+    let s = many_kinds()
+    s.prefs.bar = "list"
+    s.native_glass = true
+    rebuild(mut s)
+    take_in(mut s, .OpenFilter)
+    assert !s.menu.open && !has_filter(s)
+    take_in(mut s, .SetQuery("s"))
+    assert has_filter(s)
+    narrow_to(mut s, "app")
+    take_in(mut s, .Hide)
+    assert is_bar(s) && s.only == "" && !has_filter(s)
+}
+
+test "nothing found says so at once while the files that are looked for would not show" {
+    let s = many_kinds()
+    update(mut s, .SetQuery("s"))
+    narrow_to(mut s, "app")
+    update(mut s, .SetQuery("szzz"))
+    s.look.waiting = true
+    assert s.results.len() == 0u64 && !coming(s) && spoken(s).starts_with("No results")
+    s.only = "file"
+    assert coming(s) && spoken(s) == ""
+}
+
+test "a link that is found and the search for the same words keep apart" {
+    let s = many_kinds()
+    s.commands = [CommandEntry { name: "Search Shop", kind: "url", value: "https://example.com/?q={query}" }, CommandEntry { name: "Search Mail", kind: "shell", value: "true" }]
+    update(mut s, .SetQuery("search"))
+    narrow_to(mut s, "web")
+    let shops = [r.section.clone() for r in s.results if r.title == "Search Shop"]
+    assert shops == ["Web", "Look elsewhere"]
+}
+
+test "letters in a menu pick a row by the name it has here" {
+    let s = many_kinds()
+    s.tongue = tongue_of("ru", "0\tEverything\n0\tSettings", "Русский\t0\t0\t0\t0\nВсё\nНастройки") ?? Tongue {}
+    update(mut s, .SetQuery("s"))
+    update(mut s, .OpenFilter)
+    assert said_menu_title(s) == s.tongue.say("Show")
+    update(mut s, .SetQuery("sн"))
+    assert s.menu.items[s.menu.sel].label == "Settings"
+    // Its English name still does.
+    update(mut s, .SetQuery("sf"))
+    assert s.menu.items[s.menu.sel].label == "Files" && s.query == "s"
+}
+
+test "first key frame opens the filter from its actual button" {
+    let s = many_kinds()
+    let w = ui.Scene.open<Msg>(2048u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    let button = main_id().child("header").child("search_row").child("filter")
+    for only in ["", "app", "setting"] {
+        update(mut s, .SetQuery("s"))
+        narrow_to(mut s, only)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let r = w.rect_of(button) ?? ui.Rect.zero()
+        take_in(mut s, .OpenFilter)
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let skin = w.rect_of(skin_id()) ?? ui.Rect.zero()
+        assert r.w > 0.0 && r.x == skin.x && r.y == skin.y && r.w == skin.w && r.h == skin.h
+        take_in(mut s, .CloseMenu)
+    }
+}
+
+test "a filter can turn round midflight and opens and closes at once with less motion" {
+    let s = many_kinds()
+    take_in(mut s, .SetQuery("s"))
+    let w = ui.Scene.open<Msg>(2048u64, WIN_W, WIN_H)
+    let sh = ui.FakeShell {}
+    for ms in [1000u64, 1010, 1060, 1080, 2000] {
+        w.invalidate()
+        w.input_with(mut s, ui.Input.Tick { now_ns: ms * 1000000u64 }, draw, on_msg)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        if ms == 1000u64 { take_in(mut s, .OpenFilter) }
+        if ms == 1060u64 || ms == 1080u64 {
+            let from = w.rect_of(skin_id()) ?? ui.Rect.zero()
+            assert from.w > MORE_D && from.w < MENU_W
+            take_in(mut s, if ms == 1060u64 { Msg.CloseMenu } else { Msg.OpenFilter })
+            w.invalidate()
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+            let to = w.rect_of(skin_id()) ?? ui.Rect.zero()
+            assert to.x == from.x && to.y == from.y && to.w == from.w && to.h == from.h
+        }
+    }
+    assert (w.rect_of(skin_id()) ?? ui.Rect.zero()).w == MENU_W && !w.wants_frame()
+    w.prefer(.Instant)
+    for open in [false, true, false] {
+        take_in(mut s, if open { Msg.OpenFilter } else { Msg.CloseMenu })
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert (w.rect_of(skin_id()) is .Some(_)) == open && !w.wants_frame()
+    }
+}

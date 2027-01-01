@@ -1,0 +1,263 @@
+namespace bloodcast
+
+priv fn val(expr: str) -> f64 {
+    evaluate(expr) ?? -123456.0
+}
+
+priv fn rejects(expr: str) -> bool {
+    let r = try evaluate(expr)
+    r is .Err { .. }
+}
+
+test "an answer stays while the sum goes on" {
+    for c in [("2+2*", "4"), ("2+2×", "4"), ("1,200 + 3 -", "1203"), ("2+2*(", "4"), ("5 km to mi +", "3.10686 mi")] {
+        let a = answer_so_far(c.0, Moment {}) ?? Answer { text: "" }
+        assert a.text == c.1 && a.note == "So far" && answer(c.0, Moment {}) is .None
+    }
+    // Nothing was worked out before these.
+    for q in ["c++", "5-", "a/b/", "2+2", "2+2*-(", "-", ""] { assert answer_so_far(q, Moment {}) is .None }
+}
+
+test "arithmetic precedence and parentheses" {
+    assert val("2+2") == 4.0
+    assert val("2+3*4") == 14.0
+    assert val("(2+3)*4") == 20.0
+    assert val("10 - 3 - 2") == 5.0
+    assert val("12 / 4 / 3") == 1.0
+    assert val("2^3^2") == 512.0
+    assert val("-2^2") == -4.0
+    assert val("2^-3") == 0.125
+    assert val(" 7 * ( 1 + 2 ) ") == 21.0
+}
+
+test "decimals, signs, constants and functions" {
+    assert val("1.5*2") == 3.0
+    assert val(".5 + .25") == 0.75
+    assert val("+5") == 5.0
+    assert val("--5") == 5.0
+    assert val("sqrt(16)") == 4.0
+    assert val("abs(-7)") == 7.0
+    assert val("round(2.6)") == 3.0
+    assert val("floor(2.9)") == 2.0
+    assert val("ceil(2.1)") == 3.0
+    assert val("min(3, 8)") == 3.0
+    assert val("max(3, 8)") == 8.0
+    assert val("pow(2, 10)") == 1024.0
+    assert val("hypot(3, 4)") == 5.0
+    assert val("PI") > 3.14 && val("pi") < 3.15
+    assert val("tau") > 6.28
+    assert val("ln(e)") == 1.0
+    assert bare_call("ln e") == bare_call("ln 2.718281828459045")
+    assert val("log10(1000)") == 3.0
+    assert val("sin(0)") == 0.0
+}
+
+test "calculator errors are explicit" {
+    assert rejects("")
+    assert rejects("2+")
+    assert rejects("2 3")
+    assert rejects("1/0")
+    assert rejects("sqrt(-4)")
+    assert rejects("nope(2)")
+    assert rejects("sqrt(1, 2)")
+    assert val("((((2))))") == 2.0
+    let deep = ""
+    for _ in 0..80 {
+        std.text.push_byte(mut deep, 40u8)
+    }
+    std.text.push_byte(mut deep, 50u8)
+    for _ in 0..80 {
+        std.text.push_byte(mut deep, 41u8)
+    }
+    assert rejects(deep)
+}
+
+test "format_value trims cleanly" {
+    assert format_value(4.0) == "4"
+    assert format_value(3.5) == "3.5"
+    assert format_value(-0.0) == "0"
+    assert format_value(-12.25) == "-12.25"
+    assert format_value(1024.0) == "1024"
+    assert format_value(1.0 / 3.0) == "0.3333333333"
+}
+
+test "quick only answers math-like queries" {
+    assert quick("2+2") is .Some { value: "4" }
+    assert quick("= 10*10") is .Some { value: "100" }
+    assert quick("sqrt(81)") is .Some { value: "9" }
+    assert quick("2") is .None
+    assert quick("safari") is .None
+    assert quick("2+") is .None
+    assert quick("") is .None
+}
+
+priv fn repeated(piece: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(piece) }
+    out
+}
+
+test "nothing that nests can exhaust the stack" {
+    for piece in ["-", "+", "(", "2^", "sqrt(", "-(", "2^-", "2*(", "min(1,"] {
+        for times in [40u64, 200u64, 100000u64] {
+            let text = repeated(piece, times)
+            text.push("1")
+            let _ = try evaluate(text)
+            let _ = quick(text)
+            let _ = answer(text, Moment {})
+        }
+    }
+    assert rejects(repeated("-", 100000u64)) && rejects(repeated("(", 60u64))
+    assert val("--------5") == 5.0
+}
+
+test "numbers can be written the usual ways" {
+    assert val("1,000 + 2") == 1002.0 && val("1,234,567.5*2") == 2469135.0
+    assert rejects(",100") && rejects("1,") && rejects("1,00,000") && rejects("1,000,50") && rejects("1.000,500")
+    // As in France, in Germany and with the space of a spreadsheet.
+    assert val("1 234 * 2") == 2468.0 && val("10 000 000 / 2") == 5000000.0 && val("1.000,50") == 1000.5 && val("1.234.567,5*2") == 2469135.0 && val("12\u{a0}345 + 1") == 12346.0
+    assert rejects("12 34 + 1") && rejects("1 2345") && rejects("192.168.100.200/24") && quick("555 1234") is .None && quick("100 000") is .None
+    assert val("max(1,200)") == 200.0 && val("max((1,200), 3)") == 1200.0
+    assert val("2.5e3") == 2500.0 && val("1e-2*100") == 1.0 && val("0xff + 1") == 256.0
+    assert val("2e") > 5.4 && val("2e") < 5.5
+    assert rejects("0xzz") && rejects("1.2.3") && rejects(".")
+}
+
+test "signs from other keyboards and implied products work" {
+    assert val("3×4") == 12.0 && val("10÷4") == 2.5 && val("5−2") == 3.0
+    assert val("3x4") == 12.0 && val("3 x (1+1)") == 6.0
+    assert val("2(3)") == 6.0 && val("(1+1)(2+2)") == 8.0 && val("2sqrt(9)") == 6.0
+    assert val("2pi") > 6.28 && val("2pi") < 6.29
+}
+
+test "percentages work as on a pocket calculator" {
+    assert val("50%") == 0.5 && val("200*10%") == 20.0
+    assert val("100+10%") == 110.0 && val("100-10%") == 90.0
+    assert val("100+10%*2") == 100.2 && val("50+50+10%") == 110.0
+}
+
+test "very large and small results do not pretend to be exact" {
+    assert format_value(999999999999999.0) == "999999999999999"
+    assert format_value(1.0e15) == "1e15" && format_value(-2.5e20) == "-2.5e20"
+    assert format_value(9.99999999999e20) == "1e21" && format_value(-9.99999999999e20) == "-1e21"
+    assert format_value(0.0000001) == "1e-7"
+    assert (quick("2^1000") ?? "").len() < 20u64 && (quick("9999999999999.5*99999999999") ?? "").ends_with("e23")
+    assert quick("10^400") is .None
+}
+
+test "dividing by zero has an answer, and words with a slash are still searched for" {
+    assert (quick("1/0") ?? "") == "Undefined" && (quick("5 % 0") ?? "") != "0" && (quick("0/4") ?? "") == "0"
+    assert quick("and/or") is .None && quick("24/7 support") is .None
+}
+
+test "a comma that cannot stand for thousands is a decimal one" {
+    assert val("2,5*2") == 5.0 && val("9,50+1,00") == 10.5 && val("1234,567") == 1234.567
+    assert val("0,125*8") == 1.0
+    assert val("max(1,5)") == 5.0 && val("max((1,5), 1)") == 1.5
+}
+
+test "a percentage of something is taken first" {
+    assert val("20% of 50") == 10.0 && val("20 % OF 1,000") == 200.0 && val("20%of 50") == 10.0
+    assert val("100 + 20% of 50") == 110.0 && val("100 - 20% of 50") == 90.0 && val("20% of 10 + 5") == 7.0
+    assert val("(10+20)% of 50") == 15.0 && val("1/2% of 100") == 0.5 && val("10*20% of 50") == 100.0
+    assert quick("20% of 30% of 100") is .Some { value: "6" }
+    assert rejects("20% of") && rejects("20 of 50") && rejects("20% often")
+    // A percentage in an exponent says nothing about the sum around it.
+    assert val("100 + 4^50%") == 102.0
+}
+
+test "what rounding leaves behind is not shown" {
+    assert val("0.1+0.2-0.3") == 0.0 && val("1.1-1.0-0.1") == 0.0 && val("100.1-100-0.1") == 0.0
+    assert val("1-1/3-1/3-1/3") == 0.0
+    assert val("sin(pi)") == 0.0 && val("cos(pi/2)") == 0.0 && val("sin(1e-20)") == 1.0e-20
+    assert quick("tan(pi/2)") is .Some { value: "Undefined" }
+    assert quick("1234567.1*3") is .Some { value: "3703701.3" }
+    // Small differences between large numbers are real.
+    assert val("9007199254740992-9007199254740991") == 1.0 && val("1000000000000000.5-1000000000000000") == 0.5
+    assert val("1e-20*2") == 2.0e-20 && val("1e20-1e20+0.3") == 0.3
+}
+
+test "numbers next to a power of ten are shown" {
+    assert quick(".00001^-3") is .Some { value: "1e15" }
+    assert format_value(999999999999999.4) == "999999999999999" && format_value(-999999999999999.9) == "-1e15"
+    assert format_value(0.00000123456789) == "0.00000123456789"
+}
+
+test "a sum still being typed shows no wrong answer" {
+    for q in ["2e", "=", "==", "2=", "1/0+", "1/0 days", "2+2=5"] { assert quick(q) is .None }
+    assert quick("2+2=") is .Some { value: "4" } && quick("=2e") is .Some { value: "5.4365636569" }
+    assert quick("0x1e") is .Some { value: "30" }
+    assert quick("1/(1/0)") is .Some { value: "Undefined" } && quick("0^-1") is .Some { value: "Undefined" }
+}
+
+test "dates and phone numbers are not sums, unless asked" {
+    for q in ["2026-12-26", "2026/12/26", "12/26/2026", "26-12-2026", "212-555-0142", "1-800-555-0199", "+1-212-555-0142", "+44-20-7946-0958", "+15555550142", "+1 (212) 555-0142"] {
+        assert quick(q) is .None
+    }
+    assert quick("=2026-12-26") is .Some { value: "1988" } && quick("2026 - 12 - 26") is .Some { value: "1988" }
+    assert quick("100-20-30") is .Some { value: "50" } && quick("150-1200") is .Some { value: "-1050" }
+    assert quick("2027/3/3") is .None && quick("2027-3-3") is .None && quick("2048/2/2") is .Some { value: "512" } && quick("2000/10/5") is .Some { value: "40" } && quick("99999999999999999999999-1") is .Some { value: "99999999999999999999998" }
+}
+
+test "log is the decimal logarithm, and functions of constants need no digit" {
+    assert val("log(100)") == 2.0 && val("ln(e^2)") == 2.0
+    assert quick("sqrt(pi)") is .Some { value: "1.7724538509" }
+    assert quick("rest(api)") is .None && quick("e-mail") is .None && quick("pi") is .None
+}
+
+test "whole numbers are exact beyond the digits of a float" {
+    assert quick("2^64") is .Some { value: "18446744073709551616" } && quick("2^53+1") is .Some { value: "9007199254740993" }
+    assert quick("20!") is .Some { value: "2432902008176640000" } && quick("-(10^18) - 1") is .Some { value: "-1000000000000000001" }
+    // Too long to read.
+    assert quick("2^100") is .Some { value: "1.2676506002e30" } && quick("9^9^9^9") is .None && quick("171!") is .None
+}
+
+test "remainders, factorials and bits" {
+    assert val("10 % 3") == 1.0 && val("17 mod 5") == 2.0 && val("-7 mod 3") == 2.0 && val("100+10%") == 110.0 && val("50% * 3") == 1.5
+    assert val("5!") == 120.0 && val("5!/3!") == 20.0 && val("2^3!") == 64.0 && rejects("(-1)!") && rejects("1.5!")
+    assert val("0xff & 0x0f") == 15.0 && val("5 xor 3") == 6.0 && val("1 | 6") == 7.0 && val("1 << 10") == 1024.0 && val("1024 >> 3") == 128.0
+    assert val("1 << 2 + 1") == 8.0 && val("0b1010 + 0o17") == 25.0 && rejects("1.5 & 1") && rejects("0b12") && rejects("1 << 2000")
+    assert quick("10 mod 0") is .Some { value: "Undefined" } && quick("1 & 2") is .None && quick("1 & 2 & 3") is .None
+}
+
+test "sums may be asked for in words" {
+    assert quick("what is 5+3?") is .Some { value: "8" } && quick("3 times 4") is .Some { value: "12" } && quick("100 divided by 8") is .Some { value: "12.5" }
+    assert quick("square root of 144") is .Some { value: "12" } && quick("2 to the power of 10") is .Some { value: "1024" } && quick("5 squared") is .Some { value: "25" }
+    assert quick("half of 90") is .Some { value: "45" } && quick("2/3 of 90") is .Some { value: "60" } && quick("15 percent of 80") is .Some { value: "12" }
+    assert quick("one third") is .Some { value: "0.3333333333" } && quick("one third of 90") is .Some { value: "30" } && quick("a half of 50") is .Some { value: "25" } && quick("three quarters of 100") is .Some { value: "75" }
+    assert quick("two plus two") is .Some { value: "4" } && quick("one plus one") is .Some { value: "2" } && quick("one plus 7") is .None
+    assert quick("five times three") is .Some { value: "15" }
+    assert quick("ten divided by two") is .Some { value: "5" } && quick("two thousand five hundred plus one") is .Some { value: "2501" }
+    assert quick("twenty five plus five") is .Some { value: "30" }
+    assert quick("one hundred twenty five minus 5") is .Some { value: "120" }
+    assert bare_call("factorial of 5") == .Some("120")
+    for q in ["one third avenue", "a third of may", "one", "two plus", "factorial of x", "two two", "one hundred hundred hundred hundred hundred hundred hundred hundred hundred hundred"] { assert quick(q) is .None }
+    assert quick("average of 3, 5 and 10") is .Some { value: "6" } && quick("sum of 1, 2 and 3") is .Some { value: "6" }
+    assert quick("5k + 3k") is .Some { value: "8000" } && quick("2 million / 4") is .Some { value: "500000" } && quick("5k") is .None && quick("=5k") is .Some { value: "5000" }
+}
+
+test "angles may be in degrees, and functions take what they can" {
+    assert val("sin(30°)") > 0.4999 && val("sin(30°)") < 0.5001 && val("cos(60 deg)") > 0.4999 && val("cbrt(27)") == 3.0 && val("sqrt 16 + 9") == 13.0 && quick("sqrt49") is .Some { value: "7" } && val("2sqrt49+1") == 15.0 && val("cbrt27") == 3.0
+    assert val("max(1,2,3)") == 3.0 && val("avg(1,2,3,4)") == 2.5 && val("log(8, 2)") == 3.0 && val("gcd(12, 18)") == 6.0 && val("lcm(4, 6)") == 12.0 && val("round(3.14159, 2)") == 3.14
+    assert rejects("sin()") && rejects("max()") && rejects("asin(2)")
+}
+
+test "what people write with the signs of a sum is not always one" {
+    for q in ["24/7", "9/11", "50/50", "2024-2025", "2024/25", "1996-99", "2026-12", "555-1234", "11/22/63", "(14)", "100%", "2 e", "2011-03-23."] { assert quick(q) is .None }
+    assert quick("=24/7") is .Some { value: "3.4285714286" } && quick("2025-2024") is .Some { value: "1" } && quick("3/4") is .Some { value: "0.75" }
+}
+
+test "a sum with letters of any script behind it is no sum, and ends nothing" {
+    for q in ["=5 км", "=5м", "=100元", "=2+2é", "= 5 äpfel", "=5 к", "=(2+3)и", "=5 д", "=é", "=😀", "=5😀"] { assert quick(q) is .None }
+}
+
+test "a part of one counts as one number before a percent sign and a large number" {
+    assert wrong_replies([("100 + 1/2%", "100.5"), ("200 - 1/4%", "199.5"), ("$$200 + 1/2%", "$$201"), ("1/2% of 200", "1"), ("3/4 %", "0.0075"), ("1/2 million", "500,000"), ("3/4 million", "750,000"), ("1/2k", "500"), ("2 * 1/2 million", "1,000,000"), ("1/2 million usd", "$$500,000"), ("100 km + 1/2%", "100.5 km"), ("1/2% of 5 km", "0.025 km")]) == ""
+    assert wrong_replies([("1/2", "0.5"), ("100 / 2%", "5000"), ("100/2%", "5000"), ("1/2 % 3", "0.5"), ("10/1/2", "5"), ("1/2 - 1/4", "0.25"), ("1/2 m", "1.64042 ft | 1 ft 7.7 in")]) == ""
+    assert reply_to("1/2/2027").starts_with("Monday, 1 February 2027")
+    assert reply_to("24/7") == "none"
+}
+
+test "the ends of a range can be parts of one" {
+    assert wrong_replies([("1/2-2 km in miles", "0.311–1.24 mi"), ("1/4-3/4 cup in ml", "59.1–177 mL"), ("1/4 - 1/2 kg in lb", "0.551–1.1 lb"), ("1/2 to 2 h in min", "30–120 minutes"), ("5-10 km in miles", "3.11–6.21 mi")]) == ""
+}

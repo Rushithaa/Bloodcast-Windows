@@ -1,0 +1,82 @@
+namespace kit
+
+/// The same settings, as Python writes them in both ways.
+priv const WANT: str = r#"{"name":"Älg 😀","n":5,"big":1099511627776,"neg":-7,"f":1.5,"ok":true,"no":false,"when":1767614400,"data":"AAFoaQ==","list":["a",{"b":""}],"long":"xxxxxxxxxxxxxxxxxxxx","many":[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]}"#
+priv const AS_XML: str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+	<key>name</key>
+	<string>Älg 😀</string>
+	<key>n</key>
+	<integer>5</integer>
+	<key>big</key>
+	<integer>1099511627776</integer>
+	<key>neg</key>
+	<integer>-7</integer>
+	<key>f</key>
+	<real>1.5</real>
+	<key>ok</key>
+	<true/>
+	<key>no</key>
+	<false/>
+	<key>when</key>
+	<date>2026-01-05T12:00:00Z</date>
+	<key>data</key>
+	<data>
+	AAFoaQ==
+	</data>
+	<key>list</key>
+	<array>
+		<string>a</string>
+		<dict>
+			<key>b</key>
+			<string></string>
+		</dict>
+	</array>
+	<key>long</key>
+	<string>xxxxxxxxxxxxxxxxxxxx</string>
+	<key>many</key>
+	<array>
+		<integer>0</integer>
+		<integer>1</integer>
+		<integer>2</integer>
+		<integer>3</integer>
+		<integer>4</integer>
+		<integer>5</integer>
+		<integer>6</integer>
+		<integer>7</integer>
+		<integer>8</integer>
+		<integer>9</integer>
+		<integer>10</integer>
+		<integer>11</integer>
+		<integer>12</integer>
+		<integer>13</integer>
+		<integer>14</integer>
+		<integer>15</integer>
+		<integer>16</integer>
+	</array>
+</dict>
+</plist>
+"#
+priv const AS_BYTES: str = "62706c6973743030dc0102030405060708090a0b0c0d0e0f101112131415161b1c546e616d65516e53626967536e65675166526f6b526e6f547768656e5464617461546c697374546c6f6e67546d616e796600c4006c00670020d83dde00100513000001000000000013fffffffffffffff9233ff800000000000009083341c785efa00000004400016869a217185161d1191a5162505f10147878787878787878787878787878787878787878af10111d1e1f20210e22232425262728292a2b2c100010011002100310041006100710081009100a100b100c100d100e100f1010082126282c303235383d42474c515e6069727b7c7d868b8e90939596adc1c3c5c7c9cbcdcfd1d3d5d7d9dbdddf0000000000000101000000000000002d000000000000000000000000000000e1"
+
+test "a property list says the same in both ways of writing it" {
+    assert plist(std.bytes.of_str(AS_XML).view_of()).written() == WANT
+    let bytes = std.enc.hex_decode_vec(AS_BYTES) ?? []
+    assert plist(bytes.view_of()).written() == WANT && is_json(WANT)
+}
+
+test "a property list that is broken anywhere is nothing or something, and never an end" {
+    let bytes = std.enc.hex_decode_vec(AS_BYTES) ?? []
+    for i in 0u64..bytes.len() {
+        for v in [0u8, 255u8, 223u8, 175u8] {
+            let bad = bytes.clone()
+            bad[i] = v
+            let got = plist(bad.view_of()).written()
+            assert is_json(got)
+        }
+        let _ = plist(bytes.view_of()[0u64..i])
+    }
+    for i in 0u64..AS_XML.len() { if AS_XML.is_char_boundary(i) { assert is_json(plist(std.bytes.of_str(AS_XML[0u64..i]).view_of()).written()) } }
+    for text in ["", "<plist>", "<plist><dict><key>a</key></dict>", "<plist><array><string>a</string>", "<plist><x/></plist>", "no list"] { assert is_json(plist(std.bytes.of_str(text).view_of()).written()) }
+}

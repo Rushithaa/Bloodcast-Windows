@@ -1,0 +1,414 @@
+namespace bloodcast
+
+priv fn walk_state() -> State {
+    let s = State { now: 1000000, home: "/Users/me", own_dir: "/own" }
+    s.apps = [
+        AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }
+        AppEntry { name: "Safari", path: "/Applications/Safari.app" }
+        AppEntry { name: "Visual Studio Code", path: "/Applications/Visual Studio Code.app" }
+    ]
+    s.commands = [
+        CommandEntry { name: "GitHub", kind: "url", value: "https://github.com" }
+        CommandEntry { name: "Wiki", kind: "url", value: "https://wiki.example/{query}" }
+        CommandEntry { name: "Restart", kind: "shell", value: "true", words: "confirm" }
+    ]
+    s.snippets = [SnippetEntry { name: "Welcome", preview: "Snippets are plain files", body: "Welcome body" }]
+    s.system = builtin_system(.Mac, Desk {})
+    s.settings = settings_panes(.Mac)
+    s.front_app = "Notes"
+    s.can_paste = true
+    s.prefs.currency = true
+    s.rates.each = parse_rates("[{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":1.07},{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"EUR\",\"rate\":1.0}]") ?? []
+    for i in 0..12u64 {
+        s.clipboard.push(Clip { text: if i % 3u64 == 0u64 { "https://example.com/$i" } else { "a note $i" }, at: s.now - i.to_i64() * 9000, stamp: i.to_i64(), image: Picture { id: if i % 5u64 == 1u64 { i } else { 0u64 } } })
+    }
+    for i in 0..8u64 { s.look.found.push(Found { path: "/Users/me/note $i.txt", kind: if i == 2u64 { "d" } else { "t" }, day: if i < 4u64 { "Today" } else { "Friday" } }) }
+    s.windows = Windows { open: [
+        OpenWindow { id: 1, path: "/System/Applications/Notes.app", app: "Notes", title: "Shopping" }
+        OpenWindow { id: 2, path: "/Applications/Safari.app", app: "Safari", title: "News" }
+    ], asked: true }
+    s.events = Events { all: made_up_events(s.now), may: .Allowed, read: true, at: 1 }
+    s.projects = Projects { all: made_up_projects(s.now), read: true }
+    take_bookmarks(mut s, made_up_bookmarks())
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    s.timers = [Timer { id: 1, secs: 300, ends: s.now + 300, name: "tea" }]
+    s.watch = .Some(Watch { since: s.now - 10, had: 0 })
+    s.emoji = EmojiBook { list: [
+        Emoji { text: "😀", name: "grin", words: "smile happy", group: "Smileys" }
+        Emoji { text: "❤️", name: "heart", words: "love", group: "Smileys" }
+        Emoji { text: "→", name: "right arrow", words: "arrow", group: "Arrows", symbol: true }
+    ] }
+    s.pane.open = true
+    rebuild(mut s)
+    s
+}
+
+priv fn walk_editor(mut r: std.rand.Rng) -> EditorMsg {
+    let bools = [false, true]
+    match r.below(22u64) {
+        0 => .Open("/own/commands.tsv")
+        1 => .Type(["a", " ", "\n", "é", "\t"][r.below(5u64)].clone())
+        2 => .Coming { text: ["ni", "你", ""][r.below(3u64)].clone(), at: r.below(4u64) }
+        3 => .Step { unit: .Grapheme, right: bools[r.below(2u64)], more: bools[r.below(2u64)] }
+        4 => .Step { unit: .Word, right: bools[r.below(2u64)], more: bools[r.below(2u64)] }
+        5 => .Rows { by: [-2i64, -1, 1, 2][r.below(4u64)], more: bools[r.below(2u64)] }
+        6 => .Ends { right: bools[r.below(2u64)], more: bools[r.below(2u64)] }
+        7 => .Erase { unit: .Grapheme, right: bools[r.below(2u64)] }
+        8 => .Erase { unit: .Word, right: bools[r.below(2u64)] }
+        9 => .All
+        10 => .Copy
+        11 => .Cut
+        12 => .Paste
+        13 => .Pasted("hello\nworld")
+        14 => .Undo
+        15 => .Redo
+        16 => .Press { at: r.below(20u64), clicks: r.below(3u64).to_u32() + 1u32, more: bools[r.below(2u64)], x: r.below(300u64).to_f32(), y: r.below(200u64).to_f32() }
+        17 => .Pull { at: r.below(20u64), x: r.below(300u64).to_f32(), y: r.below(200u64).to_f32() }
+        18 => .Roll { dx: r.below(40u64).to_f32() - 20.0, dy: r.below(40u64).to_f32() - 20.0, soft: false }
+        19 => .Leave { window: false }
+        20 => .Save
+        _ => .Let
+    }
+}
+
+priv fn walk_pane(s: State, mut r: std.rand.Rng) -> PaneMsg {
+    match r.below(25u64) {
+        0 => .Go(page_at(r.below(PAGE_COUNT)))
+        1 => .Back
+        2 => .Forward
+        3 | 4 | 5 => .Flip(SWITCHES[r.below(SWITCHES.len())])
+        6 => .KeepHours([0i64, 1, 8, 24, 168][r.below(5u64)])
+        7 => .Set { name: "web", value: ["google", "kagi", "bing", "duckduckgo", "ecosia"][r.below(5u64)].clone() }
+        8 => .Set { name: "files_in", value: ["home", "documents", "mac"][r.below(3u64)].clone() }
+        9 => .OpenAs(["off", "list", "bubbles"][r.below(3u64)].clone())
+        10 => .Appear(["auto", "light", "dark"][r.below(3u64)].clone())
+        11 => .SeeThrough(r.below(101u64).to_i64())
+        12 => .Bubble(drop_name(Mode.Clipboard))
+        13 => .Record("")
+        14 => .StopRecording
+        15 => .Undo
+        16 => .Redo
+        17 => .Dangerous([Danger.ClearHistory, .ResetRanking, .ResetSettings, .UndoImport][r.below(4u64)])
+        18 => if s.pane.sure is .None { .Back } else { .Leave }
+        19 => .FindSetting("")
+        20 => .SetAlias { target: "view:clipboard", text: ["", "c", "cb"][r.below(3u64)].clone() }
+        21 => .Write { msg: walk_editor(mut r), cell: 0.0 }
+        22 => .Show(r.below(3u64))
+        23 => .Find("")
+        _ => .Go(.General)
+    }
+}
+
+priv fn walk_any(s: State, mut r: std.rand.Rng) -> Msg {
+    let words = ["", "s", "sa", "saf", "note", "restart", "empty trash", "rs", "wk", "clip", "2+2", "zzzz", "sagari", "a", "e", "password", "battery", "usd", "my ip", "timer 10m", "banana", "welcome", "github"]
+    let bools = [false, true]
+    match r.below(34u64) {
+        0 | 1 | 2 | 3 => .SetQuery(words[r.below(words.len())].clone())
+        4 | 5 | 6 => .Move(1)
+        7 => .Move(-1)
+        8 => .Side(if bools[r.below(2u64)] { 1 } else { -1 })
+        9 | 10 => .ActivateSelected
+        11 => .Activate(r.below(14u64))
+        12 => .SecondAction
+        13 | 14 => .OpenActions
+        15 => .RightClick { x: r.below(760u64).to_f32(), y: r.below(500u64).to_f32() }
+        16 => .Pick(r.below(14u64))
+        17 => .CloseMenu
+        18 => .ToggleFavorite
+        19 => .Order(if bools[r.below(2u64)] { 1 } else { -1 })
+        20 => .Peek
+        21 => .OpenFilter
+        22 => .OpenViews
+        23 => .SetMode(if r.below(2u64) == 0u64 { VIEWS[r.below(VIEWS.len())] } else { [Mode.Windows, .Notes, .Projects, .Events, .Bookmarks, .Processes, .Menus, .Examples][r.below(8u64)] })
+        24 => .CycleMode(bools[r.below(2u64)])
+        25 => .Back
+        26 => .Hide
+        27 => .UseIn
+        28 => .ClipboardCaptured { text: "copy ${r.below(40u64)}", from: "" }
+        29 => .ClipboardMarked(r.below(14u64).to_i64())
+        30 => .Pane(walk_pane(s, mut r))
+        31 => .Page(if bools[r.below(2u64)] { 1 } else { -1 })
+        32 => .Jump(if bools[r.below(2u64)] { 1 } else { -1 })
+        _ => .StopShown
+    }
+}
+
+priv fn walk_late(mut s: State, mut r: std.rand.Rng) {
+    match r.below(12u64) {
+        0 => {
+            let apps = s.apps.clone()
+            if r.below(2u64) == 0u64 { if apps.len() > 2u64 { apps.truncate(2u64) } } else { apps.push(AppEntry { name: "Sample ${r.below(3u64)}", path: "/Applications/Sample ${r.below(3u64)}.app" }) }
+            take_apps(mut s, apps)
+        }
+        1 => {
+            s.look.asked = wanted_files(s)
+            let text = s.look.asked.replace("\n", "\t")
+            for f in s.look.found { if r.below(2u64) == 0u64 { text.push("\n${f.path}\t${f.kind}\t${f.at}\t${f.size}\t9:41\t${f.day}") } }
+            take_found(mut s, text)
+        }
+        2 => {
+            let text = "\n3\t0\t/A/Notes.app\tNotes\tSame\n1\t0\t/A/Safari.app\tSafari\tNews\n2\t0\t/A/Notes.app\tNotes\tSame\n"
+            take_windows(mut s, if r.below(2u64) == 0u64 { text } else { "\n1\t0\t/A/Safari.app\tSafari\tNews\n" })
+        }
+        3 => take_events(mut s, .Allowed, if r.below(2u64) == 0u64 { made_up_events(s.now) } else { [] }, 2u64)
+        4 => take_projects(mut s, if r.below(2u64) == 0u64 { made_up_projects(s.now) } else { [] })
+        5 => take_bookmarks(mut s, if r.below(2u64) == 0u64 { made_up_bookmarks() } else { [] })
+        6 => take_notes(mut s, if r.below(2u64) == 0u64 { made_up_notes(s.now) } else { [] })
+        7 => take_menus(mut s, if r.below(2u64) == 0u64 { "more\n2\tFile\tNew Note\t78\t0\t0\t0\t0\ndone\n" } else { "slow\n" })
+        8 => heard_rates(mut s, "[{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":1.07},{\"date\":\"2026-12-24\",\"base\":\"EUR\",\"quote\":\"EUR\",\"rate\":1.0}]", s.now)
+        9 => if s.mode is .Emoji && s.emoji.list.len() > 0u64 {
+            let n = doubtful(s.emoji.list, s.os).lines().len()
+            let known = Vec.filled<u8>(n, 1u8)
+            if n > 1u64 { known[r.below(n)] = 0u8 }
+            take_known(mut s, known.view_of())
+        }
+        10 => {
+            s.look.asked = wanted_files(s)
+            take_found(mut s, if s.look.asked.len() > 0u64 { "${s.look.asked.replace("\n", "\t")}\n/a/one.txt\tt\t1\t2\t9:41\tToday" } else { "" })
+        }
+        _ => if wanted_files(s).len() > 0u64 { take_found(mut s, wanted_files(s).replace("\n", "\t")) }
+    }
+}
+
+/// What is wrong with the window's state, or `""`.
+priv fn walk_broken(s: State) -> str {
+    let n = s.results.len()
+    if s.sel >= n && !(n == 0u64 && s.sel == 0u64) { return "the selection is outside the list" }
+    let most = item_top(s, n) + foot_h(s) - LIST_H
+    if s.scroll < 0.0 || (s.scroll > 0.0 && s.scroll > most) { return "the list is scrolled past its end" }
+    if s.only.len() > 0u64 && filter_name(s).len() == 0u64 { return "a filter that the view does not have" }
+    if s.only.len() > 0u64 && !has_filter(s) { return "a filter without its button" }
+    if is_asking(s) && !(s.mode is .All) { return "something asks in a view" }
+    if is_asking(s) && s.asking.what.answers.len() >= s.asking.questions.len() { return "it asks although everything is answered" }
+    let pins: Vec<u64> = [c.pin for c in s.clipboard if c.pin > 0u64]
+    pins.sort()
+    for i in 0..pins.len() { if pins[i] != i + 1u64 { return "the pins have a gap" } }
+    for r in s.results {
+        match r.kind {
+            .Clipboard => if r.source >= s.clipboard.len() { return "a clip out of its list" }
+            .Snippet => if r.source >= s.snippets.len() { return "a snippet out of its list" }
+            .Emoji => if r.source >= s.emoji.list.len() { return "an emoji out of its list" }
+            .Note => if r.source >= s.notes.all.len() { return "a note out of its list" }
+            .Bookmark => if r.source >= s.bookmarks.all.len() { return "a bookmark out of its list" }
+            .Project => if r.source >= s.projects.all.len() { return "a project out of its list" }
+            .Event => if r.source >= s.events.all.len() { return "an event out of its list" }
+            _ => {}
+        }
+    }
+    if s.pane.page.index() >= PAGE_COUNT { return "the settings page is not one" }
+    if s.pane.sure is .Some(what) {
+        let there = match what {
+            .DropPins => s.prefs.clipboard && pin_count(s.clipboard) > 0u64,
+            .DropImages => s.prefs.clipboard && s.prefs.images && s.clipboard.any(|c| c.pin > 0u64 && c.image.id != 0u64),
+            .DropSkipped => s.pane.sure_app.len() > 0u64 && !s.prefs.skip.contains(s.pane.sure_app) && pinned_from(s, s.pane.sure_app) > 0u64,
+            .ClearHistory => pin_count(s.clipboard) < s.clipboard.len(),
+            .ResetRanking => s.habits.len() > 0u64,
+            .ResetSettings => !is_as_it_came(s),
+            .UndoImport => s.pane.importing.last.len() > 0u64,
+        }
+        if !there { return "a question whose row is gone" }
+    }
+    if s.pane.editor.path.len() > 0u64 {
+        let e = s.pane.editor
+        if e.caret > e.text.len() || e.anchor > e.text.len() { return "the cursor is outside the text" }
+        if !e.text.is_char_boundary(e.caret) || !e.text.is_char_boundary(e.anchor) { return "the cursor is inside a letter" }
+        if e.lines.len() == 0u64 || e.lines[0u64] != 0u64 || e.lines[e.lines.len() - 1u64] > e.text.len() { return "the lines of the editor do not fit its text" }
+    }
+    if s.setup.on && s.setup.step >= SETUP_STEPS { return "the setup is past its steps" }
+    if !s.menu.open { return "" }
+    let m = s.menu
+    if m.drops { return if !is_bar(s) { "the list of a bar without the bar" } else if m.sel > m.items.len() { "the selection is outside the list of the views" } else { "" } }
+    if m.sel >= m.items.len() { return "the selection is outside the menu" }
+    if m.x < EDGE || m.y < EDGE || m.x + menu_w(s) > WIN_W - EDGE || m.y + menu_height(m) > WIN_H - EDGE { return "the menu is outside the window" }
+    if m.about is .Some(it) { if n > 0u64 && !same_item(it, s.results[s.sel]) { return "the menu is about another row than the one selected" } }
+    ""
+}
+
+test "whatever is done while windows and settings are open, nothing sticks or points at the wrong row" {
+    let wrong = ""
+    for seed in 0..20u64 {
+        let r = std.rand.seeded(seed + 77u64)
+        let s = walk_state()
+        for turn in 0..140u64 {
+            if wrong.len() > 0u64 { break }
+            let at = "seed $seed, turn $turn"
+            let msg = walk_any(s, mut r)
+            let was_pane = s.pane.open
+            update(mut s, msg)
+            if s.pane.close {
+                s.pane.close = false
+                s.pane.leave = false
+                leave_pane(mut s)
+                s.pane.open = was_pane
+            }
+            if r.below(3u64) == 0u64 { walk_late(mut s, mut r) }
+            if s.need_reload {
+                s.need_reload = false
+                rebuild_around(mut s)
+            }
+            let why = walk_broken(s)
+            if why.len() > 0u64 { wrong = "$at: $why" }
+            if wrong.len() == 0u64 {
+                let esc = s.clone()
+                for _ in 0..10u64 {
+                    if esc.want_hide { break }
+                    if esc.setup.on { update(mut esc, .Setup(.Skip)) } else { update(mut esc, .Hide) }
+                }
+                if !esc.want_hide { wrong = "$at: Escape ten times does not close it" }
+            }
+            s.action = .None
+            if s.want_hide {
+                s.want_hide = false
+                s.unfolded = false
+                reset_after_hide(mut s)
+            }
+        }
+    }
+    assert wrong == ""
+}
+
+test "Cmd+Return does what the menu and the hint say that it does" {
+    let wrong = ""
+    let queries = ["", "> ls -la", "> ", "github", "wiki", "wiki ab", "restart", "2+2", "5 usd", "timer 10m", "stopwatch", "zzzz", "quit notes", "welcome", "lorem", "uuid", "color", "define apple", "ssh", "note", "translate hallo", "clear", "empty", "#ff0000", "https://a.example", "tea"]
+    for mode in [Mode.All, .Clipboard, .Files, .Screenshots, .Snippets, .Emoji, .Apps, .Windows, .Notes, .Projects, .Events, .Bookmarks, .Processes, .Menus, .Examples] {
+        for q in queries {
+            if q.len() > 0u64 && !(mode is .All) { continue }
+            let s = walk_state()
+            s.pane.open = false
+            s.prefs.calendar = true
+            update(mut s, .SetMode(mode))
+            update(mut s, .SetQuery(q.clone()))
+            if mode is .Processes {
+                s.processes.all = [Process { pid: 501, path: "/Applications/Safari.app/Contents/MacOS/Safari", app: "/Applications/Safari.app", name: "Safari", bytes: 9 }, Process { pid: 77, path: "/usr/local/bin/node", name: "node", ports: [3000u64], bytes: 8 }]
+                rebuild(mut s)
+            }
+            if mode is .Menus { made_up_menus(mut s) }
+            if mode is .Files | .Screenshots {
+                s.look.asked = wanted_files(s)
+                take_found(mut s, "${s.look.asked.replace("\n", "\t")}\n/a/one.png\tt\t1\t2\t9:41\tToday")
+            }
+            if !(mode is .All) { assert s.results.len() > 0u64 }
+            for i in 0..s.results.len() {
+                let t = s.clone()
+                t.sel = i
+                let item = t.results[i].clone()
+                reveal_selection(mut t)
+                let keyed = t.clone()
+                update(mut keyed, .SecondAction)
+                let hint = second_label(t, item)
+                update(mut t, .OpenActions)
+                let at = t.menu.items.find_index(|m| m.hint == "⌘↩")
+                let line = "${mode}|$q|${item.kind}|${item.title}|${primary_label(t, item)}|$hint|"
+                for m in t.menu.items { line.push("${m.label}${if m.hint.len() > 0u64 { " ${m.hint}" } else { "" }}${if m.danger { " !" } else { "" }}, ") }
+                if at is .Some(n) {
+                    let said = t.menu.items[n].label.clone()
+                    update(mut t, .Pick(n))
+                    if t.action != keyed.action || t.query != keyed.query || said != hint { wrong.push("$line\n") }
+                } else if !(keyed.action is .None) && hint.len() > 0u64 && t.menu.open { wrong.push("no row: $line\n") }
+            }
+        }
+    }
+    assert wrong == ""
+}
+
+/// What can come late, each with something new in front of what was there.
+priv fn walk_arrival(mut s: State, which: u64) -> bool {
+    match which {
+        0 => {
+            let apps: Vec<AppEntry> = [AppEntry { name: "Aardvark", path: "/Applications/Aardvark.app" }]
+            for a in s.apps { apps.push(a.clone()) }
+            take_apps(mut s, apps)
+        }
+        1 => {
+            if wanted_files(s).len() == 0u64 { return true }
+            s.look.asked = wanted_files(s)
+            let text = "${s.look.asked.replace("\n", "\t")}\n/a/first.png\tt\t1\t2\t9:41\tToday"
+            for f in s.look.found { text.push("\n${f.path}\t${f.kind}\t${f.at}\t${f.size}\t${f.time}\t${f.day}") }
+            take_found(mut s, text)
+        }
+        2 => take_windows(mut s, "\n9\t0\t/A/Mail.app\tMail\tInbox\n1\t0\t/System/Applications/Notes.app\tNotes\tShopping\n2\t0\t/Applications/Safari.app\tSafari\tNews\n")
+        3 => {
+            let all: Vec<Event> = [Event { start: s.now + 60, end: s.now + 120, title: "First", show: "first" }]
+            for e in s.events.all { all.push(e.clone()) }
+            take_events(mut s, .Allowed, all, 2u64)
+        }
+        4 => {
+            let all: Vec<Project> = [Project { name: "first", place: "~/first", path: "/Users/me/first", editor: "VS Code", app: "/Applications/Visual Studio Code.app" }]
+            for p in s.projects.all { all.push(p.clone()) }
+            take_projects(mut s, all)
+        }
+        5 => {
+            // They are read once, when their view opens.
+            if s.bookmarks.read { return true }
+            let all: Vec<Bookmark> = [Bookmark { name: "First", link: "https://first.example", place: "Bookmarks bar", browser: "Safari" }]
+            for b in s.bookmarks.all { all.push(b.clone()) }
+            take_bookmarks(mut s, all)
+        }
+        6 => {
+            let all: Vec<Note> = [make_note("First\n", "First.md", s.now)]
+            for n in s.notes.all { all.push(n.clone()) }
+            take_notes(mut s, all)
+        }
+        7 => take_menus(mut s, "more\n8\tApple\tAbout\t0\t0\t0\t0\t0\ndone\n")
+        8 => heard_rates(mut s, "[{\"date\":\"2026-12-25\",\"base\":\"EUR\",\"quote\":\"USD\",\"rate\":1.09},{\"date\":\"2026-12-25\",\"base\":\"EUR\",\"quote\":\"EUR\",\"rate\":1.0}]", s.now)
+        9 => take_told(mut s, "gone\0rows\0list\0\0\0", "row Late\nopen https://late.example\n", 0u64, false)
+        10 => heard_log(mut s, "[]", s.now)
+        11 => heard_latest(mut s, "v99.0.0", s.now)
+        12 => take_shortcuts(mut s, "Aaa\n", false)
+        13 => take_around(mut s, false, CAN_ALL, ["/Applications/Safari.app"])
+        14 => update(mut s, .ClipboardCaptured { text: "late copy", from: "Mail" })
+        15 => take_processes(mut s, "", 5u64)
+        16 => take_events(mut s, .Refused, [], 3u64)
+        _ => return false
+    }
+    true
+}
+
+test "what comes late leaves the view, the selection and the menu where they are, and does nothing" {
+    let wrong = ""
+    for mode in [Mode.All, .Clipboard, .Files, .Screenshots, .Snippets, .Emoji, .Apps, .Windows, .Notes, .Projects, .Events, .Bookmarks, .Menus, .Examples] {
+        let first = walk_state()
+        first.pane.open = false
+        first.prefs.calendar = true
+        for i in 0..first.events.all.len() { first.events.all[i].show = "event $i" }
+        first.snippets.push(SnippetEntry { name: "Address", preview: "1 Sample Street", body: "1 Sample Street" })
+        update(mut first, .SetMode(mode))
+        if mode is .Menus { made_up_menus(mut first) }
+        if mode is .Files | .Screenshots {
+            first.look.asked = wanted_files(first)
+            take_found(mut first, "${first.look.asked.replace("\n", "\t")}\n/a/one.png\tt\t1\t2\t9:41\tToday\n/a/two.png\tt\t1\t2\t9:41\tToday")
+        }
+        assert first.results.len() > 1u64
+        for menu in [false, true] {
+            for which in 0..20u64 {
+                let s = first.clone()
+                update(mut s, .Move(1))
+                if menu { update(mut s, .OpenActions) }
+                let was = s.results[s.sel].title.clone()
+                let (note, payload) = (s.results[s.sel].note.clone(), s.results[s.sel].payload.clone())
+                let (sel, labels) = (s.menu.sel, [m.label.clone() for m in s.menu.items])
+                let at = "$mode, ${if menu { "menu of " } else { "" }}$was, $which: "
+                if !walk_arrival(mut s, which) { break }
+                if s.mode != mode || s.query != "" || !(s.action is .None) || s.want_hide || s.summon || s.status != "" { wrong.push("$at does something\n") }
+                // What is not allowed any more, or not there, is not shown.
+                let gone = which == 16u64 && mode is .Events
+                if !gone && (s.results.len() <= s.sel || s.results[s.sel].title != was || s.results[s.sel].payload != payload || s.results[s.sel].note != note) { wrong.push("$at selects ${if s.sel < s.results.len() { s.results[s.sel].title.clone() } else { "nothing" }}\n") }
+                if !gone && (s.menu.open != menu || s.menu.sel != sel || [m.label.clone() for m in s.menu.items] != labels) { wrong.push("$at changes the menu\n") }
+                let why = walk_broken(s)
+                if why.len() > 0u64 { wrong.push("$at $why\n") }
+            }
+        }
+    }
+    assert wrong == ""
+}
+
+test "what comes once the search is closed does not bring it back" {
+    for which in 0..20u64 {
+        let s = walk_state()
+        s.pane.open = false
+        update(mut s, .SetMode(.Notes))
+        reset_after_hide(mut s)
+        if !walk_arrival(mut s, which) { break }
+        assert s.mode is .All && s.query == "" && s.sel == 0u64 && !s.summon && !s.want_hide && s.action is .None && s.status == "" && s.notice == "" && !s.menu.open
+    }
+}

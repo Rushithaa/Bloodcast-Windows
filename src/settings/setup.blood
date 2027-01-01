@@ -1,0 +1,260 @@
+/// The setup: three steps in the search window that follow the opening the first time. What has been done is in
+/// settings.txt, so that it goes on where it was left. `setup_view.blood` draws it.
+namespace bloodcast
+
+pub const SETUP_STEPS: u64 = 3
+/// How long the keys stay lit before the next step comes, in seconds.
+priv const LIT_NS: u64 = 1300000000
+pub const COFFEE_URL: str = "https://buymeacoffee.com/chloevalesquez"
+/// The shortcuts to choose from. Others can be recorded in Settings.
+pub const SETUP_HOTKEYS: [str; 3] = ["option+space", "ctrl+option+space", "option+shift+space"]
+/// What can be tried at the end: its symbol, and what is typed.
+pub const SETUP_TRIES: [(str, str); 3] = [("equals", "15% off $$80"), ("timer", "timer 10m"), ("smile", "heart emoji")]
+
+/// The one version that shows the opening to those as well who had Bloodcast before.
+pub const SHOWN_TO_ALL: str = "0.1.4"
+
+pub struct Setup {
+    /// It has the place of the search.
+    pub on: bool = false
+    pub step: u64 = 0
+    /// Counted, so that each step comes in.
+    pub steps: u64 = 0
+    /// The opening is played first.
+    pub film: bool = false
+    /// It is to begin when the search opens: Bloodcast was started with nobody there to see it.
+    pub waits: bool = false
+    /// The shortcut was pressed on the first step, and when, by the monotonic clock.
+    pub heard: bool = false
+    pub heard_at: u64 = 0
+    /// Where the window is, when that is not the place of the search: where Settings was, or where the user moved it.
+    pub place: Option<Away> = .None
+    /// A shortcut that was chosen and is not registered yet, and one that could not be had.
+    pub want: str = ""
+    pub refused: str = ""
+}
+
+@derive(Eq)
+pub enum SetupMsg {
+    Next
+    Go(u64)
+    Hotkey(str)
+    Try(str)
+    Coffee
+    Skip
+    /// Bring over what another launcher exported: Settings asks for the file.
+    Bring
+}
+
+/// Start it, from the opening on.
+pub fn begin_setup(mut s: State, film: bool) {
+    s.setup = Setup { on: true, film, steps: s.setup.steps + 1u64 }
+    s.dirty = true
+}
+
+/// Whether the opening is still to be shown: once to who has just got Bloodcast, and with `SHOWN_TO_ALL` once to everybody.
+/// `told` is what settings.txt says about it, and `first` that this is the first start of all.
+pub fn opening_due(told: str, first: bool, version: str) -> bool { told != "shown" && (first || told == "waits" || version == SHOWN_TO_ALL) }
+
+/// Says that the opening was shown, for when settings.txt cannot be written.
+priv const SHOWN_KEY: str = "news:opening"
+
+/// How Bloodcast was started: by the user, by the system at login, or by itself to rest.
+@derive(Copy, Eq)
+pub enum Begun {
+    ByHand
+    AtLogin
+    ToRest
+}
+
+/// What a start does about it. Nobody is there to see it unless it was by hand, so that it waits for the search.
+pub fn start_setup(mut s: State, first: bool, how: Begun) {
+    if s.sandbox { return }
+    if s.habits.any(|h| h.key == SHOWN_KEY) { s.prefs.opening = "shown" }
+    if !opening_due(s.prefs.opening, first, s.news.own) {
+        resume_setup(mut s)
+        return
+    }
+    if how == .ByHand {
+        first_setup(mut s)
+        return
+    }
+    s.setup.waits = true
+    // The next start is not the first one any more.
+    if first { s.changed.push(("opening", "waits")) }
+}
+
+/// The user asked for the search, and for nothing in it: what waited for that begins.
+pub fn setup_at_last(mut s: State) {
+    if !s.setup.waits || !(s.toggle || s.summon) || !(s.mode is .All) || s.query.len() > 0u64 || s.notice.len() > 0u64 || s.pane.open || s.pane.show || s.log.show || is_busy(s) { return }
+    s.toggle = false
+    s.summon = false
+    first_setup(mut s)
+}
+
+/// Something else than the search was asked for, such as a view by its shortcut. A setup that was left makes room for it, and
+/// goes on with the next start.
+pub fn setup_aside(mut s: State) {
+    if s.setup.on && (!(s.mode is .All) || s.query.len() > 0u64 || s.notice.len() > 0u64 || is_busy(s)) {
+        s.setup = Setup { steps: s.setup.steps }
+        if s.pane.sure is .Some(.DropPins) { s.pane.sure = .None }
+    }
+}
+
+/// With the opening, once. That is written down as it begins, and closed in the middle it goes on at that step without it.
+pub fn first_setup(mut s: State) {
+    begin_setup(mut s, true)
+    s.prefs.opening = "shown"
+    s.changed.push(("opening", "shown"))
+    if !s.habits.any(|h| h.key == SHOWN_KEY) {
+        s.habits.push(Habit { key: SHOWN_KEY, heat: 1.0, at: s.now })
+        s.habits_dirty = true
+    }
+    s.prefs.setup = 1
+    s.changed.push(("setup", "1"))
+}
+
+/// Go on where it was left, once the search opens.
+pub fn resume_setup(mut s: State) {
+    if s.prefs.setup <= 0 { return }
+    begin_setup(mut s, false)
+    s.setup.step = (s.prefs.setup - 1).to_u64()
+}
+
+priv fn go_to(mut s: State, step: u64) {
+    if step >= SETUP_STEPS {
+        end_setup(mut s)
+        s.waits.nudge = true
+        return
+    }
+    if step == s.setup.step { return }
+    s.setup.step = step
+    s.setup.steps += 1u64
+    s.setup.heard = false
+    s.setup.refused = ""
+    if s.prefs.setup > 0 { keep_step(mut s, step.to_i64() + 1) }
+}
+
+priv fn keep_step(mut s: State, at: i64) {
+    s.prefs.setup = at
+    s.changed.push(("setup", "$at"))
+}
+
+/// The search is there from now on.
+pub fn end_setup(mut s: State) {
+    s.setup = Setup { steps: s.setup.steps }
+    if s.pane.sure is .Some(.DropPins) { s.pane.sure = .None }
+    if s.prefs.setup > 0 { keep_step(mut s, 0) }
+    s.views += 1
+    s.dirty = true
+}
+
+pub fn update_setup(mut s: State, move msg: SetupMsg) {
+    if !s.setup.on { return }
+    match move msg {
+        .Next => go_to(mut s, s.setup.step + 1u64)
+        .Go(step) => go_to(mut s, step)
+        .Hotkey(keys) => {
+            s.setup.heard = false
+            s.setup.refused = ""
+            if keys != s.prefs.hotkey { s.setup.want = keys }
+        }
+        .Try(text) => {
+            end_setup(mut s)
+            update(mut s, .SetQuery(text))
+        }
+        .Coffee => s.action = .Open(COFFEE_URL),
+        .Skip => end_setup(mut s)
+        .Bring => s.action = .ImportFile,
+    }
+    s.dirty = true
+}
+
+/// Whether the setup stays when the user goes elsewhere, as a window of its own. On Linux the palette holds the keyboard for as
+/// long as it is open, so there it goes, and is back at its step the next time.
+pub fn setup_stays(s: State) -> bool { s.setup.on && !(s.os is .Linux) }
+
+/// Whether what is typed goes into the search, in the keyboard layout that is set. The setup has nothing to type before its last
+/// step, and stays open while the user types in another app.
+pub fn switches_layout(s: State) -> bool { s.os is .Mac && s.prefs.input_source != "keep" && (!s.setup.on || s.setup.step + 1u64 == SETUP_STEPS) }
+
+/// Whether the shortcut only lights its keys now, and neither shows nor hides anything.
+pub fn setup_listens(s: State) -> bool { s.setup.on && s.setup.step == 0u64 }
+
+/// The shortcut was pressed while the setup is on screen, `in_front` or behind other windows. Returns whether that was for the
+/// setup: it lights the keys, and brings the setup to the front. Otherwise it hides the window, as it does with the search.
+pub fn setup_pressed(mut s: State, in_front: bool, now: u64) -> bool {
+    let hears = setup_listens(s)
+    setup_hears(mut s, now)
+    if !in_front { s.summon = true }
+    hears || !in_front
+}
+
+/// It was pressed.
+pub fn setup_hears(mut s: State, now: u64) {
+    if !setup_listens(s) || s.setup.heard { return }
+    s.setup.heard = true
+    s.setup.heard_at = now
+    s.setup.refused = ""
+    s.dirty = true
+}
+
+/// At the last step, whatever is typed goes into the search.
+pub fn setup_typed(mut s: State, text: str) {
+    if s.setup.on && s.setup.step + 1u64 == SETUP_STEPS && text.trim().len() > 0u64 { update_setup(mut s, .Try(text.clone())) }
+}
+
+/// The next step comes by itself once the keys were lit for a moment.
+pub fn setup_turn(mut s: State, now: u64) {
+    if setup_listens(s) && s.setup.heard && now - s.setup.heard_at >= LIT_NS { update_setup(mut s, .Next) }
+}
+
+/// Large at the top of a step, and the line below it.
+pub fn setup_title(s: State) -> str {
+    match s.setup.step {
+        0 => if s.by_hand { "Add a shortcut" } else if s.setup.heard { "That’s it" } else { "Press ${said_keys(s, s.prefs.hotkey)}" }
+        1 => "Make it yours"
+        _ => "Try one"
+    }
+}
+
+pub fn setup_line(s: State) -> str {
+    match s.setup.step {
+        0 => if s.by_hand { "In your desktop’s settings, add a shortcut that runs “bloodcast toggle”" } else if s.setup.refused.len() > 0u64 { "${said_keys(s, s.setup.refused)} is taken. Choose another" } else { "It opens Bloodcast from anywhere" }
+        1 => "You can change all of this in Settings"
+        _ => "Or type anything"
+    }
+}
+
+/// Those to choose from, with the one that is set among them.
+pub fn setup_hotkeys(s: State) -> Vec<str> {
+    let now = s.prefs.hotkey.clone()
+    let out: Vec<str> = [k.clone() for k in SETUP_HOTKEYS]
+    if out.find_index(|k| parse_hotkey(k) == parse_hotkey(now)) is .None { out[0] = now }
+    out
+}
+
+/// A row of the second step.
+pub enum SetupRow {
+    Looks
+    /// `key` is that of its switch in Settings, see `pane_event`.
+    Flip { key: str, title: str, sub: str, on: bool }
+    /// A question, with Cancel and the button that does it.
+    Ask { key: str, title: str, label: str, value: str }
+    /// Snippets and quicklinks from the launcher that was there before.
+    Bring
+}
+
+pub fn setup_rows(s: State) -> Vec<SetupRow> {
+    let out: Vec<SetupRow> = [.Looks]
+    if s.pane.login != 3u64 { out.push(.Flip { key: "login", title: "Open at login", sub: if s.pane.login == 4u64 { MOVE_FIRST } else { "" }, on: s.pane.login == 1u64 || s.pane.login == 2u64 }) }
+    if s.pane.sure == .Some(.DropPins) { out.push(.Ask { key: "switch:clipboard", title: "Clear all clipboard history?", label: "Clear History", value: "0" }) } else { out.push(.Flip { key: "switch:clipboard", title: "Clipboard history", sub: if s.prefs.keep_copies == "no" { "Never saved to disk" } else { "" }, on: s.prefs.clipboard }) }
+    out.push(.Flip { key: "switch:paste", title: "Paste into other apps", sub: paste_line(s), on: pastes(s) })
+    out.push(.Bring)
+    out
+}
+
+/// What VoiceOver says when a step comes.
+pub fn setup_spoken(s: State) -> str { "${s.tongue.say(setup_title(s))}. ${s.tongue.say(setup_line(s))}" }
+
+pub fn setup_art(s: State) -> Vec<ArtSpec> { if s.setup.step == 2u64 { [glyph_row(t.0) for t in SETUP_TRIES] } else { [] } }

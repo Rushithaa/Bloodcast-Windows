@@ -1,0 +1,88 @@
+namespace bloodcast
+
+priv fn copied(keep: str) -> State {
+    let s = State { now: 1000 }
+    s.prefs.keep_copies = keep.clone()
+    s.clipboard = [
+        Clip { text: "new\nline\t", at: 900, from: "Notes", stamp: 9, style: 55, style_bytes: 300 }
+        Clip { text: "é", at: 800, stamp: 8, pin: 1 }
+        Clip { text: "Image 2 × 3", at: 700, stamp: 7, image: Picture { id: 77, w: 2, h: 3, bytes: 40 } }
+    ]
+    s
+}
+
+test "copies are packed whole, and how they look goes along" {
+    let s = copied("all")
+    let .Some(back) = read_copies(pack_copies(s.clipboard), 0u64) else { assert false; return }
+    assert back.len() == 3u64 && back[0].text == "new\nline\t" && back[0].from == "Notes" && back[0].style == 55u64 && back[0].style_bytes == 300u64 && back[1].pin == 1u64 && back[2].image.id == 77u64
+    let next = State {}
+    assert unpack(mut next, pack(s)) && next.clipboard[0].style == 55u64 && next.clipboard[0].style_bytes == 300u64
+    // From a Bloodcast that knew no looks, and damaged ones.
+    assert read_copies("7\t3\t1\t2\t0\t0\t0\t0\t1\t0\nAhi", 0u64) is .Some(old) && old[0].pin == 1u64 && old[0].style == 0u64
+    // A newer one may write more at the end of the line: what is known counts.
+    assert read_copies("7\t3\t1\t2\t0\t0\t0\t0\t1\t0\t5\t6\t9\nAhi", 0u64) is .Some(next) && next[0].pin == 1u64 && next[0].style == 5u64 && next[0].style_bytes == 6u64
+    for bad in ["7\t3\t1\t2\t0\t0\t0\t0\t1\t0\t5\nAhi", "7\t3\t1\t9\t0\t0\t0\t0\nAhi", "7", "7\t3\t1\t-2\t0\t0\t0\t0\nAhi"] { assert read_copies(bad, 0u64) is .None }
+}
+
+test "only what the user wants outlives Bloodcast" {
+    assert Prefs {}.keep_copies == "no" && kept_clips(copied("no")).len() == 0u64
+    assert kept_clips(copied("pinned")).len() == 1u64 && kept_clips(copied("pinned"))[0].text == "é" && kept_clips(copied("all")).len() == 3u64
+    let s = copied("all")
+    s.prefs.clipboard = false
+    assert kept_clips(s).len() == 0u64
+    let bad: Vec<str> = []
+    assert parse_prefs("clipboard_keep = Pinned", mut bad).keep_copies == "pinned" && bad.len() == 0u64
+    assert parse_prefs("clipboard_keep = some", mut bad).keep_copies == "no" && bad.len() == 1u64
+}
+
+test "new copies are written a little later, and deleted ones go at once" {
+    let s = copied("all")
+    let clips = kept_clips(s)
+    settle_kept(mut s, clips)
+    assert !kept_due(mut s, 1000, true) && !is_keeping(s)
+    update(mut s, .ClipboardCaptured { text: "third", from: "" })
+    assert !kept_due(mut s, 1001, false) && is_keeping(s) && !may_rest(s) && !kept_due(mut s, 1010, false) && kept_due(mut s, 1011, false)
+    assert kept_due(mut s, 1002, true)
+    clips = kept_clips(s)
+    settle_kept(mut s, clips)
+    clear_copies(mut s)
+    assert kept_due(mut s, 1020, false)
+    // One that is not kept changes nothing.
+    let t = copied("pinned")
+    clips = kept_clips(t)
+    settle_kept(mut t, clips)
+    update(mut t, .ClipboardCaptured { text: "third", from: "" })
+    assert !kept_due(mut t, 2000, true)
+    // The same text with another look is a change too.
+    let u = copied("all")
+    clips = kept_clips(u)
+    settle_kept(mut u, clips)
+    u.clipboard[0].style = 56
+    assert kept_due(mut u, 2000, true)
+}
+
+test "after the disk refused, copies wait before they are written again" {
+    let s = copied("all")
+    wrote_kept(mut s, 1000, 3)
+    assert !kept_due(mut s, 1000, false) && !kept_due(mut s, 1599, false) && kept_due(mut s, 1600, false) && kept_due(mut s, 1001, true)
+}
+
+test "what was kept comes back behind what was copied since" {
+    let s = State { now: 5000 }
+    s.prefs.keep_copies = "all"
+    s.clipboard = [Clip { text: "é", at: 4999, stamp: 2 }, Clip { text: "today", at: 4998, stamp: 1 }]
+    assert take_kept(mut s, pack_copies(copied("all").clipboard))
+    assert [c.text.clone() for c in s.clipboard] == ["é", "today", "new\nline\t", "Image 2 × 3"]
+    // It was pinned before, and none of the old ones can be taken for a change of the clipboard now.
+    assert s.clipboard[0].pin == 1u64 && s.clipboard[0].stamp == 2 && s.clipboard[2].stamp == 0
+    assert kept_due(mut s, 5001, true)
+    let fewer = State { now: 5000 }
+    fewer.prefs.keep_copies = "pinned"
+    assert take_kept(mut fewer, pack_copies(copied("all").clipboard)) && fewer.clipboard.len() == 1u64 && kept_due(mut fewer, 5000, false)
+    let old = State { now: 1000000 }
+    old.prefs.keep_copies = "all"
+    old.prefs.clip_hours = 1
+    old.prefs.images = false
+    assert take_kept(mut old, pack_copies(copied("all").clipboard)) && old.clipboard.len() == 1u64 && old.clipboard[0].pin == 1u64
+    assert !take_kept(mut old, "7") && old.clipboard.len() == 1u64
+}

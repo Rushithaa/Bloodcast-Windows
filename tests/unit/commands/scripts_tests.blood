@@ -1,0 +1,298 @@
+namespace bloodcast
+
+priv fn script(text: str) -> Script {
+    let bad: Vec<str> = []
+    let got = read_script("/me/scripts", "work/do-it.sh", text, false, "/me", mut bad)
+    assert bad.len() == 0u64
+    got ?? Script { name: "none", file: "" }
+}
+
+test "the comments at the top of a script say what it is" {
+    let c = script("#!/bin/bash\n\n# Required parameters:\n# @raycast.schemaVersion 1\n# @raycast.title Back up  photos\n# @raycast.mode compact\n# @raycast.packageName Photos\n#   @raycast.icon 📷\n# @raycast.description Copies them\n# @raycast.needsConfirmation true\n# @raycast.author Ann\n\ncp a b\n")
+    assert c.name == "Back up photos" && c.note == "Photos" && c.icon == "📷" && c.about == "Copies them" && c.confirm && c.printed is .Told && c.asks.len() == 0u64
+    assert c.command == "cd '/me/scripts/work' && exec /bin/bash '/me/scripts/work/do-it.sh'"
+    // Other languages have other comments.
+    for sign in ["// ", "-- ", "#", "; ", "* ", "## "] { assert script("${sign}@raycast.title Hi\n").name == "Hi" }
+    let ours = script("# @bloodcast.title Hi\n# @bloodcast.mode compact\n# @bloodcastxtitle No\n")
+    assert ours.name == "Hi" && ours.printed is .Told
+    // Only comments count.
+    assert script("echo @raycast.title Hi\n").name == "Do it" && script("print('# @raycast.title Hi')").name == "Do it"
+    for (mode, printed) in [("fullOutput", Printed.Shown), ("silent", .Told), ("inline", .InRow), ("compact", .Told), ("odd", .Shown)] { assert script("# @raycast.mode $mode\n").printed == printed }
+}
+
+test "a script without comments has the name of its file" {
+    let bad: Vec<str> = []
+    for (file, name) in [("backup-photos.sh", "Backup photos"), ("my_script.v2.py", "My script.v2"), ("émile.rb", "Émile"), ("a.b/run.sh", "Run")] { assert read_script("/s", file, "", false, "/me", mut bad) is .Some(c) && c.name == name && c.printed is .Shown }
+    assert read_script("/s", "work/x.sh", "", false, "/me", mut bad) is .Some(c) && c.note == "work"
+    assert read_script("/s", "x.sh", "", false, "/me", mut bad) is .Some(c) && c.note == "Script"
+}
+
+test "what is no script is left out" {
+    let bad: Vec<str> = []
+    for (file, runs, there) in [("README.md", false, false), ("photo.jpg", true, false), ("notes", false, false), ("tool", true, true), ("run.sh", false, true), ("a.applescript", false, true)] { assert (read_script("/s", file, "hello", runs, "/me", mut bad) is .Some(_)) == there }
+    assert read_script("/s", "x.ps1", "# @raycast.title A\n# @raycast.platform windows\n", false, "/me", mut bad) is .None
+    // A script may do without an ending.
+    assert read_script("/s", "x", "#!/usr/bin/env python3\n", false, "/me", mut bad) is .Some(c) && c.command == "cd '/s' && exec /usr/bin/env python3 '/s/x'"
+    assert read_script("/s", "x.py", "#!/usr/bin/env python3\n", true, "/me", mut bad) is .Some(c) && c.command == "cd '/s' && exec '/s/x.py'"
+    assert bad.len() == 0u64
+}
+
+test "a script runs where it says" {
+    for (said, to) in [("~", "/me"), ("~/Music", "/me/Music"), ("/tmp", "/tmp"), ("..", "/me/scripts/work/.."), ("data", "/me/scripts/work/data")] {
+        assert script("# @raycast.currentDirectoryPath $said\n").command.starts_with("cd '$to' && ")
+    }
+    assert script("# @raycast.icon images/a.png\n").icon == "/me/scripts/work/images/a.png" && script("# @raycast.icon https://a.example/b.png\n").icon == "" && script("# @raycast.icon ~/a.png\n").icon == "/me/a.png"
+    // The name of a symbol is no emoji.
+    assert script("# @raycast.icon terminal\n").icon == ""
+}
+
+/// A palette with the script `text`, chosen by its name.
+priv fn script_desk(text: str) -> State {
+    let s = State { home: "/me", own_dir: "/me/.bloodcast" }
+    s.scripts = [script(text)]
+    update(mut s, .SetQuery(s.scripts[0].name.clone()))
+    s
+}
+
+priv fn reply(mut s: State, said: str) {
+    update(mut s, .SetQuery(said.clone()))
+    update(mut s, .ActivateSelected)
+}
+
+test "a script has its own icon" {
+    let s = script_desk("# @raycast.title Sun\n# @raycast.icon 🌤\n")
+    assert row_art(s.results[0], false).kind is .Emoji && row_art(s.results[0], false).name == "🌤"
+    s = script_desk("# @raycast.title Sun\n# @raycast.icon images/sun.png\n")
+    assert row_art(s.results[0], false).kind is .Thumb
+    s = script_desk("# @raycast.title Sun\n")
+    assert row_art(s.results[0], false).kind is .Glyph && row_art(s.results[0], false).name == "terminal" && row_art(s.results[0], false).tile
+}
+
+test "a script asks for what it needs" {
+    let s = script_desk("# @raycast.title Look up\n# @raycast.mode silent\n# @raycast.argument1 { \"type\": \"text\", \"placeholder\": \"Word\", \"percentEncoded\": true }\n# @raycast.argument2 {\"type\":\"dropdown\",\"placeholder\":\"In\",\"data\":[{\"title\":\"English\",\"value\":\"en\"},{\"title\":\"German\",\"value\":\"de\"}]}\n# @raycast.argument3 { \"type\": \"text\", \"placeholder\": \"How\", \"optional\": true }\n")
+    assert s.results[0].title == "Look up" && primary_label(s, s.results[0]) == "Run"
+    update(mut s, .ActivateSelected)
+    assert is_asking(s) && asking_hint(s) == "Look up: Word (1 of 3)" && asking_help(s).starts_with("Type what to give this script")
+    reply(mut s, "it's {date} & so")
+    assert asking_hint(s) == "Look up: In (2 of 3)" && std.text.join([r.title.clone() for r in s.results], "|") == "English|German"
+    reply(mut s, "ger")
+    assert s.results.len() == 1u64 && s.results[0].title == "Leave it empty"
+    update(mut s, .ActivateSelected)
+    assert s.action is .RunShell(sh) && sh.command == "cd '/me/scripts/work' && exec /bin/sh '/me/scripts/work/do-it.sh' 'it%27s%20%7Bdate%7D%20%26%20so' 'de' ''" && sh.printed is .Told && sh.users
+}
+
+test "a choice that may be left out can be" {
+    let s = script_desk("# @raycast.title Pick\n# @raycast.argument1 {\"type\":\"dropdown\",\"placeholder\":\"Size\",\"optional\":true,\"data\":[{\"title\":\"Big\",\"value\":\"-b\"},{\"title\":\"Small\"}]}\n")
+    update(mut s, .ActivateSelected)
+    assert std.text.join([r.title.clone() for r in s.results], "|") == "Big|Small|Leave it empty"
+    for i in 0..2 { update(mut s, .Move(1)) }
+    update(mut s, .ActivateSelected)
+    assert s.action is .RunShell(sh) && sh.command.ends_with("do-it.sh' ''")
+}
+
+test "a script can want to be asked about" {
+    let s = script_desk("# @raycast.title Wipe\n# @raycast.needsConfirmation true\n")
+    update(mut s, .ActivateSelected)
+    assert s.action is .None && s.menu.asks
+    s = script_desk("# @raycast.title Wipe\n# @raycast.needsConfirmation true\n# @raycast.argument1 {\"type\":\"text\",\"placeholder\":\"Disk\"}\n")
+    update(mut s, .ActivateSelected)
+    reply(mut s, "one")
+    assert s.action is .None && s.menu.asks
+}
+
+test "an argument that nobody can read is told" {
+    let bad: Vec<str> = []
+    assert read_script("/s", "x.sh", "# @raycast.argument1 {\"type\": \"text\"\n", false, "/me", mut bad) is .Some(c) && c.asks.len() == 0u64
+    assert bad == ["scripts/x.sh: argument1 is not written as it has to be"]
+}
+
+test "the menu of a script leads to its file" {
+    let s = script_desk("# @raycast.title Say\n")
+    assert shown_command(s.results[0]) == "scripts/work/do-it.sh" && kind_name(s.results[0]) == "work"
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], "|").starts_with("Run|Edit Script|Run and Copy Output|Run in Terminal|Show in Finder|Copy Path")
+    update(mut s, .CloseMenu)
+    update(mut s, .SecondAction)
+    assert s.action == Action.Edit("/me/.bloodcast/scripts/work/do-it.sh")
+}
+
+test "what a script printed is told in its own words" {
+    let s = script_desk("# @raycast.title Say\n# @raycast.mode compact\n")
+    s.tongue = tongue_of("de", "0\tDone\n0\t“\u{1}t1” is done", "Deutsch\t1\t0\t0\t0\nFertig\n„{1}“ ist fertig") ?? Tongue {}
+    started(mut s, 7u64, "Say", .Telling)
+    let _ = take_copied(mut s, 7u64, 0u64, "Done\n")
+    assert s.tongue.say("Done") != "Done" && said_told(s) == "Done"
+    s.told_printed = false
+    started(mut s, 8u64, "Say", .Telling)
+    let _ = take_copied(mut s, 8u64, 0u64, "")
+    assert said_told(s) != "“Say” is done"
+    say(mut s, "Done")
+    assert said_status(s) == s.tongue.say("Done")
+    s.status_printed = true
+    assert said_status(s) == "Done" && spoken(s).starts_with("Done")
+    say(mut s, "Done")
+    assert said_status(s) != "Done"
+    s.status_printed = true
+    complain(mut s, "Done")
+    assert said_status(s) != "Done"
+}
+
+test "the last line of what a script prints is told" {
+    let s = script_desk("# @raycast.title Say\n# @raycast.mode compact\n")
+    started(mut s, 7u64, "Say", .Telling)
+    assert is_copying(s, 7u64) && take_copied(mut s, 7u64, 0u64, "one\n\u{1b}[32mtwo\u{1b}[0m\n\n") == "" && s.told == "two"
+    started(mut s, 8u64, "Say", .Telling)
+    assert take_copied(mut s, 8u64, 0u64, "\n") == "" && s.told == "“Say” is done"
+    started(mut s, 9u64, "Say", .Telling)
+    assert take_copied(mut s, 9u64, 1u64, "a\nNo disk\n") == "" && s.status == "“Say” failed: No disk" && s.status_bad && !is_copying(s, 9u64)
+    started(mut s, 10u64, "Say", .Telling)
+    assert take_copied(mut s, 10u64, 2u64, "") == "" && s.status == "“Say” failed with exit code 2"
+}
+
+test "an inline script shows its last line in its row" {
+    let s = script_desk("# @raycast.title Say\n# @raycast.mode inline\n")
+    let item = s.results[0].clone()
+    assert item.action is .RunShell(sh) && sh.printed is .InRow && row_line(s, item) == ""
+    let .RunShell(sh) = item.action else { return }
+    for run in [7u64, 8u64] {
+        begin_line(mut s, sh.command, run)
+        started(mut s, run, "Say", .Lining)
+    }
+    assert row_line(s, item) == "Running…" && spoken(s).contains(", Running…, 1 of ")
+    // The first run comes in late.
+    assert take_copied(mut s, 7u64, 0u64, "old\n") == "" && row_line(s, item) == "Running…"
+    assert take_copied(mut s, 8u64, 0u64, "Checking…\nAll checks passed\n\n") == "" && row_line(s, item) == "All checks passed"
+    begin_line(mut s, sh.command, 9u64)
+    started(mut s, 9u64, "Say", .Lining)
+    assert take_copied(mut s, 9u64, 1u64, "No disk\n") == "" && s.status == "“Say” failed: No disk" && row_line(s, item) == ""
+    // Once more, and what went wrong is over. What another script said about itself stays.
+    begin_line(mut s, sh.command, 10u64)
+    started(mut s, 10u64, "Say", .Lining)
+    assert s.status == "" && s.notice == "" && take_copied(mut s, 10u64, 2u64, "") == "" && s.status == "“Say” failed with exit code 2"
+    begin_line(mut s, "other", 11u64)
+    assert s.status == "“Say” failed with exit code 2"
+    begin_line(mut s, sh.command, 12u64)
+    started(mut s, 12u64, "Say", .Lining)
+    assert s.status == "" && take_copied(mut s, 12u64, 0u64, " \n") == "" && row_line(s, item) == "Done"
+    say(mut s, "Copied")
+    begin_line(mut s, sh.command, 13u64)
+    assert s.status == "Copied"
+    // With something to ask for, it is told as before.
+    let asking = script_desk("# @raycast.title Say\n# @raycast.mode inline\n# @raycast.argument1 { \"type\": \"text\" }\n")
+    assert asking.results[0].action is .Ask(a) && a.what.printed is .Told
+}
+
+test "a run of an inline script that was started again says nothing any more" {
+    for (code, text) in [(0u64, "old\n"), (1u64, "old\n"), (2u64, "")] {
+        let s = script_desk("# @raycast.title Say\n# @raycast.mode inline\n")
+        let item = s.results[0].clone()
+        let .RunShell(sh) = item.action else { return }
+        for run in [7u64, 8u64] {
+            begin_line(mut s, sh.command, run)
+            started(mut s, run, "Say", .Lining)
+        }
+        assert take_copied(mut s, 8u64, 0u64, "new\n") == ""
+        s.told = ""
+        assert is_copying(s, 7u64) && take_copied(mut s, 7u64, code, text) == "" && !is_copying(s, 7u64)
+        assert s.told == "" && s.status == "" && s.notice == "" && row_line(s, item) == "new"
+    }
+}
+
+test "what an inline script prints is shown as it is in every language" {
+    let s = script_desk("# @raycast.title Say\n# @raycast.mode inline\n")
+    s.tongue = tongue_of("xx", "0\tRunning…\n0\tDone", "Name\t0\t0\t1\t0\nLäuft\nFertig") ?? Tongue {}
+    let item = s.results[0].clone()
+    let .RunShell(sh) = item.action else { return }
+    begin_line(mut s, sh.command, 7u64)
+    started(mut s, 7u64, "Say", .Lining)
+    assert row_line(s, item) == "Läuft" && spoken(s).contains(", Läuft, ")
+    assert take_copied(mut s, 7u64, 0u64, "Done\n") == "" && row_line(s, item) == "Done" && spoken(s).contains(", Done, ")
+    begin_line(mut s, sh.command, 8u64)
+    started(mut s, 8u64, "Say", .Lining)
+    assert take_copied(mut s, 8u64, 0u64, "Running…\n") == "" && row_line(s, item) == "Running…"
+    begin_line(mut s, sh.command, 9u64)
+    started(mut s, 9u64, "Say", .Lining)
+    assert take_copied(mut s, 9u64, 0u64, "") == "" && row_line(s, item) == "Fertig"
+    // No longer than a message can be.
+    begin_line(mut s, sh.command, 10u64)
+    started(mut s, 10u64, "Say", .Lining)
+    assert take_copied(mut s, 10u64, 0u64, "${"x".repeat(300u64)}\n") == "" && row_line(s, item) == "${"x".repeat(120u64)}…"
+}
+
+test "when the scripts are read again, only what still runs keeps its row" {
+    let s = script_desk("# @raycast.title Say\n# @raycast.mode inline\n")
+    let command = s.scripts[0].command.clone()
+    let lines: Vec<RowLine> = [RowLine { command, run: 7 }, RowLine { command: "gone", run: 8 }]
+    assert lines_left(s, lines, false).len() == 1u64 && lines_left(s, lines, true)[0].run == 7
+    lines[0].line = "All checks passed"
+    assert lines_left(s, lines, false).len() == 0u64 && lines_left(s, lines, true).len() == 1u64
+}
+
+test "Return on an inline script leaves the search open" {
+    let s = script_desk("# @raycast.title Say\n# @raycast.mode inline\n")
+    update(mut s, .ActivateSelected)
+    assert !s.want_hide && s.action is .RunShell(_) && s.mode is .All
+}
+
+test "the scripts folder is read with the folders in it" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let bad: Vec<str> = []
+        assert load_scripts(mut bad).len() == 0u64 && bad.len() == 0u64
+        let dir = "${tester()}/scripts"
+        std.sys.Fs.make_dir_all("$dir/work/.git")?
+        for (file, text) in [("b.sh", "echo"), ("a.py", "# @raycast.title Zebra\n"), ("work/c.rb", "puts"), ("work/.git/d.sh", "no"), (".e.sh", "no"), ("f.template.sh", "no"), ("read me.txt", "no")] { std.sys.write_text("$dir/$file", text)? }
+        let list = load_scripts(mut bad)
+        assert std.text.join([c.name.clone() for c in list], "|") == "B|C|Zebra" && bad.len() == 0u64
+        assert list[1].file == "work/c.rb" && list[1].note == "work"
+    }
+}
+
+test "a scripts folder that links back to itself shows each script once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        let home = tmp.path().clone()
+        let bad: Vec<str> = []
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HOME", home)
+            let dir = "${own_in(home)}/scripts"
+            let _ = try std.sys.Fs.make_dir_all("$dir/work")
+            for (file, text) in [("a.sh", "echo a"), ("work/b.sh", "echo b")] { let _ = try std.sys.write_text("$dir/$file", text) }
+            let _ = try std.sys.Fs.symlink(dir, "$dir/loop")
+            let _ = try std.sys.Fs.symlink(own_in(home), "$dir/up")
+            let list = load_scripts(mut bad)
+            assert std.text.join([c.name.clone() for c in list], "|") == "A|B" && bad.len() == 0u64
+        }
+        tmp.close_quiet()
+        if bad.len() > 0u64 { assert false }
+    }
+}
+
+test "a new script asks for a name and says how it begins" {
+    let s = State { home: "/me" }
+    s.scripts = [script("# @raycast.title Say Hi\n")]
+    update(mut s, .SetQuery("new script"))
+    update(mut s, .ActivateSelected)
+    assert is_asking(s) && asking_help(s).starts_with("Type a name for the script")
+    update(mut s, .SetQuery("Say hi"))
+    assert s.results[0].title == "Create “Say hi 2”"
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.MakeScript("Say hi 2") && script_file_of("Say hi/2") == "say-hi-2.sh"
+    let c = script(new_script("Say hi"))
+    assert c.name == "Say hi" && c.printed is .Shown && c.command.contains("exec /bin/bash ")
+}
+
+test "everything that can have a shortcut keeps it" {
+    let s = script_desk("# @raycast.title Say\n")
+    s.folders = [AppEntry { name: "Downloads", path: "/me/Downloads" }]
+    s.shortcuts = [AppleShortcut { name: "Morning", id: "1-2" }]
+    s.snippets = [SnippetEntry { name: "Hi", body: "Hi", preview: "Hi" }]
+    s.system = builtin_system(.Mac, Desk {})
+    s.commands = [CommandEntry { name: "Disk", kind: "shell", value: "df" }]
+    let all = targets(s, "")
+    assert all.any(|r| r.key == "script:work/do-it.sh") && all.any(|r| r.key == "apple:1-2") && all.any(|r| r.key == "dir:/me/Downloads")
+    for r in all {
+        let bad: Vec<str> = []
+        assert parse_bindings("${r.key}\tzz\t\n", "", mut bad).len() == 1u64 && bad.len() == 0u64
+    }
+}

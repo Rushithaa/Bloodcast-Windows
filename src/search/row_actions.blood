@@ -1,0 +1,253 @@
+/// What can be done with a result: what Return and Cmd+Enter do, in words too, and the rows of its menu.
+namespace bloodcast
+
+/// What Return does with `item`, for a question: a command that asks for more first is still run in the end.
+fn plain_label(s: State, item: ResultItem) -> str {
+    if asks_first(s, item) { "Run" } else { primary_label(s, item) }
+}
+
+/// Whether Return on `item` asks for something before anything happens.
+fn asks_first(s: State, item: ResultItem) -> bool {
+    match item.kind {
+        .Command => item.action is .Ask(_) | .AllowPaste | .Allow(_)
+        .Snippet => if s.snippets.get_view(item.source) is .Some(n) { n.asks } else { false }
+        _ => false
+    }
+}
+
+/// What Cmd+Enter does with `item`: the action people want next.
+fn second_action(s: State, item: ResultItem) -> Action {
+    if item.kind is .File { return .Reveal(item.payload.clone()) }
+    if item.kind is .Printed { return .Copy(all_printed(s)) }
+    if project_of(s, item) is .Some(p) { return if p.host.len() == 0u64 { .Reveal(p.path.clone()) } else { .Copy(p.path.clone()) } }
+    if is_script(item) { return .Edit(script_path(s, item)) }
+    if note_of(s, item) is .Some(n) { return .Copy(n.text) }
+    if process_of(s, item) is .Some(p) { return .Reveal(if p.app.starts_with("/") { p.app.clone() } else { p.path.clone() }) }
+    if event_of(s, item) is .Some(e) { return if e.call.len() > 0u64 { .Open(e.call.clone()) } else { .None } }
+    let main = action_of(s, item)
+    let copy = copying(main)
+    if !(copy is .None) { return copy }
+    if item.kind is .App { return .Reveal(item.payload.clone()) }
+    if is_watch(item) { if s.watch is .Some(w) { return .Copy(watch_text(w, s.now)) } }
+    if !(item.kind is .Command | .Fallback | .Bookmark) { return .None }
+    match main {
+        .Open(what) => if is_dictionary(item) { .None } else { .Copy(what.clone()) }
+        .RunShell(sh) => if runs_shortcut(sh) { open_shortcut(sh.name) } else if sh.typed { .RunInTerminal(sh.command.clone()) } else { .Copy(sh.command.clone()) }
+        .RunInTerminal(line) => .Copy(line.clone())
+        _ => .None
+    }
+}
+
+/// Add rows to a menu, set off from the ones before.
+fn add_group(mut items: Vec<MenuItem>, move more: Vec<MenuItem>) {
+    if more.len() > 0u64 && items.len() > 0u64 { more[0u64].apart = true }
+    for m in more { items.push(m.clone()) }
+}
+
+/// What stands first in the menu of `item`: what Return does, and what an extension or a copy has beside it. None for one to be read.
+priv fn first_actions(s: State, item: ResultItem, main: Action) -> Vec<MenuItem> {
+    if item.kind is .Market || only_tells(s, item) { return market_actions(s, item) }
+    if item.kind is .Extended { return extended_actions(s, item) }
+    let out: Vec<MenuItem> = [MenuItem { label: primary_label(s, item), act: .Run(main.clone()) }]
+    if pastes_with(main) || (item.kind is .Clipboard && main is .PasteFile(_)) { out.push(MenuItem { label: "Copy", act: .Run(copying(main)), hint: "⌘↩" }) }
+    if main is .Enter(p) { add_setup(mut out, s, p) }
+    if event_of(s, item) is .Some(e) { if e.call.len() > 0u64 { out.push(MenuItem { label: "Join the Call", act: .Run(.Open(e.call.clone())), hint: "⌘↩" }) } }
+    out
+}
+
+/// Open the actions for the selected result, its main action first.
+pub fn open_actions(mut s: State, from: Option<(f32, f32)>) {
+    if extension_page(s) { page_menu(mut s, from); return }
+    if only_settings(s) { open_settings_here(mut s); return }
+    if from is .None { reveal_selection(mut s) }
+    if is_showing(s) { printed_menu(mut s, from); return }
+    let .Some(item) = s.results.get_cloned(s.sel) else { return }
+    let main = action_of(s, item)
+    let clip = item.kind is .Clipboard
+    let first = first_actions(s, item, main)
+    if first.len() == 0u64 { return }
+    if item.kind is .File {
+        let path = item.payload.clone()
+        if !(main is .Open(_)) { first.push(MenuItem { label: "Open", act: .Run(.Open(path.clone())) }) }
+        if is_folder(s, path) { for row in [MenuItem { label: "Look Inside", act: .LookInside(path.clone()), hint: if can_go_in(s) { "⇥" } else { "" } }, MenuItem { label: "Open in Terminal", act: .Run(shell_in(path, "")) }] { first.push(row.clone()) } }
+        first.push(MenuItem { label: "Open With", act: .OpenWith(path.clone()) })
+        first.push(MenuItem { label: s.os.pick("Quick Look", "Preview"), act: .Peek, hint: "⌘Y" })
+        first.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(path.clone())), hint: "⌘↩" })
+        if !(main is .CopyFile(_)) { first.push(MenuItem { label: "Copy", act: .Run(.CopyFile(path.clone())), apart: true }) }
+        if is_picture(path) { first.push(MenuItem { label: "Copy Text in Image", act: .Run(.CopyWords { id: 0, path: path.clone() }) }) }
+        first.push(MenuItem { label: "Copy Path", act: .Run(.Copy(path.clone())) })
+        if item.key.len() == 0u64 && !holds_home(s, path) {
+            first.push(MenuItem { label: "Rename", act: .Run(ask_rename(path)), apart: true })
+            first.push(MenuItem { label: "Move to", act: .Run(ask_folder(path, false)) })
+            first.push(MenuItem { label: "Copy to", act: .Run(ask_folder(path, true)) })
+        }
+    }
+    if clip && s.clipboard[item.source].files {
+        let paths = s.clipboard[item.source].text.clone()
+        if selected_file(s).len() > 0u64 {
+            first.push(MenuItem { label: "Open", act: .Run(.Open(paths.clone())), apart: true })
+            first.push(MenuItem { label: s.os.pick("Quick Look", "Preview"), act: .Peek, hint: "⌘Y" })
+            if is_picture(paths) { first.push(MenuItem { label: "Copy Text in Image", act: .Run(.CopyWords { id: 0, path: paths.clone() }) }) }
+        }
+        first.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(item.payload.clone())) })
+        first.push(MenuItem { label: if paths.contains("\n") { "Copy Paths" } else { "Copy Path" }, act: .Run(.Copy(paths)) })
+    }
+    if clip && s.clipboard[item.source].style != 0u64 {
+        let text = s.clipboard[item.source].text.clone()
+        first.push(if s.can_paste { MenuItem { label: "Paste as Plain Text", act: .Run(.Paste(text)) } } else { MenuItem { label: "Copy as Plain Text", act: .Run(.Copy(text)) } })
+    }
+    if clip && s.clipboard[item.source].image.id != 0u64 { first.push(MenuItem { label: "Copy Text in Image", act: .Run(.CopyWords { id: s.clipboard[item.source].image.id, path: "" }) }) }
+    if item.kind is .Calculator | .Currency {
+        if s.can_paste { if main is .Copy(text) { first.push(MenuItem { label: "Paste", act: .Run(.Paste(text.clone())) }) } }
+        if wish_of(s.asked) is .Some(_) && s.chance.bytes.len() > 0u64 { first.push(MenuItem { label: "Make Another", act: .Another }) }
+    }
+    if item.kind is .Emoji { for m in emoji_actions(s, item) { first.push(m.clone()) } }
+    if item.kind is .App {
+        first.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(item.payload.clone())), hint: "⌘↩" })
+        first.push(MenuItem { label: "Copy Path", act: .Run(.Copy(item.payload.clone())) })
+    }
+    if item.kind is .Command | .Fallback | .Bookmark {
+        match main {
+            .Open(what) => if !is_dictionary(item) { first.push(MenuItem { label: if what.starts_with("/") { "Copy Path" } else { "Copy Link" }, act: .Run(.Copy(what.clone())), hint: "⌘↩" }) }
+            .RunShell(_) | .Ask(_) if is_script(item) => for m in script_actions(s, item) { first.push(m.clone()) }
+            .RunInTerminal(line) => for m in line_actions(line) { first.push(m.clone()) }
+            .RunShell(sh) => for m in if is_apple_shortcut(item) { shortcut_actions(item) } else { shell_actions(s, item, sh) } { first.push(m.clone()) }
+            .ShowRun(run) => if s.jobs.find_index(|j| j.run == run && !j.over) is .Some(at) { first.push(MenuItem { label: stop_label(s.jobs[at]), act: .Run(stop_of(s.jobs[at])), danger: s.jobs[at].stops > 0u64 }) }
+            .Fill(t) => if t.then is .Open | .Run { first.push(MenuItem { label: if t.then is .Run { "Copy Command" } else { "Copy Link" }, act: .Run(copying(main)), hint: "⌘↩" }) }
+            _ => {}
+        }
+    }
+    if item.kind is .Bookmark { if main is .Open(link) { first.push(MenuItem { label: "Save as Link", act: .Run(ask_link(link)) }) } }
+    if project_of(s, item) is .Some(p) { for m in project_actions(s, p) { first.push(m.clone()) } }
+    if note_of(s, item) is .Some(n) { for m in note_actions(s, n) { first.push(m.clone()) } }
+    if process_of(s, item) is .Some(p) {
+        for i in 0..p.ports.len() { if i < 3u64 { first.push(MenuItem { label: "Open localhost:${p.ports[i]}", act: .Run(.Open("http://localhost:${p.ports[i]}")) }) } }
+        first.push(MenuItem { label: "Copy Process ID", act: .Run(.Copy("${p.pid}")) })
+        first.push(MenuItem { label: "Copy Path", act: .Run(.Copy(p.path.clone())) })
+        first.push(MenuItem { label: s.os.show_label(), act: .Run(second_action(s, item)), hint: "⌘↩" })
+        first.push(MenuItem { label: "Force Quit", act: .AskFirst { question: "Force Quit ${told_apart(s, p)} now?", act: .Stop { pid: p.pid, path: p.path.clone(), force: true } }, danger: true, apart: true })
+    }
+    if item.kind is .Timer { if main is .StopTimer(id) {
+        first.push(MenuItem { label: "Add 1 Minute", act: .MoreTime { id, secs: 60 } })
+        first.push(MenuItem { label: "Add 5 Minutes", act: .MoreTime { id, secs: 300 } })
+        // An alarm has a time, and no length to start with again.
+        if s.timers.any(|t| t.id == id && t.secs > 0) { first.push(MenuItem { label: "Start Over", act: .MoreTime { id, secs: 0 } }) }
+    } }
+    if is_watch(item) { for m in watch_actions(s) { first.push(m.clone()) } }
+    if item.kind is .MenuItem { first.push(MenuItem { label: "Copy Name", act: .Run(.Copy("${item.note} › ${item.title}")) }) }
+    if can_recast(recast_text(s, item)) { first.push(MenuItem { label: if s.can_paste { "Paste As" } else { "Copy As" }, act: .AskRecast }) }
+    if clip && s.clipboard[item.source].is_words() { first.push(MenuItem { label: "Save as Snippet", act: .Run(ask_name(s.clipboard[item.source].text)) }) }
+    if clip && s.clipboard[item.source].is_words() { first.push(MenuItem { label: "Save as Note", act: .Run(.SaveNote { text: s.clipboard[item.source].text.clone(), to: "", stay: true }) }) }
+    if clip && is_link(s.clipboard[item.source].text) {
+        first.push(MenuItem { label: "Save as Link", act: .Run(ask_link(s.clipboard[item.source].text.trim())) })
+        first.push(MenuItem { label: "Open Link", act: .Run(.Open(s.clipboard[item.source].text.trim())) })
+    }
+    if (clip || item.kind is .Snippet | .Emoji) && s.prefs.paste && !s.can_paste && s.front_app.len() > 0u64 { first.push(MenuItem { label: "Turn On Pasting", act: .Run(.AllowPaste) }) }
+
+    add_group(mut first, hand_rows(s))
+    let own: Vec<MenuItem> = []
+    if item.key.len() > 0u64 {
+        if can_favor(item) { own.push(MenuItem { label: if s.favorites.contains(item.key) { "Remove from Favorites" } else { "Add to Favorites" }, act: .ToggleFavorite, hint: "⌘F" }) }
+        for m in order_actions(s, s.sel) { own.push(m.clone()) }
+        if heat_of(s.habits, item.key, s.now) > 0.0 { own.push(MenuItem { label: "Forget Past Use", act: .Forget }) }
+        if can_leave_out(s, item) { own.push(MenuItem { label: "Hide from Search", act: .LeaveOut }) }
+    }
+    if clip {
+        own.push(MenuItem { label: pin_label(s, item), act: .ToggleFavorite, hint: "⌘F" })
+        for m in order_actions(s, s.sel) { own.push(m.clone()) }
+        own.push(MenuItem { label: "Delete from History", act: .DeleteClip { text: s.clipboard[item.source].text.clone(), image: s.clipboard[item.source].image.id, files: s.clipboard[item.source].files } })
+        if pin_count(s.clipboard) < s.clipboard.len() { own.push(MenuItem { label: "Clear History", act: .AskClear, danger: true }) }
+    }
+
+    let file = if item.kind is .Snippet { snippet_file(s, s.snippets[item.source]) } else { "" }
+    if file.len() > 0u64 {
+        own.push(MenuItem { label: "Edit", act: .Run(.Edit(file.clone())), apart: own.len() > 0u64 })
+        own.push(MenuItem { label: s.os.show_label(), act: .Run(.Reveal(file.clone())) })
+    }
+    if item.key.starts_with("cmd:") && s.own_dir.len() > 0u64 { own.push(MenuItem { label: "Edit commands.tsv", act: .Run(.Edit(std.path.join(s.own_dir, "commands.tsv"))), apart: own.len() > 0u64 }) }
+
+    let last = app_rows(s, item)
+    if note_of(s, item) is .Some(n) { file = note_path(s, n) }
+    for m in trash_rows(s, item, file) { last.push(m.clone()) }
+
+    add_group(mut first, move own)
+    add_group(mut first, move last)
+    s.pointer = Pointer {}
+    s.menu = Menu { open: true, title: item.title.clone(), about: .Some(item.clone()), items: first }
+    place_menu(mut s, from)
+}
+
+/// What Return does with `item`. The row shows it beside the key.
+pub fn primary_label(s: State, item: ResultItem) -> str {
+    if is_asking(s) { return answer_label(s, item.action) }
+    if s.mode is .Use { return use_label(s, item) }
+    match item.kind {
+        .App | .Setting => "Open"
+        .File => if s.mode is .Screenshots { paste_label(s) } else { "Open" }
+        .Calculator | .Currency | .Printed | .Meaning => "Copy"
+        .Clipboard | .Emoji => paste_label(s)
+        .Snippet => if s.snippets.get_view(item.source) is .Some(n) { if n.asks { "Fill In" } else { paste_label(s) } } else { "" }
+        .System => match item.action {
+            .QuitApp(_) => "Quit"
+            .HideApp(_) => "Hide"
+            .RestartApp(_) => "Restart"
+            .RunShell(sh) if sh.command == "/usr/bin/killall Finder" => "Restart"
+            .Carry(.Stopwatch) => watch_label(s)
+            .Hear { .. } => "Choose"
+            _ => "Run"
+        }
+        .Window => "Go to Window"
+        .Market => market_label(s, item)
+        .Extended => extended_label(s, item)
+        .Bookmark => "Open"
+        .Event => s.os.pick("Open in Calendar", "Open")
+        .Note => "Edit"
+        .Project => if project_of(s, item) is .Some(p) { "Open in ${p.editor}" } else { "Open" }
+        .Process => if item.action is .QuitApp(_) || (s.os is .Mac && is_running(s.running, item.payload, false)) { "Quit" } else { "Stop" }
+        .Timer => if item.action is .StopTimer(_) { "Stop" } else if item.title.starts_with("Set") { "Set" } else { "Start" }
+        .Fallback => if is_dictionary(item) { "Look Up" } else if item.title.starts_with("Translate ") { "Translate" } else if item.title.starts_with("Find ") { "Open" } else { "Search" }
+        .MenuItem => "Choose"
+        .Command => match item.action {
+            .Ask(a) => if a.what.then is .Run { "Run" } else if a.what.then is .Save | .SaveLink | .SaveCommand | .MakeScript | .SaveNote { "Create" } else if a.questions.len() == 1u64 && a.questions[0u64].name.len() == 0u64 || a.questions[0u64].name == "query" { "Search" } else { "Open" }
+            .AllowPaste | .Allow(_) => "Allow"
+            .ShowRun(_) => "Show"
+            .SaveNote { to, .. } => if to.len() == 0u64 { "Save" } else { "Add" }
+            .RunInTerminal(_) => "Connect"
+            .Look { .. } => if s.mode is .Examples { "Try" } else { "Open" }
+            .Get(_) => "Get"
+            .Open(_) | .Go(_) | .OpenSettings | .OpenPage(_) | .ImportFile | .ShowLog => "Open"
+            .Enter(p) => if p.quiet { "Run" } else { "Open" }
+            .Fill(t) => if t.then is .Open { "Open" } else { "Run" }
+            _ => "Run"
+        }
+    }
+}
+
+pub fn paste_label(s: State) -> str {
+    if !s.can_paste { "Copy" } else if s.front_app.len() > 0u64 { "Paste into ${s.front_app}" } else { "Paste" }
+}
+
+/// What Cmd+Enter copies of `item`, in the words of its menu.
+priv fn copy_label(s: State, item: ResultItem) -> str {
+    if project_of(s, item) is .Some(_) { return "Copy Path" }
+    if is_watch(item) { return "Copy Time" }
+    match action_of(s, item) {
+        .Open(what) => if what.starts_with("/") { "Copy Path" } else { "Copy Link" }
+        .RunShell(_) | .RunInTerminal(_) => "Copy Command"
+        .Fill(t) => if t.then is .Run { "Copy Command" } else if t.then is .Open { "Copy Link" } else { "Copy" }
+        _ => "Copy"
+    }
+}
+
+/// What Cmd+Enter does with `item`, in words, or `""`.
+pub fn second_label(s: State, item: ResultItem) -> str {
+    if item.kind is .Printed { return "Copy All" }
+    match second_action(s, item) {
+        .Reveal(_) => s.os.show_label()
+        .RunInTerminal(_) => "Run in Terminal"
+        .Open(_) => if item.kind is .Event { "Join the Call" } else { "Open in Shortcuts" }
+        .Edit(_) => "Edit Script"
+        .Copy(_) | .CopyPicture(_) | .CopyStyled { .. } | .CopyFile(_) | .Fill(_) | .Ask(_) => if primary_label(s, item) == "Copy" { "" } else { copy_label(s, item) }
+        _ => ""
+    }
+}

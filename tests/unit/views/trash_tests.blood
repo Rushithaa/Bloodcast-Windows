@@ -1,0 +1,186 @@
+namespace bloodcast
+
+priv const HEX: str = "/Applications/Hex.app"
+
+priv fn trasher(query: str) -> State {
+    let s = State { os: .Mac, home: "/Users/me", now: 1000000 }
+    for name in ["Hex", "Safari", "Bloodcast"] { s.apps.push(AppEntry { name: name.clone(), path: "/Applications/$name.app" }) }
+    s.apps.push(AppEntry { name: "Notes", path: "/System/Applications/Notes.app" })
+    s.apps.push(AppEntry { name: "Linked", path: "/Applications/Linked.app", link: true })
+    update(mut s, .SetQuery(query.clone()))
+    s
+}
+
+/// The rows with "Trash" in the menu of the selected result.
+priv fn trash_labels(mut s: State) -> str {
+    open_actions(mut s, .None)
+    std.text.join([m.label.clone() for m in s.menu.items if m.label.contains("Trash")], ",")
+}
+
+priv fn pick_last(mut s: State) {
+    update(mut s, .OpenActions)
+    update(mut s, .Pick(s.menu.items.len() - 1u64))
+}
+
+/// What the red row of a question does.
+priv fn chosen_deed(s: State) -> Action { if s.menu.items[1u64].act is .Run(act) { act.clone() } else { .None } }
+
+/// A file or an app at `path` as the search for files shows it.
+priv fn filed_at(path: str, os: Os) -> State {
+    let s = trasher("")
+    s.os = os
+    s.results = [ResultItem { kind: .File, title: file_name(path), payload: path.clone(), action: .Open(path.clone()) }]
+    s.sel = 0u64
+    s
+}
+
+priv fn trashing() -> State {
+    let s = trasher("hex")
+    s.favorites = ["app:$HEX"]
+    s.filed.push(Filed { run: 7u64, deal: .Trash, from: HEX, to: "" })
+    s
+}
+
+test "an app goes to the Trash only after a question, and Return twice is safe" {
+    let s = trasher("hex")
+    pick_last(mut s)
+    assert s.menu.open && s.menu.asks && s.menu.title == "Move Hex to the Trash?" && s.menu.sel == 0u64 && s.menu.items[0u64].label == "Cancel" && s.action is .None
+    update(mut s, .ActivateSelected)
+    assert !s.menu.open && s.action is .None && s.query == "hex"
+    pick_last(mut s)
+    assert s.menu.items[1u64].label == "Move to Trash" && s.menu.items[1u64].danger
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.File { deal: .Trash, from: HEX, to: "" }
+    // Whoever throws an app away did not use it.
+    assert heat_of(s.habits, "app:$HEX", s.now) == 0.0
+}
+
+test "an open app says that it quits, and another copy of it is left alone" {
+    let s = trasher("hex")
+    s.running = [HEX]
+    rebuild(mut s)
+    assert trash_labels(mut s) == "Quit and Move to Trash"
+    let last = s.menu.items[s.menu.items.len() - 1u64]
+    assert last.apart && last.danger && s.menu.items[s.menu.items.len() - 2u64].label == "Quit Hex"
+    s.running = ["/Users/me/Downloads/Hex.app"]
+    rebuild(mut s)
+    assert trash_labels(mut s) == "Move to Trash"
+}
+
+test "what is never offered for the Trash" {
+    for q in ["notes", "safari", "bloodcast", "linked"] {
+        let s = trasher(q)
+        assert s.results[0].kind is .App && trash_labels(mut s) == ""
+    }
+    let s = trasher("hex")
+    s.os = .Linux
+    assert trash_labels(mut s) == ""
+    for path in ["/System/Library/CoreServices/Finder.app", "/Applications/Linked.app", "/Users/me/Downloads/Bloodcast.app", "/applications/linked.app", "/applications/bloodcast.app", "/system/applications/notes.app"] {
+        let w = filed_at(path, .Mac)
+        assert trash_labels(mut w) == ""
+    }
+    let home = filed_at("/Users/me", .Mac)
+    assert trash_labels(mut home) == ""
+}
+
+test "an app that is walked to is asked about as well, and a file is not" {
+    let s = filed_at(HEX, .Mac)
+    pick_last(mut s)
+    assert s.menu.asks && s.menu.title == "Move Hex to the Trash?" && chosen_deed(s) == Action.File { deal: .Trash, from: HEX, to: "" }
+    s = filed_at("/Users/me/Downloads/Foo.app", .Mac)
+    pick_last(mut s)
+    assert s.menu.asks && s.menu.title == "Move Foo to the Trash?" && chosen_deed(s) == Action.File { deal: .Trash, from: "/Users/me/Downloads/Foo.app", to: "" }
+    // Also one that is open and in no list, and one whose path is typed in other capitals.
+    s = filed_at("/Users/me/Downloads/Foo.app", .Mac)
+    s.running = ["/Users/me/Downloads/Foo.app"]
+    assert trash_labels(mut s) == "Quit and Move to Trash"
+    s = filed_at("/applications/hex.APP", .Mac)
+    s.running = [HEX]
+    pick_last(mut s)
+    assert s.menu.title == "Move Hex to the Trash?" && s.menu.items[1u64].label == "Quit and Move to Trash" && chosen_deed(s) == Action.File { deal: .Trash, from: HEX, to: "" }
+    s = filed_at("/Users/me/notes.txt", .Mac)
+    pick_last(mut s)
+    assert s.action == Action.Trash("/Users/me/notes.txt")
+    s = filed_at("/home/me/Foo.app", .Linux)
+    pick_last(mut s)
+    assert s.action == Action.Trash("/home/me/Foo.app")
+    // An app is such a file there, and that one can go as before.
+    s = filed_at("/home/me/.local/share/applications/foo.desktop", .Linux)
+    s.apps.push(AppEntry { name: "Foo", path: "/home/me/.local/share/applications/foo.desktop" })
+    pick_last(mut s)
+    assert s.action == Action.Trash("/home/me/.local/share/applications/foo.desktop")
+}
+
+test "the script looks before Finder is asked" {
+    let script = trash_script("/Applications/It's.app", 4u64)
+    assert script.starts_with("p='/Applications/It'\\''s.app'; ")
+    let parts = script.split("/usr/bin/osascript")
+    assert parts.len() == 2u64 && parts[0].contains("exit 17") && parts[0].contains("! -L \"$$p\"") && parts[0].contains("restricted") && parts[0].contains("io.github.chloevpin.bloodcast") && parts[0].contains("/usr/bin/stat -f %d /Applications") && parts[1].contains("-- \"$$p\" 4 2>&1")
+}
+
+test "how it ended is told, and what the user kept about the app stays" {
+    let s = trashing()
+    filing_ended(mut s, 7u64, 0u64, "")
+    assert s.told == "Moved “Hex” to the Trash" && s.filed.len() == 0u64 && !s.apps.any(|a| a.path == HEX) && !s.results.any(|r| r.payload == HEX) && s.favorites == ["app:$HEX"]
+    for (code, why, says, stays) in [(17u64, "", "Hex is not there any more", false), (18u64, "", "“Hex” was not moved. Try it in Finder", true), (20u64, "", "“Hex” is open. Quit it, then try again", true)
+        (1u64, "execution error: Not authorized to send Apple events to Finder. (-1743)", "Allow Finder for Bloodcast in System Settings, Privacy & Security, Automation", true), (1u64, "execution error: User canceled. (-128)", "", true), (1u64, "", "“Hex” was not moved. Try it in Finder", true)] {
+        s = trashing()
+        filing_ended(mut s, 7u64, code, why)
+        assert s.status == says && s.notice == says && s.told == "" && s.apps.any(|a| a.path == HEX) == stays
+    }
+}
+
+test "a link in the place of an app is noticed" {
+    let s = trasher("hex")
+    let now = s.apps.clone()
+    now[0u64].link = true
+    take_apps(mut s, now)
+    assert trash_labels(mut s) == ""
+}
+
+test "the longest menu of an app fits in the window" {
+    let s = trasher("")
+    s.windows.powers = 255u64
+    s.running = [HEX]
+    s.favorites = ["app:/Applications/Safari.app", "app:$HEX", "app:/System/Applications/Notes.app"]
+    note_use(mut s.habits, "app:$HEX", s.now)
+    rebuild(mut s)
+    let .Some(at) = s.results.find_index(|r| r.payload == HEX) else { assert false }
+    s.sel = at
+    update(mut s, .OpenActions)
+    assert s.menu.items.len() >= 12u64 && menu_height(s.menu) <= WIN_H - 2.0 * EDGE
+}
+
+test "a folder that is on the screen stays there while an app in it goes" {
+    let s = trasher("/applications/")
+    s.look.folder = Folder { path: "/applications", inside: [Inside { name: "Hex.app" }, Inside { name: "Safari.app" }] }
+    s.filed.push(Filed { run: 7u64, deal: .Trash, from: HEX, to: "" })
+    let other = s.filed.clone()
+    filing_ended(mut s, 7u64, 20u64, "")
+    assert s.look.folder.inside.len() == 2u64
+    s.filed = move other
+    filing_ended(mut s, 7u64, 0u64, "")
+    assert [e.name.clone() for e in s.look.folder.inside] == ["Safari.app"]
+}
+
+test "what was written here is asked about, and Return twice keeps it" {
+    let s = trasher("")
+    s.own_dir = "/Users/me/.bloodcast"
+    s.snippets = [SnippetEntry { name: "Address", body: "Main Street 1", preview: "Main Street 1", file: "Address.md" }]
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    for m in [Mode.Snippets, .Notes] {
+        let name = if m is .Notes { "Shopping" } else { "Address" }
+        let path = "/Users/me/.bloodcast/${if m is .Notes { "notes" } else { "snippets" }}/$name.md"
+        update(mut s, .SetMode(m))
+        pick_last(mut s)
+        assert s.menu.asks && s.menu.title == "Move $name to the Trash?" && s.menu.sel == 0u64 && s.menu.items[0u64].label == "Cancel" && s.action is .None
+        update(mut s, .ActivateSelected)
+        assert !s.menu.open && s.action is .None
+        pick_last(mut s)
+        update(mut s, .Move(1))
+        update(mut s, .ActivateSelected)
+        assert s.action == Action.Trash(path)
+        s.action = .None
+    }
+}

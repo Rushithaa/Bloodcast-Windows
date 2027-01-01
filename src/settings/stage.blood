@@ -1,0 +1,122 @@
+/// The pictures in Settings: a small search that shows what the settings below it do, with what it really would find where
+/// that is possible. Here is what is in one; native/mac/stage.m draws and plays it. Only a Mac has them so far.
+namespace bloodcast
+
+@derive(Copy, Eq)
+pub enum Scene {
+    /// What the search opens as.
+    Look
+    /// Which copies are kept, and for how long.
+    Copies
+    /// Where Files looks.
+    Places
+}
+
+/// When a row of a picture is there: `Bare` only before something is typed, and `Typed` only after.
+@derive(Copy, Eq)
+priv enum Shown {
+    Never
+    Always
+    Bare
+    Typed
+}
+
+/// A row of a picture. Its sign is a name, the path of what has an icon, or a color.
+struct SceneRow {
+    sign: str
+    title: str
+    note: str
+    at: Shown
+}
+
+fn picture(s: State, scene: Scene) -> Option<Scene> { if s.os is .Linux { .None } else { .Some(scene) } }
+
+/// How the search looks: what it opens as, and whether it is light or dark.
+fn look_group(s: State) -> FormGroup {
+    let looks = FormRow { key: "appearance", title: "Appearance", also: "dark light mode theme look system automatic", controls: [Control.Choose { key: "appearance", value: s.prefs.appearance.clone(), choices: [(a.0.clone(), a.1.clone()) for a in APPEARANCES] }] }
+    if s.os is .Linux {
+        return FormGroup { rows: [
+            looks
+            FormRow { key: "glass", title: "See-through glass", sub: "How much of the desktop shows through the search window", also: "transparency opacity transparent look", controls: [Control.Slide { key: "glass", value: s.prefs.glass }] }
+        ] }
+    }
+    let rows: Vec<FormRow> = [FormRow { key: "search_bar", title: "Open as", also: "search bar compact small pill window size list bubbles buttons", controls: [Control.Choose { key: "search_bar", value: s.prefs.bar.clone(), choices: [(b.0.clone(), b.1.clone()) for b in BARS] }] }]
+    if wants_bubbles(s) {
+        let views: Vec<(str, str, str, bool)> = [(drop_name(m), m.symbol(), m.title(), s.prefs.bubbles.contains(m)) for m in DROPS]
+        rows.push(FormRow { key: "bubbles", title: "Bubbles", also: "search bar buttons views order", controls: [Control.Tick { key: "bubble", choices: views }] })
+    }
+    rows.push(move looks)
+    FormGroup { stage: .Some(.Look), rows, foot: match s.prefs.bar {
+        "list" => "It unfolds when you type. Click the magnifying glass for your views."
+        "bubbles" => "Click a bubble for its view. When you type, they melt into the bar and it unfolds."
+        _ => "The whole search opens at once."
+    } }
+}
+
+/// Whether a choice has all it offers side by side instead of in a menu.
+fn is_side_by_side(key: str) -> bool { key == "search_bar" || key == "appearance" }
+
+fn scene_rows(s: State, scene: Scene) -> Vec<SceneRow> {
+    match scene {
+        .Look => look_rows(s)
+        .Copies => copy_rows(s)
+        .Places => place_rows(s)
+    }
+}
+
+/// The views, and what is there once `LOOK_WORD` is typed.
+priv const LOOK_WORD: str = "no"
+priv fn look_rows(s: State) -> Vec<SceneRow> {
+    let out: Vec<SceneRow> = [SceneRow { sign: m.symbol(), title: s.tongue.say(m.title()), note: s.tongue.say("View"), at: .Bare } for m in DROPS]
+    let found = targets(s, LOOK_WORD)
+    for i in 0..std.num.min(found.len(), 4u64) { out.push(item_row(s, found[i], .Typed)) }
+    out
+}
+
+priv fn item_row(s: State, item: ResultItem, at: Shown) -> SceneRow { SceneRow { sign: setting_icon(item), title: said_title(s, item), note: said_kind(s, item), at } }
+
+/// One copy for every choice there is: each shorter time takes one more away.
+priv fn copy_rows(s: State) -> Vec<SceneRow> {
+    let all: [(str, str, i64); 5] = [("sunset", "1600 × 900", 300), ("link", "example.com/tickets", 21600), ("#EA4A45", "#EA4A45", 72000), ("file-text", "hello@example.com", 259200), ("file-text", "+1 555 0100", 864000)]
+    [SceneRow {
+        sign: c.0.clone()
+        title: c.1.clone()
+        note: s.tongue.say(ago(c.2, 0))
+        at: if s.prefs.clipboard && (c.0 != "sunset" || s.prefs.images) && (s.prefs.clip_hours == 0 || c.2 <= s.prefs.clip_hours * 3600) { .Always } else { .Never }
+    } for c in all]
+}
+
+/// A file for each choice of where to look.
+priv fn place_rows(s: State) -> Vec<SceneRow> {
+    let all: [(str, str, str, str); 3] = [("file-text", "Plan.pdf", "~/Documents", "documents home mac"), ("sunset", "Plan.png", "~/Pictures", "home mac"), ("file-text", "Plan.txt", "/Users/Shared", "mac")]
+    [SceneRow { sign: f.0.clone(), title: f.1.clone(), note: f.2.clone(), at: if f.3.contains(s.prefs.files_in) { .Always } else { .Never } } for f in all]
+}
+
+/// A picture as fields: its name and words for VoiceOver, the shape of the search, what is typed in it, the hint in its field and
+/// the one in a short field, its sign, the views with a sign, a name and whether each stands beside the bar, and the rows.
+fn scene_line(s: State, scene: Scene) -> Vec<str> {
+    let t = s.tongue
+    let mode: Mode = match scene {
+        .Copies => .Clipboard
+        .Places => .Files
+        _ => .All
+    }
+    let look = scene is .Look
+    let out: Vec<str> = ["V", "${scene.index()}", t.say("Picture of what you choose below"), if look { s.prefs.bar.clone() } else { "rows" }, if look { LOOK_WORD } else if scene is .Places { "plan" } else { "" }, t.say(mode.hint()), t.say("Search"), mode.symbol()]
+    // Those beside the bar first, in their order.
+    let views = s.prefs.bubbles.clone()
+    for m in DROPS { if !views.contains(m) { views.push(m) } }
+    out.push("${s.prefs.bubbles.len()}")
+    for m in if look { views } else { [] } {
+        out.push(m.symbol())
+        out.push(t.say(m.title()))
+    }
+    out.push("|")
+    for r in scene_rows(s, scene) {
+        for f in [r.sign.clone(), r.title.clone(), r.note.clone(), "${r.at.index()}"] { out.push(f.clone()) }
+    }
+    out
+}
+
+priv fn Scene.index(c: Scene) -> u64 { match c { .Look => 0, .Copies => 1, .Places => 2 } }
+priv fn Shown.index(w: Shown) -> u64 { match w { .Never => 0, .Always => 1, .Bare => 2, .Typed => 3 } }

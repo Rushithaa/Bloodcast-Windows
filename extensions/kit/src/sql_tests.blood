@@ -1,0 +1,37 @@
+namespace kit
+
+priv fn in_large(t: str) -> str { sql(t, SqlStyle { words: SqlWords.Large }) }
+
+test "a query stands clause by clause" {
+    for (t, out) in [
+        ("select a, b.c as d from t where x = 1 and y between 2 and 3 or z in (1,2) order by a desc limit 10, 5", "SELECT\n  a,\n  b.c AS d\nFROM\n  t\nWHERE\n  x = 1\n  AND y BETWEEN 2 AND 3\n  OR z IN (1, 2)\nORDER BY\n  a DESC\nLIMIT\n  10, 5")
+        ("select count(*), sum(a)::int from t left join u on t.id=u.id and u.x>-1 group by 1;select 1", "SELECT\n  count(*),\n  sum(a)::int\nFROM\n  t\n  LEFT JOIN u ON t.id = u.id\n  AND u.x > -1\nGROUP BY\n  1;\n\nSELECT\n  1")
+        ("with a as (select 1 as x) select * from a union all select * from (select 2) b", "WITH\n  a AS (\n    SELECT\n      1 AS x\n  )\nSELECT\n  *\nFROM\n  a\nUNION ALL\nSELECT\n  *\nFROM\n  (\n    SELECT\n      2\n  ) b")
+        ("select case when a then 'x''y' else \"b\" end z, row_number() over (partition by a order by b)", "SELECT\n  CASE\n    WHEN a THEN 'x''y'\n    ELSE \"b\"\n  END z,\n  row_number() OVER (PARTITION BY a ORDER BY b)")
+        ("insert into t (a,b) values (1,'ü'),(2,null) on conflict (a) do update set b=excluded.b", "INSERT INTO\n  t (a, b)\nVALUES\n  (1, 'ü'),\n  (2, NULL)\nON CONFLICT\n  (a)\nDO UPDATE SET\n  b = excluded.b")
+        ("update t set a=a+1, b=:name where id=$1", "UPDATE t\nSET\n  a = a + 1,\n  b = :name\nWHERE\n  id = $1")
+        ("create table t (id int primary key, name varchar(20) not null, u int references u(id) on delete set null)", "CREATE TABLE t (\n  id int PRIMARY KEY,\n  name varchar(20) NOT NULL,\n  u int REFERENCES u(id) ON DELETE SET NULL\n)")
+    ] { assert in_large(t) == out }
+}
+
+test "notes, quotes and what is filled in stay as they are" {
+    for (t, out) in [
+        ("select a -- the first, one\n, b /* two */ from t", "SELECT\n  a -- the first, one\n  ,\n  b /* two */\nFROM\n  t")
+        ("select `from`, [Order By], t.select, {{ x, y }}, @v, ? from x where a is distinct from b and d->>'k' = 'a;b'", "SELECT\n  `from`,\n  [Order By],\n  t.select,\n  {{ x, y }},\n  @v,\n  ?\nFROM\n  x\nWHERE\n  a IS DISTINCT FROM b\n  AND d ->> 'k' = 'a;b'")
+        ("select extract(year from d), a[1], 1.5e-3, $$$$x; y$$$$", "SELECT\n  extract(year FROM d),\n  a[1],\n  1.5e-3,\n  $$$$x; y$$$$")
+    ] { assert in_large(t) == out }
+    assert sql("SELECT a FROM t", SqlStyle { unit: "\t", words: SqlWords.Small }) == "select\n\ta\nfrom\n\tt"
+}
+
+test "what is laid out already stays, and odd texts come to an end" {
+    for t in ["select a, (select max(b) from u where u.id = t.id and u.long_name_of_a_column = 5) from t", "delete from t where a in (select b from c)", "select case x when 1 then (case when y then 2 end) end from t", "merge into t using s on t.a=s.a when matched then update set b=1 when not matched then insert (a) values (1)", "select a\n-- all of it\nfrom t", "/* one\n   two */ select 1"] {
+        let once = in_large(t)
+        assert in_large(once) == once
+    }
+    for t in ["", ")", "(", "((((", "case", "end end", "'", "/*", "--", "$", "$$", "select (case )", "ü", ";;", "[", "{{", ".", "::", "-", "0x", "1e"] { let _ = in_large(t) }
+    let _ = in_large("(".repeat(3000))
+}
+
+test "a query fits into one line" {
+    assert sql_line("select a, -- one\n  b\nfrom t\nwhere x = 'a\nb' /* two */ and ( y )") == "select a, b from t where x = 'a\nb' and (y)" && sql_line("") == ""
+}

@@ -1,0 +1,137 @@
+/// What is in the calendar.
+namespace bloodcast
+
+/// Tuesday, December 29, 2026, 9:35 in UTC.
+priv const NOW: i64 = 1798536900
+
+priv fn with_events() -> State {
+    let s = fixture()
+    s.now = NOW
+    s.utc_offset = 0
+    s.zone = "Etc/UTC"
+    s.style = .Some(DateStyle {})
+    s.prefs.calendar = true
+    s
+}
+
+priv fn days_seen(s: State) -> str { std.text.join(["${r.section}|${r.title}|${r.note}" for r in s.results], "\n") }
+
+test "links to calls, and no others" {
+    for (words, link) in [
+        ("Join: https://us02web.zoom.us/j/123456789?pwd=aB3.", "https://us02web.zoom.us/j/123456789?pwd=aB3")
+        ("<a href=\"https://meet.google.com/abc-defg-hij\">Join</a>", "https://meet.google.com/abc-defg-hij")
+        ("Agenda https://docs.example.com/a then https://teams.microsoft.com/l/meetup-join/19%3ameeting", "https://teams.microsoft.com/l/meetup-join/19%3ameeting")
+        ("(https://facetime.apple.com/join#v=1&p=x)", "https://facetime.apple.com/join#v=1&p=x")
+        ("https://acme.webex.com/acme/j.php?MTID=1", "https://acme.webex.com/acme/j.php?MTID=1")
+        ("https://example.com/?next=meet.google.com/abc", "")
+        ("https://evil.example/zoom.us/j/1", "")
+        ("https://notzoom.us/j/1", "")
+        ("https://me@zoom.us/j/1", "")
+        ("https://meet.google.com/", "")
+        ("http://meet.google.com/abc", "")
+        ("https://", "")
+        ("Straße 5, https://é https://whereby.com/räume", "https://whereby.com/räume")
+        ("", "")
+    ] { assert call_in(words) == link }
+}
+
+test "lines of the calendar, damaged ones too" {
+    let all = read_events("200\t260\t0\tb\tSecond\tRoom 2\t\n100\t160\t0\ta\t  First \thttps://zoom.us/j/5\tnotes\n100\t90\t0\tx\tBackwards\t\t\n100\t86500\t1\tc\t\t\t\nnot a line\n1\t2\t3\n200\t260\t0\tb\tSecond\tRoom 2\t\n")
+    assert std.text.join(["${e.start} ${e.title} ${e.place} ${e.call}" for e in all], "\n") == "100   \n100 First  https://zoom.us/j/5\n200 Second Room 2 "
+    assert all[0].all_day && !all[1].all_day
+    assert read_events("").len() == 0u64
+}
+
+test "off until it is turned on, and then the permission is asked for" {
+    let s = with_events()
+    s.prefs.calendar = Prefs {}.calendar
+    update(mut s, .SetMode(.Events))
+    assert !events_pending(s) && s.results.len() == 1u64 && s.results[0].action == Action.OpenPage(.Search) && s.results[0].section == "Settings"
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("next event"))
+    assert s.results[0].title == "Turn On Upcoming Events"
+    s.prefs.calendar = true
+    update(mut s, .SetQuery(""))
+    update(mut s, .SetMode(.Events))
+    assert events_pending(s) && s.results.len() == 0u64
+    for may in [CalendarRight.Unasked, .Refused] {
+        take_events(mut s, may, [], 1u64)
+        assert !events_pending(s) && s.results.len() == 1u64 && s.results[0].action == Action.Allow(ALLOW_CALENDAR)
+    }
+}
+
+test "the view lists them by day, finds them by day and place, and forgets them" {
+    let s = with_events()
+    update(mut s, .SetMode(.Events))
+    take_events(mut s, .Allowed, made_up_events(NOW), 1u64)
+    assert days_seen(s) == "Today|Ada’s birthday|All day\nToday|Design review|in 25 minutes  ·  10:00 – 10:30\nToday|Dentist|14:00 – 15:00\nTomorrow|Call with the bank|11:00 – 11:45\nThursday|Dinner with Sam|11:00 – 13:00"
+    assert row_line(s, s.results[2]) == "12 Garden Street" && s.results[1].payload == "video"
+    for (typed, title) in [("tomorrow", "Call with the bank"), ("thursday", "Dinner with Sam"), ("garden", "Dentist"), ("review", "Design review")] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results.len() == 1u64 && s.results[0].title == title
+    }
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], "|") == "Open in Calendar|Join the Call"
+    assert second_label(s, s.results[0]) == "Join the Call"
+    update(mut s, .CloseMenu)
+    update(mut s, .SetQuery("dentist"))
+    update(mut s, .OpenActions)
+    assert s.menu.items.len() == 1u64 && second_label(s, s.results[0]) == ""
+    reset_after_hide(mut s)
+    assert s.events.all.len() == 0u64 && !s.events.read
+}
+
+test "an event without a title still has a row" {
+    let s = with_events()
+    update(mut s, .SetMode(.Events))
+    take_events(mut s, .Allowed, read_events("${NOW + 60}\t${NOW + 90}\t0\ta\t\t\t"), 1u64)
+    assert s.results[0].title == "Untitled"
+}
+
+test "what goes on now, and what is over" {
+    let s = with_events()
+    update(mut s, .SetMode(.Events))
+    take_events(mut s, .Allowed, read_events("${NOW - 7200}\t${NOW - 60}\t0\ta\tOver\t\t\n${NOW - 90000}\t${NOW + 1500}\t0\tb\tTrip\t\t\n${NOW + 50}\t${NOW + 50}\t0\tc\tCall\t\t\n${NOW + 3600}\t${NOW + 5400}\t0\td\tLater\t\t"), 1u64)
+    assert days_seen(s) == "Today|Trip|Now  ·  08:35 – 10:00\nToday|Call|in 1 minute  ·  09:35\nToday|Later|in 1 hour  ·  10:35 – 11:05"
+}
+
+test "the next event in the search" {
+    let s = with_events()
+    update(mut s, .SetQuery("Next meeting?"))
+    assert events_pending(s) && !s.results.any(|r| r.kind is .Event)
+    take_events(mut s, .Allowed, made_up_events(NOW), 1u64)
+    assert s.results[0].title == "Design review" && s.results[0].note == "in 25 minutes  ·  10:00 – 10:30"
+    // Who is a little late still finds it.
+    s.now = NOW + 1500 + 600
+    rebuild(mut s)
+    assert s.results[0].title == "Design review" && s.results[0].note.starts_with("Now  ·  ")
+    s.now += 600
+    rebuild(mut s)
+    assert s.results[0].title == "Dentist"
+    s.now = NOW + 95000
+    rebuild(mut s)
+    assert s.results[0].title == "Dinner with Sam" && s.results[0].note == "Tomorrow  ·  11:00 – 13:00"
+    take_events(mut s, .Allowed, [], 2u64)
+    assert s.results[0].title == "Nothing in the Next 7 Days" && s.results[0].action == Action.Go(.Events)
+    take_events(mut s, .Missing, [], 3u64)
+    assert s.results[0].title == "No Calendar Found"
+    update(mut s, .SetQuery("next event horizon"))
+    assert !events_pending(s) && !s.results.any(|r| r.title == "No Calendar Found")
+}
+
+test "a day after calendar opens the view there" {
+    let s = with_events()
+    update(mut s, .SetQuery("calendar tomorrow"))
+    assert s.results.any(|r| r.title == "Find “tomorrow” in Upcoming Events")
+    assert wanted_by("bloodcast://calendar?text=friday").mode is .Events && wanted_by("bloodcast://events").mode is .Events
+}
+
+test "a calendar that changes keeps the selected event, and opens that one" {
+    let s = with_events()
+    update(mut s, .SetMode(.Events))
+    take_events(mut s, .Allowed, read_events("${NOW + 600}\t${NOW + 660}\t0\tevent:b\tStandup\t\t\n${NOW + 1200}\t${NOW + 1260}\t0\tevent:c\tStandup\t\t\n"), 1u64)
+    update(mut s, .Move(1))
+    assert s.results[s.sel].action == Action.Open("event:c")
+    take_events(mut s, .Allowed, read_events("${NOW + 300}\t${NOW + 360}\t0\tevent:a\tStandup\t\t\n${NOW + 600}\t${NOW + 660}\t0\tevent:b\tStandup\t\t\n${NOW + 1200}\t${NOW + 1260}\t0\tevent:c\tStandup\t\t\n"), 2u64)
+    assert s.results[s.sel].action == Action.Open("event:c")
+}

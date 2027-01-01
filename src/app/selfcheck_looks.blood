@@ -1,0 +1,78 @@
+/// Pictures of what extensions said, for the folder in `BLOODCAST_LOOKS`: each file in it is one, and gives its picture its name.
+/// First come lines with `look`, the command, `value` and `typed`, then `about.txt`, a line `---`, and what the program printed. None is started.
+namespace bloodcast
+
+/// Time to draw one, for what glides to its place.
+const LOOK_NS: u64 = 40000000u64
+const PICTURES_NS: u64 = 1500000000u64
+
+/// The looks to take, a name and a text each.
+fn looks_in(dir: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    if dir.len() == 0u64 { return out }
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries { out.push((e.name.clone(), load_text(std.path.join(dir, e.name)))) }
+    out
+}
+
+/// The text after `word` in a line of `text`, or `""`.
+priv fn said_after(text: str, word: str) -> str {
+    for l in text.lines() {
+        let (w, rest) = word_and_text(l)
+        if w == word { return rest }
+    }
+    ""
+}
+
+/// The next step of the check, or the next picture when it was started for those.
+fn check_tick(mut c: SelfCheck, mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    if c.looks.len() == 0u64 {
+        selfcheck_tick(mut c, mut p, mut s)
+        return
+    }
+    let now = std.sys.Clock.now()
+    c.turns += 1u64
+    if now < c.due || c.turns < 3u64 { return }
+    // Pictures are read beside, and one that does not come is not waited for.
+    if s.extending.told.rows.any(|r| r.picture.len() > 0u64) && now < c.due + PICTURES_NS && seen_art(s).any(|a| !s.art.has(a)) { return }
+    c.turns = 0u64
+    c.due = now + LOOK_NS
+    take_look(mut c, p, mut s)
+}
+
+fn end_check(mut c: SelfCheck, p: PaletteWindow) needs { ui.WindowHost } {
+    c.failed -= 1u64
+    c.finished = true
+    let _ = p.sh.post_event(ui.engine.EV_QUIT, 0u32, 0, 0)
+}
+
+/// Show one, and save the one before it.
+fn take_look(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio, std.sys.Env } {
+    if c.step == 0u64 { c.failed += 1u64 } else { save_palette(mut c, s, p, c.looks[c.step - 1u64].0) }
+    if c.step >= c.looks.len() {
+        end_check(mut c, p)
+        return
+    }
+    let (name, text) = c.looks[c.step].clone()
+    c.step += 1u64
+    let cut = std.text.find(text, "\n---\n") ?? text.len()
+    let head = text[0u64..cut].clone()
+    let .Some(e) = read_extension("look", head) else {
+        expect(mut c, name, false)
+        return
+    }
+    let command = said_after(head, "look")
+    let value = said_after(head, "value")
+    update(mut s, .SetMode(.All))
+    // There are the pictures, as if they were in the folder of the extension.
+    s.own_dir = std.sys.Env.var("BLOODCAST_LOOKS_OWN") ?? ""
+    for x in mut e.settings { if x.must && x.value.len() == 0u64 { x.value = "yes" } }
+    s.extensions = [e.clone()]
+    let title = if e.commands.find_index(|x| x.id == command) is .Some(at) { e.commands[at].name.clone() } else { e.name.clone() }
+    let _ = goes_on_extending(mut s, .Enter(ExtensionPlace { extension: "look", command: command.clone(), title: title.clone() }))
+    if value.len() > 0u64 { let _ = goes_on_extending(mut s, .Enter(ExtensionPlace { extension: "look", command, title, value })) }
+    update(mut s, .SetQuery(said_after(head, "typed")))
+    let asked = asked_of(s)
+    take_told(mut s, asked, if cut < text.len() { text[cut + 5u64..].clone() } else { "" }, 0u64, false)
+    s.dirty = true
+}

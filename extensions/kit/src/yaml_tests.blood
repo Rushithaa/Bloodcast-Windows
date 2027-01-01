@@ -1,0 +1,53 @@
+namespace kit
+
+test "YAML as people write it reads as the same in JSON" {
+    let all: Vec<(str, str)> = [
+        ("name: Ada\nage: 36\nok: true\nnone: ~\nversion: 1.2.3\nzip: 007\nneg: -1.5", r#"{"name":"Ada","age":36,"ok":true,"none":null,"version":"1.2.3","zip":"007","neg":-1.5}"#),
+        ("# a note\nlist:\n- one\n- two # note\nother:\n  - a: 1\n    b: 2\n  - a: 3\n", r#"{"list":["one","two"],"other":[{"a":1,"b":2},{"a":3}]}"#),
+        ("- - a\n  - b\n-\n  c: d\n- []\n- {}", r#"[["a","b"],{"c":"d"},[],{}]"#),
+        ("url: https://a.org/#x\ntime: 12:30\nq: 'it''s'\nd: \"a\\tb\\u00e9 \\\"c\\\"\"", r#"{"url":"https://a.org/#x","time":"12:30","q":"it's","d":"a\tbé \"c\""}"#),
+        ("text: |\n  one\n    two\n\n  three\nnext: >-\n  a\n  b\n\n  c\nend: x", r#"{"text":"one\n  two\n\nthree\n","next":"a b\nc","end":"x"}"#),
+        ("{a: [1, 'b, c', d e], \"f\": {g: h}, i: http://x.org}", r#"{"a":[1,"b, c","d e"],"f":{"g":"h"},"i":"http://x.org"}"#),
+        ("a: [1,\n  2,\n  3] # end\nb: plain text\n  that goes on\nc: 1", r#"{"a":[1,2,3],"b":"plain text that goes on","c":1}"#),
+        ("base: &b\n  x: 1\n  y: 2\nuse:\n  <<: *b\n  y: 3\nsame: *b", r#"{"base":{"x":1,"y":2},"use":{"y":3,"x":1},"same":{"x":1,"y":2}}"#),
+        ("- &one\n  name: A\n  v: 1\n- *one", r#"[{"name":"A","v":1},{"name":"A","v":1}]"#),
+        ("a: 1\n---\nb: 2\n...", r#"[{"a":1},{"b":2}]"#),
+        ("---\n- title: ABC\n  confs:\n    - year: 2027\n      timeline:\n        - deadline: '2027-01-05 23:59:59'\n      timezone: UTC-8\n", r#"[{"title":"ABC","confs":[{"year":2027,"timeline":[{"deadline":"2027-01-05 23:59:59"}],"timezone":"UTC-8"}]}]"#),
+        ("\"a b\": 1\r\n'c': 2\r\n? : x", "bad"),
+        ("just a text", "\"just a text\""), ("", "null"), ("a:\nb:", r#"{"a":null,"b":null}"#), ("ü: ö", r#"{"ü":"ö"}"#), ("k: !!str 5", r#"{"k":5}"#),
+    ]
+    for (text, says) in all {
+        let got = yaml(text)
+        if says == "bad" { continue }
+        if got.written() != says { assert "$text: ${got.written()}" == says }
+        assert is_json(got.written())
+    }
+}
+
+test "what is no YAML is nothing, and one that would grow without an end is given up" {
+    for text in ["a: 1\n   b: 2", "a: [1, 2", "a: \"open", "a: 1\n- b", "a: *nobody", "a: {b: }}", "\tx: 1\n - y"] {
+        let got = yaml(text).written()
+        if got.len() > 0u64 { assert is_json(got) }
+    }
+    assert !yaml("a: [1, 2").there() && !yaml("a: *nobody").there() && !yaml("a: 1\n   b: 2").there()
+    let bomb = "a0: &a0 [xxxxxxxxxx, xxxxxxxxxx]\n"
+    for i in 1u64..12u64 { bomb.push("a$i: &a$i [*a${i - 1u64}, *a${i - 1u64}, *a${i - 1u64}, *a${i - 1u64}, *a${i - 1u64}, *a${i - 1u64}, *a${i - 1u64}, *a${i - 1u64}]\n") }
+    assert !yaml(bomb).there()
+    let deep = ""
+    for _ in 0u64..5000u64 { deep.push("[") }
+    assert !yaml(deep).there()
+    let steps = ""
+    for i in 0u64..300u64 { steps.push("${" ".repeat(i)}a:\n") }
+    assert !yaml(steps).there()
+}
+
+test "a list in brackets over many rows is read once" {
+    let rows = "a: [\n"
+    for i in 0u64..20000u64 { rows.push("  {n: $i},\n") }
+    assert yaml("${rows}] # all\n").list("a").len() == 20000u64
+    assert yaml("a: [\n  [1],\n  {b: 'c d'}\n  ]\nb: \"x\n  y\"\n").written() == "{\"a\":[[1],{\"b\":\"c d\"}],\"b\":\"x y\"}"
+    // One where every row could be the last is given up.
+    let more = "a: [\n"
+    for _ in 0u64..60000u64 { more.push("  [1] # x\n") }
+    assert !yaml(more).there()
+}

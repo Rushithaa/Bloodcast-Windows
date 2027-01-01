@@ -1,0 +1,268 @@
+/// What there is to open on a Mac: app bundles, settings panes and built-in system actions.
+namespace bloodcast
+
+/// `ways` takes the links among the folders.
+priv fn add_apps_from(mut apps: Vec<AppEntry>, mut ways: Vec<str>, dir: str, depth: u64) needs { std.sys.Fs } {
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.name.starts_with(".") || !(e.kind is .Dir | .Symlink) { continue }
+        let path = std.path.join(dir, e.name)
+        if e.name.ends_with(".app") {
+            let title: str = std.text.strip_suffix(e.name, ".app") ?? ""
+            if title.len() > 0u64 { apps.push(AppEntry { name: title.clone(), path, link: e.kind is .Symlink }) }
+        } else if depth > 0u64 && e.kind is .Dir {
+            add_apps_from(mut apps, mut ways, path, depth - 1u64)
+        } else if depth > 0u64 { ways.push(path) }
+    }
+}
+
+/// Add the apps of the folders that links lead to, as Nix puts them on a Mac. `real` is where each of `ways` leads. In a home folder or
+/// on another disk macOS would have to ask the user first.
+pub fn add_linked(mut apps: Vec<AppEntry>, ways: Vec<str>, real: Vec<str>) needs { std.sys.Fs } {
+    for i in 0..std.num.min(ways.len(), real.len()) {
+        if real[i].len() == 0u64 || real[i] == ways[i] || among(real[i].split("/").get(1u64) ?? "", "|Users|Volumes|Network") { continue }
+        let inside: Vec<AppEntry> = []
+        add_apps_from(mut inside, mut [], real[i], 0u64)
+        for a in inside { apps.push(AppEntry { name: a.name.clone(), path: std.path.join(ways[i], "${a.name}.app"), link: true }) }
+    }
+}
+
+/// Leave out links to nothing, and links to an app that is in the list itself. Others stay, marked: Safari is one. `real` is where
+/// the links lead, in their order.
+priv fn drop_links(mut apps: Vec<AppEntry>, real: Vec<str>) {
+    let links: Vec<str> = [a.path.clone() for a in apps if a.link]
+    let own: Vec<str> = [a.path.clone() for a in apps if !a.link]
+    apps.retain(|a| !a.link || !(links.find_index(|l| l == a.path) is .Some(i) && i < real.len() && (real[i].len() == 0u64 || own.contains(real[i]))))
+}
+
+/// Index `.app` bundles from the places macOS keeps them and `~/Applications`, as deep as `Autodesk/AutoCAD 2027`.
+/// Nobody can delete them, so there is no need to look, which macOS would have to ask the user for.
+pub fn mac_folders(home: str) -> Vec<AppEntry> {
+    let out: Vec<AppEntry> = [AppEntry { name: "Applications", path: "/Applications", words: also_called(FOLDER_WORDS, "Applications") }]
+    for f in [("Desktop", ""), ("Documents", ""), ("Downloads", ""), ("Movies", "Videos"), ("Music", "Songs"), ("Pictures", "Images Photos")] {
+        let extra = also_called(FOLDER_WORDS, f.0.clone())
+        out.push(AppEntry { name: f.0.clone(), path: std.path.join(home, f.0), words: if extra.len() > 0u64 { extra } else { f.1 } })
+    }
+    out
+}
+
+/// What the folders are called too, where the same msgid is used for more than the folder.
+priv const FOLDER_WORDS: str = "Applications|Apps Programs Программы
+Documents|المستندات Dokumentit"
+
+/// Where iCloud Drive is in the home folder.
+pub const CLOUD_DRIVE: str = "Library/Mobile Documents/com~apple~CloudDocs"
+
+/// Every app and every link to one, in the order of the folders.
+pub fn apps_in_folders(mut ways: Vec<str>) -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
+    let apps: Vec<AppEntry> = []
+    let home = home_dir()
+    add_apps_from(mut apps, mut ways, "/Applications", 2u64)
+    add_apps_from(mut apps, mut ways, "/System/Applications", 1u64)
+    add_apps_from(mut apps, mut ways, "/System/Library/CoreServices/Applications", 0u64)
+    if home.len() > 0u64 { add_apps_from(mut apps, mut ways, std.path.join(home, "Applications"), 2u64) }
+    let finder = "/System/Library/CoreServices/Finder.app"
+    if std.sys.Fs.exists(finder) ?? false { apps.push(AppEntry { name: "Finder", path: finder.clone() }) }
+    let airdrop = "$finder/Contents/Applications/AirDrop.app"
+    if std.sys.Fs.exists(airdrop) ?? false { apps.push(AppEntry { name: "AirDrop", path: airdrop }) }
+    apps
+}
+
+/// What is listed of `apps`, when the links among them lead to `real`.
+pub fn listed_apps(move apps: Vec<AppEntry>, real: Vec<str>, home: str) -> Vec<AppEntry> {
+    let out = move apps
+    drop_links(mut out, real)
+    name_known(mut out)
+    settle_apps(mut out, home)
+    out
+}
+
+fn mac_apps(far: Vec<AppEntry>) -> Vec<AppEntry> needs { Native, std.sys.Fs, std.sys.Env } {
+    let ways: Vec<str> = []
+    let all = apps_in_folders(mut ways)
+    add_linked(mut all, ways, leads_to(ways) ?? [])
+    // One may lead to a disk that does not answer. It stays, and is looked at again later.
+    let real: Vec<str> = leads_to([a.path.clone() for a in all if a.link]) ?? []
+    // One that was found in its folder already is an installed one.
+    for a in far { if !all.any(|b| b.path == a.path) { all.push(a.clone()) } }
+    listed_apps(move all, real, home_dir())
+}
+
+priv const DARK_MAC: str = "/usr/bin/osascript -e \"tell application \\\"System Events\\\" to tell appearance preferences to set dark mode to $$s\""
+priv const IS_WIFI_MAC: str = "d=$$(/usr/sbin/networksetup -listallhardwareports | /usr/bin/awk '/Wi-Fi/ { getline; print $$2; exit }'); if /usr/sbin/networksetup -getairportpower \"$$d\" | /usr/bin/grep -q 'On$$'; then s=off; else s=on; fi"
+priv const WIFI_MAC: str = "d=$$(/usr/sbin/networksetup -listallhardwareports | /usr/bin/awk '/Wi-Fi/ { getline; print $$2; exit }'); /usr/sbin/networksetup -setairportpower \"$$d\" $$s"
+priv const IS_STAGE_MAC: str = "if [ \"$$(/usr/bin/defaults read com.apple.WindowManager GloballyEnabled 2>/dev/null)\" = 1 ]; then s=false; else s=true; fi"
+priv const STAGE_MAC: str = "/usr/bin/defaults write com.apple.WindowManager GloballyEnabled -bool $$s"
+priv const IS_HIDDEN_MAC: str = "case $$(/usr/bin/defaults read com.apple.finder AppleShowAllFiles 2>/dev/null) in 1|[TtYy]*) s=false;; *) s=true;; esac"
+/// What the Finder shows, it reads when it starts. Its windows come back.
+priv const HIDDEN_MAC: str = "/usr/bin/defaults write com.apple.finder AppleShowAllFiles -bool $$s && /usr/bin/killall Finder"
+
+pub fn mac_system() -> Vec<SystemEntry> {
+    [
+        SystemEntry { name: "Lock Screen", command: LOCK_COMMAND, symbol: "lock" }
+        SystemEntry { name: "Sleep", command: "/usr/bin/pmset sleepnow", symbol: "moon" }
+        SystemEntry { name: "Sleep Displays", command: "/usr/bin/pmset displaysleepnow", symbol: "monitor" }
+        SystemEntry { name: "Start Screen Saver", command: "/usr/bin/open -a ScreenSaverEngine", symbol: "sparkles" }
+        two_sided(SystemEntry { name: "Toggle Dark Mode", symbol: "contrast" }, "s='not dark mode'", DARK_MAC, "true false")
+        two_sided(SystemEntry { name: "Toggle Wi-Fi", symbol: "wifi" }, IS_WIFI_MAC, WIFI_MAC, "on off")
+        two_sided(SystemEntry { name: "Toggle Stage Manager", symbol: "stage" }, IS_STAGE_MAC, STAGE_MAC, "true false")
+        two_sided(SystemEntry { name: "Toggle Hidden Files", symbol: "eye" }, IS_HIDDEN_MAC, HIDDEN_MAC, "true false")
+        SystemEntry { name: "Show Desktop", command: "/usr/bin/open -a 'Mission Control' --args 1", symbol: "monitor" }
+        SystemEntry { name: "Eject All Disks", command: "/usr/bin/osascript -e 'tell application \"Finder\" to if (count of (disks whose ejectable is true)) > 0 then eject (disks whose ejectable is true)'", symbol: "eject" }
+        SystemEntry { name: "Open Trash", command: "/usr/bin/open ~/.Trash", symbol: "trash" }
+        SystemEntry { name: "Empty Trash", command: "/usr/bin/osascript -e 'tell application \"Finder\" to if (count of items of trash) > 0 then empty trash'", symbol: "trash", confirm: true }
+        SystemEntry { name: "Log Out", command: "/usr/bin/osascript -e 'tell application \"System Events\" to log out'", symbol: "log-out", confirm: true }
+        SystemEntry { name: "Restart", command: "/usr/bin/osascript -e 'tell application \"System Events\" to restart'", symbol: "refresh", confirm: true }
+        SystemEntry { name: "Shut Down", command: "/usr/bin/osascript -e 'tell application \"System Events\" to shut down'", symbol: "power", confirm: true }
+    ]
+}
+
+/// A System Settings pane, opened by its extension identifier.
+pub fn mac_panes() -> Vec<SystemEntry> {
+    // Name, identifier, and the extension that has the icon.
+    let panes: Vec<(str, str, str)> = [
+        ("About This Mac", "com.apple.SystemProfiler.AboutExtension", "AboutExtension")
+        ("Accessibility", "com.apple.Accessibility-Settings.extension", "AccessibilitySettingsExtension")
+        ("AirDrop & Handoff", "com.apple.AirDrop-Handoff-Settings.extension", "AirDropHandoffExtension")
+        ("Appearance", "com.apple.Appearance-Settings.extension", "Appearance")
+        ("Apple Account", "com.apple.systempreferences.AppleIDSettings", "AppleIDSettings")
+        ("Battery", "com.apple.Battery-Settings.extension", "PowerPreferences")
+        ("Bluetooth", "com.apple.BluetoothSettings", "Bluetooth")
+        ("Control Center", "com.apple.ControlCenter-Settings.extension", "ControlCenterSettings")
+        ("Date & Time", "com.apple.Date-Time-Settings.extension", "DateAndTime Extension")
+        ("Desktop & Dock", "com.apple.Desktop-Settings.extension", "DesktopSettings")
+        ("Displays", "com.apple.Displays-Settings.extension", "DisplaysExt")
+        ("Family", "com.apple.Family-Settings.extension", "FamilySettings")
+        ("Focus", "com.apple.Focus-Settings.extension", "FocusSettingsExtension")
+        ("Game Center", "com.apple.Game-Center-Settings.extension", "GameCenterMacOSSettingsExtension")
+        ("General", "com.apple.systempreferences.GeneralSettings", "GeneralSettings")
+        ("Internet Accounts", "com.apple.Internet-Accounts-Settings.extension", "InternetAccountsSettingsExtension")
+        ("Keyboard", "com.apple.Keyboard-Settings.extension", "KeyboardSettings")
+        ("Language & Region", "com.apple.Localization-Settings.extension", "Localization")
+        ("Lock Screen Settings", "com.apple.Lock-Screen-Settings.extension", "LockScreen")
+        ("Login Items & Extensions", "com.apple.LoginItems-Settings.extension", "LoginItems")
+        ("Mouse", "com.apple.Mouse-Settings.extension", "MouseExtension")
+        ("Network", "com.apple.Network-Settings.extension", "Network")
+        ("Notifications", "com.apple.Notifications-Settings.extension", "NotificationsSettings")
+        ("Printers & Scanners", "com.apple.Print-Scan-Settings.extension", "PrinterScannerSettings")
+        ("Privacy & Security", "com.apple.settings.PrivacySecurity.extension", "SecurityPrivacyExtension")
+        ("Screen Time", "com.apple.Screen-Time-Settings.extension", "ScreenTimePreferencesExtension")
+        ("Sharing", "com.apple.Sharing-Settings.extension", "Sharing")
+        ("Siri", "com.apple.Siri-Settings.extension", "SiriPreferenceExtension")
+        ("Software Update", "com.apple.Software-Update-Settings.extension", "SoftwareUpdateSettingsExtension")
+        ("Sound", "com.apple.Sound-Settings.extension", "Sound")
+        ("Spotlight", "com.apple.Spotlight-Settings.extension", "SpotlightPreferenceExtension")
+        ("Startup Disk", "com.apple.Startup-Disk-Settings.extension", "StartupDisk")
+        ("Storage", "com.apple.settings.Storage", "Storage")
+        ("Time Machine", "com.apple.Time-Machine-Settings.extension", "TimeMachineSettings")
+        ("Touch ID & Password", "com.apple.Touch-ID-Settings.extension", "Touch ID & Password")
+        ("Trackpad", "com.apple.Trackpad-Settings.extension", "TrackpadExtension")
+        ("Transfer or Reset", "com.apple.Transfer-Reset-Settings.extension", "TransferResetExtension")
+        ("Users & Groups", "com.apple.Users-Groups-Settings.extension", "UsersGroups")
+        ("VPN", "com.apple.NetworkExtensionSettingsUI.NESettingsUIExtension", "VPN")
+        ("Wallet & Apple Pay", "com.apple.WalletSettingsExtension", "WalletSettingsExtension")
+        ("Wallpaper", "com.apple.Wallpaper-Settings.extension", "Wallpaper")
+        ("Wi-Fi", "com.apple.wifi-settings-extension", "Wi-Fi")
+    ]
+    [SystemEntry { name: p.0.clone(), command: "x-apple.systempreferences:${p.1}", symbol: "/System/Library/ExtensionKit/Extensions/${p.2}.appex", words: also_called(PANE_WORDS, p.0) } for p in panes]
+}
+
+/// What people look for in the panes, or call them.
+priv const PANE_WORDS: str = "About This Mac|Which Mac Do I Have, What Mac Do I Have, Serial Number, Model Chip Memory, macOS Version, Computer Name
+Accessibility|VoiceOver Zoom Reduce Motion Contrast, Text Size, Font Size, Sticky Keys, Live Captions, Invert Colors, Color Filters, Spoken Content, Pointer Size
+AirDrop & Handoff|AirPlay Receiver, AirDrop & Continuity, AirDrop and Continuity
+Appearance|Dark Light Mode Theme Accent
+Apple Account|iCloud, Apple ID
+Battery|Energy, Low Power Mode, Charging, Battery Health, Energy Saver
+Bluetooth|BT, Headphones AirPods Earbuds Wireless
+Control Center|Menu Bar, Menu Bar Icons, Battery Percentage
+Date & Time|Clock, Time Zone, 24-Hour Time
+Desktop & Dock|Hot Corners, Mission Control, Stage Manager, Widgets, Default Browser, Window Tiling, Dock Size Magnification, Hide the Dock, Move Dock
+Displays|Monitor Screen Resolution Brightness, Night Shift, Dim Screen, True Tone, Sidecar, Arrange Displays, Second Screen, Refresh Rate, External Monitor, Brighter
+Family|Family Sharing, Parental Controls
+Focus|DND, Do Not Disturb, Focus Status
+Internet Accounts|Google Exchange, Add Account
+Keyboard|Input Sources Dictation Text Replacements Typing, Key Repeat, Keyboard Layout, Keyboard Brightness, Function Keys, Modifier Keys, Caps Lock, Papan Ketik
+Language & Region|Locale Number Format, Temperature, First Day of Week
+Lock Screen Settings|Require Password, Turn Display Off, Screen Timeout
+Login Items & Extensions|Startup, Open at Login, Background Items, Startup Apps, Startup Programs
+Mouse|Pointer Scroll Direction, Natural Scrolling, Tracking Speed, Right Click, Reverse Scrolling
+Network|Internet Ethernet Firewall DNS Proxy, IP Address
+Notifications|Alerts Badges Banners, Notification Previews
+Privacy & Security|Permissions FileVault Location Camera Microphone, Screen Recording, Full Disk Access
+Screen Time|App Limits Downtime
+Sharing|File Sharing, Screen Sharing, Internet Sharing, Printer Sharing, Media Sharing, Remote Login, Computer Name
+Siri|Apple Intelligence, Voice Assistant
+Software Update|Upgrade macOS Version, Check for macOS Updates
+Sound|Audio Speakers Output Input Headphones Microphone Volume Alert, Sound Effects, צלילים, Bunyi, Äänet, No Sound, Sound Not Working
+Spotlight|Search
+Startup Disk|Boot
+Storage|Free Disk Space, Free Up Space, Disk Full
+Time Machine|Backup
+Touch ID & Password|Fingerprint Passcode, Login Password, Change Password
+Trackpad|Gestures Scroll Direction, Tap to Click, Natural Scrolling, Tracking Speed, Three Finger Drag, Right Click, Reverse Scrolling
+Transfer or Reset|Erase All Content, Factory Reset, Migrate, Reset Mac
+Users & Groups|Accounts Admin Guest
+Wallet & Apple Pay|Payment
+Wallpaper|Background, Desktop Picture, Screen Saver Screensaver, Desktop Background
+Wi-Fi|WiFi Wireless WLAN Internet, Known Networks, Hotspot, वाई-फ़ाई, רשת אלחוטית"
+
+/// What people call the apps that come with macOS or are on most Macs, by the names of their files.
+priv const APP_WORDS: str = "System Settings|Preferences Prefs Setari, System Preferences, Control Panel
+Activity Monitor|Task Manager Force Quit, Task Manager
+App Store|Install Apps, Install App, Download Apps, Get Apps, Buy Apps
+Automator|Automate
+Books|iBooks, Ebooks, Audiobooks
+Calendar|iCal, Schedule
+Clock|Alarm Stopwatch, World Clock, Countdown
+Console|Logs
+Contacts|Address Book, People, Phone Numbers
+Dictionary|Thesaurus, Look Up Word
+Digital Color Meter|Color Picker Eyedropper
+Disk Utility|Format Partition Erase, Format Disk, Format USB, Format Drive
+FaceTime|Video Call
+Finder|File Manager, File Explorer, Windows Explorer
+FindMy|Find My iPhone, Find My Phone, Find My Mac, Find My AirPods, Lost Phone, Where Is My Phone
+Font Book|Install Font, Install Fonts
+Freeform|Whiteboard, Draw
+Home|Smart Home, HomeKit, Lights
+Image Capture|Scan, Import Photos
+Image Playground|AI Images
+Journal|Diary
+Keychain Access|Certificates
+Mail|Email, E-mail, Inbox, Posta, Correio, 메일
+Maps|Directions, Navigation, GPS
+Messages|iMessage SMS Chat, Text Message
+Migration Assistant|New Mac, Transfer Data
+Music|iTunes, Songs
+Passwords|Password Manager, WiFi Password, Wi-Fi Password, Forgot Password
+Photo Booth|Webcam, Camera, Selfie
+Photos|iPhoto, Gallery
+Preview|PDF Image Viewer, PDF Reader, PDF Viewer
+QuickTime Player|Video Player, Screen Recording Record Screen
+Reminders|Todo, To-do, To do list, Tasks
+Safari|Web Browser
+Screen Sharing|Remote Desktop, Share Screen
+Screenshot|Screen Recording, Record Screen, Screen Recorder, Print Screen, Take a Screenshot, Take Screenshot, Take a Picture of the Screen, Snipping Tool
+Script Editor|AppleScript
+Stickies|Sticky Notes, Post-it, Post It
+Stocks|Stock Market, Shares
+System Information|Specs, Hardware
+Terminal|Shell, Command Line, Command Prompt, Cmd
+TextEdit|Text Editor, Notepad, WordPad
+TV|Apple TV, Movies
+VoiceMemos|Audio Recorder, Voice Recorder, Sound Recorder, Record Audio, Record Voice
+Weather|Forecast, Temperature
+Keynote|Presentation, Slides
+Numbers|Spreadsheet
+Pages|Word Processor
+iMovie|Video Editor, Edit Video
+Microsoft Excel|Spreadsheet
+Microsoft PowerPoint|Presentation, Slides
+Microsoft Word|Word Processor
+Visual Studio Code|Code Editor"
+
+/// Give the apps their other words.
+pub fn name_known(mut apps: Vec<AppEntry>) {
+    for a in mut apps { a.words = also_called(APP_WORDS, a.name) }
+}

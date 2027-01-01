@@ -1,0 +1,340 @@
+namespace bloodcast
+
+/// How well what is typed fits a name, both as they are written.
+fn score(query: str, text: str) -> i64 { score_plain(plain(query.trim()), plain(text)) }
+
+test "exact match beats prefix and is case-insensitive" {
+    let exact = score("safari", "Safari")
+    let prefix = score("saf", "Safari")
+    assert exact == 1000
+    assert prefix > 0 && prefix < exact
+    assert score("SAFARI", "safari") == 1000
+}
+
+test "match tiers are strictly ordered" {
+    let exact = score("code", "Code")
+    let prefix = score("code", "Code Editor")
+    let word = score("code", "Visual Studio Code")
+    let sub = score("ode", "Code Editor")
+    let seq = score("sfr", "Safari")
+    assert exact > prefix
+    assert prefix > word
+    assert word > sub
+    assert sub > 0
+    assert seq > 0 && seq < sub
+}
+
+test "word-start matches after separators and camelCase" {
+    assert score("code", "Visual Studio Code") > 600
+    assert score("st", "Visual Studio Code") > 500
+    assert score("tb", "TextBook") > 500
+    assert score("zzz", "Safari") == -1
+}
+
+test "subsequence matches scattered letters and rejects missing ones" {
+    assert score("gch", "Google Chrome") > 0
+    assert score("sfr", "Safari") > 0
+    assert score("fsr", "Safari") == -1
+    assert score("", "Safari") == 0
+    assert score("a", "") == -1
+}
+
+test "subtitle matches are penalized below title matches" {
+    let title_hit = best_score("calc", "Calculator", "Tools")
+    let sub_hit = best_score("calc", "Tools", "Calculator")
+    assert title_hit > sub_hit
+    assert sub_hit > 0
+    assert best_score("", "Anything", "Else") == 0
+    assert best_score("mail inbox", "Inbox", "Mail") > 0 && best_score("mail outbox", "Inbox", "Mail") == -1
+}
+
+test "ascii case helpers" {
+    assert ascii_lower(65u8) == 97u8
+    assert ascii_lower(122u8) == 122u8
+    assert ascii_lower(45u8) == 45u8
+    assert eq_ci("Safari", "safari")
+    assert !eq_ci("Safari", "safar")
+}
+
+test "accents do not matter and other scripts ignore case" {
+    assert plain("Café Ø Łódź") == "Cafe O Lodz"
+    // Romanian has a comma below, and older texts a cedilla.
+    assert plain("Ședință Țară Şedinţă") == "Sedinta Tara Sedinta" && score("fisiere", "Fișiere") == 1000 && score("şedinţă", "Ședință") == 1000 && score("reporneste", "Repornește") == 1000
+    assert plain("Cafe\u{301}") == "Cafe"
+    assert score("cafe", "Café") == 1000 && score("CAFÉ", "cafe") == 1000
+    assert score("музыка", "Музыка") == 1000
+    assert score("写真", "写真") == 1000
+}
+
+test "words match in any order, below a match in order" {
+    let ordered = score("studio code", "Visual Studio Code")
+    let swapped = score("code studio", "Visual Studio Code")
+    assert swapped > 0 && swapped < ordered
+    assert score("code banana", "Visual Studio Code") == -1
+}
+
+test "a guess allows one wrong, extra, missing or swapped letter" {
+    for near in ["calender", "calendaar", "calndar", "claendar", "calenda"] { assert guess_score(near, "Calendar") > 0 }
+    for far in ["kalendar", "colander", "calc", "calendars app"] { assert guess_score(far, "Calendar") == -1 }
+    assert guess_score("stuido", "Visual Studio Code") > 0
+    assert has_word("pa", "Copy Path") && has_word("COPY P", "Copy Path") && !has_word("ath", "Copy Path")
+}
+
+test "all initials come before a later word, and some of them after it" {
+    let vsc = score("vsc", "Visual Studio Code")
+    assert vsc > score("vsc", "Vibe Scan") && vsc > score("vs", "Visual Studio Code") && score("vs", "Visual Studio Code") > score("ss", "Accessibility")
+    assert vsc > score("studio", "Visual Studio Code") && vsc < score("vsc", "Vscan, a very long name that goes on and on and on and on and on")
+    assert score("vs", "Visual Studio Code") < score("studio", "Visual Studio Code")
+    for t in [("as", "App Store"), ("ss", "System Settings"), ("vsc", "Visual Studio Code"), ("gc", "Google Chrome")] {
+        let names: [str; 9] = ["App Store", "Migration Assistant", "Feedback Assistant", "System Settings", "Accessibility Inspector", "Smart Ssh", "Visual Studio Code", "Google Chrome", "My Vscan"]
+        assert top_of(names, [], t.0)[0] == t.1
+    }
+    assert top_of(["App Store", "Migration Assistant"], [("Migration Assistant", 12u64)], "as")[0] == "Migration Assistant"
+    assert score("dt", "Date & Time") == vsc && score("gb", "GarageBand") == vsc
+}
+
+test "the best place in a name counts, not the first one" {
+    assert score("art", "Smart Art") > 700 && score("code", "Xcode Code Runner") > 700
+    assert score("work", "[Work] Reply") > 700 && score("s", "What’s This") < 600
+}
+
+test "marks that nobody sees do not matter" {
+    assert score("whatsapp", "\u{200E}WhatsApp") == 1000 && score("\u{2764}", "\u{2764}\u{FE0F}") == 1000
+    assert score("what's new", "What’s New") == 1000 && score("a b", "A\u{A0}B") == 1000
+    assert score("wi-fi", "Wi\u{2011}Fi") == 1000 && score("wi\u{2011}fi", "Wi-Fi") == 1000 && plain("Wi\u{2011}Fi") == "Wi-Fi"
+    // The sign that stretches an Arabic word.
+    assert plain("\u{643}\u{640}\u{62A}\u{627}\u{628}") == "\u{643}\u{62A}\u{627}\u{628}"
+}
+
+test "a subtitle or a long text must hold what is typed, not its letters here and there" {
+    assert best_score("mbs", "Sign-off", "Many thanks and best regards from us") == -1
+    assert text_score("zebra", "a lazy fox zooms by every barn, really") == -1 && text_score("fox lazy", "a lazy fox") > 0
+    assert best_score("ma", "Sign-off", "Many thanks") < best_score("ma", "Time Machine", "")
+}
+
+test "links are found by their site, and the clipboard only by what is in it" {
+    let s = State {}
+    s.commands = [CommandEntry { name: "Code host", kind: "url", value: "https://www.github.com" }]
+    s.clipboard = [Clip { text: "a lazy fox zooms by every barn, really" }]
+    update(mut s, .SetQuery("github"))
+    assert s.results[0u64].title == "Code host"
+    update(mut s, .SetQuery("www"))
+    assert s.results[0u64].kind is .Fallback
+    update(mut s, .SetQuery("https://www.git"))
+    assert s.results[0u64].title == "Code host"
+    update(mut s, .SetQuery("code   host"))
+    assert s.results[0u64].title == "Code host" && s.results[0u64].score > 800
+    update(mut s, .SetMode(.Clipboard))
+    update(mut s, .SetQuery("zebra"))
+    assert s.results.len() == 0u64
+    update(mut s, .SetQuery("fox lazy"))
+    assert s.results.len() == 1u64
+}
+
+/// Titles of the results for `q`, among apps with these names.
+priv fn top_of(names: [str], used: [(str, u64)], q: str) -> Vec<str> {
+    let s = State {}
+    for n in names { s.apps.push(AppEntry { name: n.clone(), path: n.clone() }) }
+    s.settings = settings_panes(.Mac)
+    s.system = builtin_system(.Mac, Desk {})
+    for u in used { for _ in 0..u.1 { note_use(mut s.habits, "app:${u.0}", 0) } }
+    update(mut s, .SetQuery(q.clone()))
+    [r.title.clone() for r in s.results]
+}
+
+test "an app used every day comes before one that was never opened, wherever in its name the word is" {
+    let names: [str; 11] = ["Chess", "Codex", "Contacts", "Google Chrome", "Microsoft Word", "Visual Studio Code", "Wordle", "Passwords", "1Password", "Notes", "Notion"]
+    for t in [("ch", "Google Chrome"), ("co", "Visual Studio Code"), ("code", "Visual Studio Code"), ("word", "Microsoft Word"), ("pass", "1Password"), ("no", "Notion")] {
+        let used = t.1.clone()
+        assert top_of(names, [], t.0)[0] != used
+        assert top_of(names, [(used.clone(), 12u64)], t.0)[0] == used
+        // One look inside is no habit yet.
+        if used != "Notion" { assert top_of(names, [(used.clone(), 1u64)], t.0)[0] != used }
+    }
+    // Both used as much: the start of a name still counts for more.
+    assert top_of(names, [("Google Chrome", 12u64), ("Chess", 12u64)], "ch")[0] == "Chess"
+    // Nor does an alias that is only begun.
+    let s = State { apps: [AppEntry { name: "Co", path: "Co" }, AppEntry { name: "Visual Studio Code", path: "vsc" }], bindings: [Binding { target: "app:vsc", alias: "cox" }] }
+    for _ in 0..50 { note_use(mut s.habits, "app:vsc", 0) }
+    update(mut s, .SetQuery("co"))
+    assert s.results[0].title == "Co" && s.results[1].title == "Visual Studio Code"
+    for heat in [1.0f64, 5.0, 50.0, 1.0e6] { assert 750 + habit_lift(750, heat) < score("sleep", "Sleep") - 30 }
+}
+
+test "thousands of apps with odd names find the same rows with noted letters and with every app looked at" {
+    let names: Vec<str> = ["Café Racer", "WhatsApp", "微信", "Заметки", "Zed", "1Password", "Visual Studio Code", "Ångström Notes", "eBay", "iCloud Drive", "Česká Pošta", "Škoda Connect", "Photo Booth", "iPhone Mirroring", "PDF Expert", "4K Video Downloader", "Übersicht", "ﬁle Tool", "Straße App", "Æon Flux", "Œuvre Studio", "München Karte", "Zürich Plan", "São Paulo", "naïve Player", "Résumé Maker", "openVPN Connect", "WhatsApp Business", "微信读书", "支付宝", "腾讯会议", "百度网盘", "WPS Office", "钉钉", "哔哩哔哩", "QQ音乐", "网易云音乐"]
+    let first: Vec<str> = ["Amber", "Café", "Note", "Calendar", "Garden", "Photo", "Open", "WhatsApp", "München", "Zürich", "Straße", "微信", "Data", "Sync", "Pro", "Mail"]
+    let second: Vec<str> = ["Studio", "Pro", "Manager", "Player", "Editor", "Viewer", "Sync", "Lab", "Helper", "Works", "Desk", "Reader", "Vault", "Kit", "Board"]
+    for i in 0u64..2000u64 {
+        let kind = i % 5u64
+        if kind == 0u64 { names.push("${first[i % 16u64]} ${second[(i / 9u64) % 15u64]} ${i}") }
+        else if kind == 1u64 { names.push("${first[i % 16u64]}${second[(i / 7u64) % 15u64]} ${i}") }
+        else if kind == 2u64 { names.push("My ${first[i % 16u64]} ${second[(i / 5u64) % 15u64]} $i") }
+        else if kind == 3u64 { names.push("${first[i % 16u64]} ${second[(i / 3u64) % 15u64]}-$i") }
+        else { names.push("${first[i % 16u64]} ${second[(i / 13u64) % 15u64]} X$i") }
+    }
+    let apps: Vec<AppEntry> = [AppEntry { name: names[i].clone(), path: "/Applications/${names[i]}.app", file: if i % 5u64 == 0u64 { "BigFile" } else { "" }, words: if i % 4u64 == 0u64 { "Web Browser Tool" } else if i % 4u64 == 1u64 { "photo editor" } else { "" } } for i in 0..names.len()]
+    let slow = State { apps: apps.clone() }
+    let quick = State { apps: apps.clone() }
+    slow.bindings = [Binding { target: "app:/Applications/Zed.app", alias: "wxyz" }, Binding { target: "app:/Applications/Photo Booth.app", alias: "ph booth" }]
+    quick.bindings = slow.bindings.clone()
+    for i in 0..5u64 { note_use(mut slow.habits, "app:/Applications/${names[i].clone()}.app", 0) }
+    quick.habits = slow.habits.clone()
+    slow.favorites = ["app:/Applications/Zed.app"]
+    quick.favorites = slow.favorites.clone()
+    note_letters(mut quick.apps)
+    let queries: Vec<str> = ["", "a", "b", "c", "e", "f", "g", "i", "m", "n", "o", "p", "r", "s", "t", "0", "1", "4", "9", "cafe", "café", "CAFE", "whats", "whatsapp", "whats app", "微", "微信", "za", "замет", "vsc", "1p", "1password", "photo", "booth", "photo booth", "strasse", "straße", "aeon", "æon", "oeuvre", "œuvre", "munchen", "münchen", "resume", "résumé", "openvpn", "open vpn", "wxyz", "ph booth", "web browser", "editor", "bigfile", "x1", "pro 7", "amber 9", "note 77", "calendar 12", "studio", "studio pro", "pro", "sync", "mail", "münchen karte", "zurich plan", "sao paulo", "naive player", "angstrom", "skoda", "ceska", "file tool", "qq", "云音乐", "腾讯", "支付宝", "bilibili", "calender", "studoi", "wx", "cafe racer", "racer", "am"]
+    let ascii_words: Vec<str> = ["amber", "studio", "pro", "manager", "player", "editor", "viewer", "sync", "lab", "helper", "works", "desk", "reader", "vault", "kit", "board", "photo", "booth", "calendar", "garden", "open", "whatsapp", "mail", "data"]
+    for i in 0..200u64 {
+        let a = ascii_words[i % ascii_words.len()]
+        let b = ascii_words[(i * 7u64 + 3u64) % ascii_words.len()]
+        if i % 5u64 == 0u64 { queries.push("${a[0u64..1u64]}${b[0u64..1u64]}") }
+        else if i % 5u64 == 1u64 { queries.push("${a[0u64..std.num.min<u64>(a.len(), 1u64 + i % 4u64)]}") }
+        else if i % 5u64 == 2u64 { queries.push("$a $b") }
+        else if i % 5u64 == 3u64 { queries.push("${a[0u64..std.num.min<u64>(a.len(), 2u64 + i % 3u64)]}${b[0u64..std.num.min<u64>(b.len(), 1u64 + i % 2u64)]}") }
+        else { queries.push("${std.text.upper(a)} ${b[0u64..std.num.min<u64>(b.len(), 1u64 + i % 3u64)]}") }
+    }
+    for q in queries {
+        update(mut slow, .SetQuery(q.clone()))
+        update(mut quick, .SetQuery(q.clone()))
+        let before: Vec<str> = ["${r.kind}|${r.title}|${r.note}|${r.payload}|${r.score}|${r.key}|${r.section}|${r.source}|${r.order}|${r.running}" for r in slow.results]
+        let after: Vec<str> = ["${r.kind}|${r.title}|${r.note}|${r.payload}|${r.score}|${r.key}|${r.section}|${r.source}|${r.order}|${r.running}" for r in quick.results]
+        assert before == after
+    }
+    // The first letters go before those inside a word, however late the app stands in the list.
+    slow.apps.push(AppEntry { name: "Garden", path: "last" })
+    update(mut slow, .SetQuery("garden"))
+    assert slow.results[0].title == "Garden"
+    // Only the best hundred apps are rows when more fit.
+    let many = State { apps: [AppEntry { name: "Note ${i}", path: "/Applications/Note ${i}.app" } for i in 0..500u64] }
+    note_letters(mut many.apps)
+    update(mut many, .SetQuery("note"))
+    let found: u64 = 0
+    for r in many.results { if r.kind is .App { found += 1u64 } }
+    assert found == 100u64 && many.results[0].title == "Note 0"
+}
+
+test "names and longer texts are scored as their plain forms" {
+    let names: Vec<str> = ["Café Racer", "WhatsApp", "微信", "Заметки", "Straße App", "Æon Flux", "Œuvre Studio", "München Karte", "ﬁle Tool", "1Password", "Visual Studio Code"]
+    let queries: Vec<str> = ["cafe", "CAFE", "whats", "微", "замет", "strasse", "aeon", "oeuvre", "munchen", "file", "vsc", "1p", "rac", "café", "what's"]
+    for q in queries {
+        let qp = plain(q)
+        for name in names {
+            assert score_name(qp, name) == score_plain(qp, plain(name))
+            assert score_words(qp, "$name Tool") == text_score(qp, plain("$name Tool"))
+        }
+    }
+}
+
+test "a capital after a digit starts a word" {
+    assert score("password", "1Password") > 700 && score("tag", "Mp3Tag") > 700 && score("ord", "1Password") < 600
+}
+
+test "an app whose name begins like a sum comes before the answer" {
+    let names: [str; 3] = ["0xED", "8x8 Work", "Safari 1+1"]
+    assert top_of(names, [], "8x8")[0u64..2u64] == ["8x8 Work", "64"] && top_of(names, [], "0xed")[0u64..2u64] == ["0xED", "237"]
+    assert top_of(names, [], "1+1")[0u64..2u64] == ["2", "Safari 1+1"] && top_of(names, [], "8x9")[0] == "72"
+}
+
+test "links are not offered for any text when commands and links are left out" {
+    let s = State {}
+    s.commands = [CommandEntry { name: "Wiki", kind: "url", value: "https://w.example/{query}" }]
+    update(mut s, .SetQuery("two cats"))
+    assert s.results.len() == 2u64 && s.results[0].title == "Wiki"
+    update(mut s, .Pane(.Flip(.Commands)))
+    assert s.results.len() == 1u64 && s.results[0].title == "Search Google"
+}
+
+test "the long name of a link that asks stays inside the window" {
+    let s = State {}
+    run_item(mut s, "", begin(Template { name: "Look through every page of the old manuals, the new manuals and all of the notes that go with them", text: "https://x.example/{query}" }, [], ""))
+    let w = shown(s)
+    let id = main_id().child("empty").child("empty_title")
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 300.0 && r.x >= 24.0 && r.x + r.w <= WIN_W - 24.0 && text_at(w, id).ends_with("…")
+}
+
+test "a query that is ready scores as one that was made ready, also for names with accents" {
+    for q in ["cafe", "resume", "über", "a b", "", "mail inbox", "zz"] {
+        for t in [("Café Notes", "Résumé"), ("Übersicht", "Overview"), ("Inbox", "Mail"), ("Safari", ""), ("", "Zürich")] {
+            assert best_ready(plain(q), t.0, t.1) == best_score(q, t.0, t.1)
+        }
+    }
+}
+
+test "a name is the same in one piece and in parts" {
+    for c in [("й", "и\u{306}"), ("ї", "і\u{308}"), ("が", "か\u{3099}"), ("パ", "ハ\u{309A}"), ("ヴ", "ウ\u{3099}"), ("한글", "\u{1112}\u{1161}\u{11AB}\u{1100}\u{1173}\u{11AF}"), ("가", "\u{1100}\u{1161}"), ("é", "e\u{301}"), ("फ़", "फ\u{93C}"), ("ड़", "ड\u{93C}")] { assert plain(c.0) == plain(c.1) }
+    // The same as in tests/native/folded.inc.
+    for c in [("Œuvre cœur", "oeuvre coeur"), ("Nǐ hǎo", "Ni hao"), ("Ơn Ước Việt", "on uoc Viet"), ("Ĳs Ẓ Ṣ ṣ", "ijs Z S s"), ("Ґанок Ѐ", "ґанок е"), ("ҚАЗАҚ", "қазақ"), ("ΎΔΩΡ", "υδωρ"), ("أحمد مَدرسة", "احمد مدرسه"), ("か a\u{3099}", "か a\u{3099}")] { assert plain(c.0) == c.1 }
+    assert plain("Straße Æon œuvre") == "Strasse aeon oeuvre" && plain("か") != plain("が") && plain("\u{3099}a") == "\u{3099}a"
+}
+
+/// What the rows of `s` say, and how well they fit.
+priv fn told_rows(s: State) -> Vec<str> { ["${r.kind}|${r.title}|${r.note}|${r.score}|${r.key}|${r.section}|${r.source}" for r in s.results] }
+
+/// Whether `quick`, which knows the letters of what it has, finds for `queries` what `slow` finds.
+priv fn finds_the_same(mut slow: State, mut quick: State, queries: Vec<str>) -> str {
+    for q in queries {
+        update(mut slow, .SetQuery(q.clone()))
+        update(mut quick, .SetQuery(q.clone()))
+        if told_rows(slow) != told_rows(quick) { return "$q: ${slow.results.len()} rows, and ${quick.results.len()}" }
+    }
+    ""
+}
+
+test "snippets and bookmarks are passed over by their letters without losing one" {
+    let names: Vec<str> = ["Reply thanks", "Café Zürich", "微信 地址", "Заметки дом", "Straße 12", "Signature", "Order 4711", "Invoice draft"]
+    let bodies: Vec<str> = ["Kind regards, You", "Grüße aus Köln", "call me at 0800 12", "https://example.org/a?b=c", "ответ завтра", "a longer text, which the preview cuts off somewhere before its end"]
+    let queries: Vec<str> = ["r", "re", "reply", "thanks reply", "cafe", "café", "微信", "замет", "strasse", "12", "regards", "reply kind", "koln", "example", "ответ", "signatrue", "invoce", "xqzt", "sg", "nt", "order 47", "example invoice", "longer", "…", "text longer", "bar koln"]
+    let slow = State {}
+    for i in 0..60u64 {
+        let body = bodies[i % 6u64].clone()
+        slow.snippets.push(SnippetEntry { name: "${names[i % 8u64]} $i", preview: preview_of(body), body })
+    }
+    slow.bindings = [Binding { target: "snip:Signature 5", alias: "xq" }]
+    settle_snippets(mut slow.snippets)
+    let quick = slow.clone()
+    for x in mut slow.snippets { x.found = Findable {} }
+    assert quick.snippets[0].found.letters != 0u64
+    for mode in [Mode.All, .Snippets] {
+        update(mut slow, .SetMode(mode))
+        update(mut quick, .SetMode(mode))
+        assert finds_the_same(mut slow, mut quick, queries) == ""
+    }
+    let marks: Vec<Bookmark> = [Bookmark { name: "${names[i % 8u64]} $i", link: "https://www.site$i.example.org/page", place: "Bar › Köln", browser: "Chrome" } for i in 0..60u64]
+    update(mut slow, .SetMode(.Bookmarks))
+    update(mut quick, .SetMode(.Bookmarks))
+    take_bookmarks(mut slow, marks.clone())
+    take_bookmarks(mut quick, marks)
+    for b in mut slow.bookmarks.all { b.found.letters = ALL_LETTERS }
+    assert finds_the_same(mut slow, mut quick, queries) == ""
+}
+
+test "of thousands of snippets and bookmarks only the best are rows" {
+    let s = State {}
+    for i in 0..600u64 { s.snippets.push(SnippetEntry { name: "An old note $i", preview: "x", body: "x" }) }
+    s.snippets.push(SnippetEntry { name: "Note", preview: "x", body: "x" })
+    settle_snippets(mut s.snippets)
+    update(mut s, .SetQuery("note"))
+    assert s.results[0].title == "Note"
+    let found: u64 = 0
+    for r in s.results { if r.kind is .Snippet { found += 1u64 } }
+    assert found == 100u64
+    update(mut s, .SetMode(.Snippets))
+    update(mut s, .SetQuery("note"))
+    assert s.results.len() == 601u64
+    update(mut s, .SetMode(.Bookmarks))
+    let marks: Vec<Bookmark> = [Bookmark { name: "An old page $i", link: "https://example.org/$i", place: "Bar", browser: "Chrome" } for i in 0..900u64]
+    marks.push(Bookmark { name: "Page", link: "https://example.org/", place: "Bar", browser: "Chrome" })
+    take_bookmarks(mut s, marks)
+    update(mut s, .SetQuery(""))
+    assert s.results.len() == 901u64
+    update(mut s, .SetQuery("page"))
+    assert s.results.len() == 500u64 && s.results[0].title == "Page"
+}
+
+test "signs that are no letters leave the letters of a text known" {
+    assert letters_in("one › two…") == letters_in("one two")
+    assert letters_in("“a” – b") == letters_in("ab")
+    for other in ["5\u{212A}", "œ", "дом", "微", "a\u{2192}b"] { assert letters_in(other) == ALL_LETTERS }
+}

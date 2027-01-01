@@ -1,0 +1,32 @@
+/// How old somebody is: "born 5 april 1990", "5 april 1990 age", "born in 1990".
+namespace bloodcast
+
+priv const BORN: str = "how old is someone born on|how old is someone born in|how old is someone born|how old am i if i was born on|how old am i if born on|how old am i if i was born in|how old am i if i was born|how old am i born on|how old am i born in|how old am i born|how old am i|how old is|how old|born on|born in|born|age of|age"
+
+priv fn age(mut r: Reader, m: Moment) -> Option<Answer> {
+    let today = local_day(m)
+    let asked = r.any(BORN)
+    if asked && r.tokens[0u64].text == "how" { if born_in(mut r, m) is .Some(a) { return .Some(a) } }
+    let .Some(d) = r.day(m, .Behind, today) else { return .None }
+    if !asked && !r.phrase("age") { return .None }
+    let unit: Option<u64> = if r.phrase("in") { r.unit() } else { .None }
+    if !r.done() || !d.sure || d.weekly || d.day > today || today - d.day > 47500 { return .None }
+    let whole = months_between(d.day, today)
+    let b = civil(d.day)
+    let next = nearest_year(today, .Ahead) { y => day_of(y, b.month, b.day) } ?? today
+    let until = if next == today { "birthday today" } else { "next birthday ${away(next, m)}" }
+    let text = if unit is .Some(_) { counting(When { day: d.day }, When { day: today }, unit, m) } else if whole.0 < 24 { months_text(d.day, today) } else { counted(whole.0 / 12, "year") }
+    .Some(Answer { text, note: "Born ${day_text(d.day, m)} · $until" })
+}
+
+/// `born in 1990`, which can be a song as well.
+priv fn tell_age(mut r: Reader, m: Moment) -> Option<Answer> { if r.any("born in|born|age") { born_in(mut r, m) } else { .None } }
+
+/// With the year alone it depends on the birthday.
+priv fn born_in(mut r: Reader, m: Moment) -> Option<Answer> {
+    let start = r.at
+    let years = civil(local_day(m)).year - (r.said_year() ?? 0)
+    if r.done() && years > 0 && years < 130 { return .Some(Answer { text: counted(years, "year"), note: "${years - 1} before the birthday" }) }
+    r.at = start
+    .None
+}

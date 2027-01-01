@@ -1,0 +1,113 @@
+/// Questions in Romanian, with and without marks, and the English ones that they are answered as.
+namespace bloodcast
+
+priv fn wrong_readings(pairs: Vec<(str, str)>) -> str {
+    let wrong = ""
+    for (q, want) in pairs { for typed in [q.clone(), plain(q)] {
+        let got = asked_in_romanian(typed, "ro") ?? "none"
+        if plain(got) != plain(want) { wrong.push("$typed: $got, not $want\n") }
+    } }
+    wrong
+}
+
+test "Romanian timers with halves, quarters and names" {
+    assert wrong_readings([("cronometru 10m", "timer 10 minutes"), ("cronometru 10", "timer 10"), ("cronometru 1h30", "timer 1 hours 30 minutes"), ("timer 1h 30m", "timer 1 hours 30 minutes"), ("timer 10 min for tea", "timer 10 minutes for tea"), ("cronometru ceai 5 minute", "timer 5 minutes for ceai"), ("timer o oră și un sfert", "timer 1 hours 15 minutes"), ("timer 2 minute și jumătate", "timer 2 minutes 30 seconds")
+        ("timer trei sferturi de oră", "timer 45 minutes"), ("pune un timer de 10 minute", "timer 10 minutes"), ("10 minute cronometru", "timer 10 minutes"), ("temporizator treizeci și cinci de minute", "timer 35 minutes"), ("timer oră și jumătate", "timer 1 hours 30 minutes"), ("pornește cronometrul", "stopwatch"), ("numără invers 10 minute", "timer 10 minutes")]) == ""
+}
+
+test "Romanian alarms at every kind of time" {
+    assert wrong_readings([("alarmă la 8 fără un sfert", "alarm at 7:45"), ("alarmă la 8 fără 10", "alarm at 7:50"), ("alarmă la 1 fără 10", "alarm at 12:50"), ("alarmă la 7 și 20", "alarm at 7:20"), ("alarmă la 7 jumate", "alarm at 7:30"), ("alarmă 7:30", "alarm at 7:30"), ("alarmă 7 dimineața", "alarm at 7am"), ("alarmă la 12 ziua", "alarm at 12pm"), ("alarmă la 12 noaptea", "alarm at 12am"), ("alarmă la 3 noaptea", "alarm at 3am"), ("alarmă la 11 noaptea", "alarm at 11pm")
+        ("pune o alarmă pentru mâine la 7", "alarm tomorrow at 7"), ("deșteptător la 7", "alarm at 7"), ("alarmă medicamente la 8", "alarm at 8 for medicamente")]) == ""
+    // The rest of a time that is not understood is no name.
+    for q in ["alarma la 25", "alarma la 7:75", "alarma la 7 fara ceva", "alarma la 7 si ceva"] { assert asked_in_romanian(q, "ro") is .None }
+}
+
+test "a Romanian question that only begins has no answer" {
+    for q in ["cât e", "calculează", "convertește", "transformă", "schimbă", "câți", "cursul", "dimensiunea", "alarmă la"] { assert asked_in_romanian(q, "ro") is .None }
+}
+
+test "Romanian alarms that come again" {
+    assert wrong_readings([("alarmă la 7 de luni până vineri", "alarm at 7 every monday to friday"), ("alarmă la 7 luni-vineri", "alarm at 7 every monday to friday"), ("alarmă la 7 în cursul săptămânii", "alarm at 7 weekdays"), ("alarmă la 9 în weekend", "alarm at 9 weekends"), ("alarmă la 9 sâmbăta și duminica", "alarm at 9 every saturday and sunday"), ("alarmă la 8 în fiecare luni și joi", "alarm at 8 every monday and thursday"), ("alarmă la 8 lunea", "alarm at 8 every monday"), ("alarmă la 8 sâmbătă", "alarm saturday at 8"), ("alarmă zilnică 7:30", "alarm at 7:30 every day")
+        ("amintește-mi luni, miercuri și vineri la 8 să alerg", "remind me at 8 every monday and wednesday and friday about să alerg")]) == ""
+}
+
+test "Romanian reminders with the time first, last and apart" {
+    assert wrong_readings([("amintește-mi luni viitoare la 15 să sun", "remind me next monday at 15 about să sun"), ("amintește-mi săptămâna viitoare să plătesc", "remind me next week about să plătesc"), ("amintește-mi mâine ședință la 14", "remind me tomorrow at 14 about ședință"), ("amintește-mi ședința de mâine la 14", "remind me tomorrow at 14 about ședința"), ("amintește-mi de factură mâine la 9", "remind me tomorrow at 9 about factură"), ("amintește-mi pe 15.01 să plătesc", "remind me january 15 about să plătesc")
+        ("amintește-mi la 5 și 10 să sun", "remind me at 5:10 about să sun"), ("amintește-mi mâine la doctor", "remind me tomorrow about la doctor"), ("adu mi aminte la 17 să plec", "remind me at 17 about să plec"), ("aminteștemi la 17 să plec", "remind me at 17 about să plec"), ("amintește-mi la noapte la 2 să plec", "remind me at 2am about să plec"), ("amintește-mi peste o oră și un sfert să sun", "remind me in 1 hours 15 minutes about să sun"), ("amintește-mi să sun", "remind me about să sun")]) == ""
+}
+
+test "Romanian days, feasts and what lies between" {
+    assert wrong_readings([("ce zi e pe 1 martie 2027", "what day is march 1 2027"), ("ce zi a fost 22 decembrie 1989", "what day was december 22 1989"), ("1 martie", "march 1"), ("luni", "monday"), ("lunea viitoare", "next monday"), ("vinerea trecută", "last friday"), ("peste 10 zile", "in 10 days"), ("acum 3 săptămâni", "3 weeks ago"), ("azi + 10 zile", "today + 10 days"), ("30 de zile de la 1 martie", "30 days from march 1"), ("10 zile lucrătoare de azi", "10 business days from today")
+        ("câte zile au mai rămas până la Crăciun", "days until christmas"), ("zile până la 01.03.2027", "days until march 1 2027"), ("cât mai e până vineri", "days until friday"), ("cât mai e până la 17", "time until 17:00"), ("câte săptămâni până la 1 iunie", "weeks until june 1"), ("zile între 1 martie și 1 iunie", "days between march 1 and june 1"), ("zile de la 1 ianuarie 2026", "days since january 1 2026"), ("câți ani au trecut din 1989", "years since 1989"), ("câte zile are februarie 2028", "days in february 2028"), ("este 2028 an bisect", "is 2028 a leap year")
+        ("săptămâna 12 din 2027", "week 12 2027"), ("când e Paștele 2027", "when is orthodox easter 2027"), ("Paștele catolic 2027", "when is easter 2027"), ("Vinerea Mare", "when is orthodox good friday"), ("Moș Nicolae", "when is december 6"), ("de la 9:00 la 17:30", "9:00 to 17:30")]) == ""
+    // Only the mark tells it from what is pasted.
+    assert asked_in_romanian("Paște", "ro") == .Some("when is orthodox easter") && asked_in_romanian("paste", "ro") is .None && asked_in_romanian("paste 2027", "ro") == .Some("when is orthodox easter 2027")
+}
+
+test "Romanian times in places" {
+    assert wrong_readings([("ora New York", "time in new york"), ("cât e ora în Londra", "time in london"), ("ce oră e acum în Tokyo", "time in tokyo"), ("Londra ora", "time in london"), ("fus orar Tokyo", "time in tokyo"), ("ora în Coreea de Sud", "time in south korea"), ("15:00 din Tokyo în București", "15:00 tokyo in bucharest"), ("15:00 ora Londrei", "15:00 london"), ("diferența de oră între București și New York", "time difference between bucharest and new york")]) == ""
+    let m = Moment { now: 1798642000, offset: 7200, zone: "Europe/Bucharest" }
+    for place in ["arad", "targu mures", "balti", "crete", "libya", "florida"] { assert answer("time in $place", m) is .Some(_) }
+}
+
+test "Romanian units, money and shares" {
+    assert wrong_readings([("70 kg în livre", "70 kg in pounds"), ("90 de minute în ore", "90 minutes in hours"), ("100 cp în kw", "100 PS in kw"), ("30 de grade în fahrenheit", "30 celsius in fahrenheit"), ("7 litri la 100 km în mpg", "7 l/100km in mpg"), ("câți km sunt în 10 mile", "10 miles in km"), ("10 km în mile", "10 km in miles")
+        ("100 de euro în lei", "100 eur in ron"), ("100 lei moldovenești în lei", "100 mdl in ron"), ("2 mii de euro în lei", "2000 eur in ron"), ("2 mil euro", "2 million eur"), ("2 mil de euro în lei", "2 million eur in ron"), ("50 de bani", "0.5 ron"), ("curs euro", "1 eur in ron"), ("cât este dolarul", "1 usd in ron"), ("câți lei sunt 100 de euro", "100 eur in ron"), ("euro lei", "eur ron")
+        ("20 la sută din 350", "20% of 350"), ("ce procent reprezintă 15 din 60", "15 is what percent of 60"), ("350 cu tva 19%", "350 + 19% vat"), ("119 fără 19% tva", "119 without 19% vat"), ("tva 19% din 119", "19% vat in 119"), ("80 cu 15% reducere", "80 less 15% discount"), ("80 lei cu 15% reducere", "80 ron - 15%"), ("10% bacșiș la 150", "10% tip on 150"), ("împarte 150 la 3 persoane", "split 150 between 3 people")]) == ""
+}
+
+test "Romanian sums" {
+    assert wrong_readings([("3 ori 4", "3 * 4"), ("trei ori patru", "3 * 4"), ("12 împărțit la 4", "12 / 4"), ("12:4", "12 / 4"), ("7 fără 4", "7 - 4"), ("cât fac 3 plus 4 ori 2", "3 + 4 * 2"), ("radical din 16", "square root of 16"), ("2 la puterea a 10-a", "2 ^ 10"), ("5 la pătrat", "5 ^2"), ("două treimi din 90", "two thirds of 90"), ("media dintre 4, 5 și 6", "average of 4, 5 and 6"), ("sin 30 de grade", "sin 30 degrees"), ("2026 cu cifre romane", "2026 in roman"), ("3,5 m la 1:50", "3,5 m at 1:50")]) == ""
+}
+
+test "what Romanian asks the computer to do" {
+    assert wrong_readings([("oprește wifi-ul", "turn off wifi"), ("opreste wifiul", "turn off wifi"), ("wifi pornit", "turn on wifi"), ("dezactivează modul întunecat", "turn off dark mode"), ("oprește sunetul", "turn off sound"), ("arată fișierele ascunse", "show hidden files"), ("setează volumul la 30%", "volume 30"), ("scade volumul", "volume down")
+        ("repornește calculatorul", "restart"), ("închide mac-ul", "shut down"), ("blochează calculatorul", "lock screen"), ("stinge ecranul", "sleep displays"), ("golește gunoiul", "empty trash"), ("oprește muzica", "pause"), ("deconectează-mă", "log out"), ("ține treaz 1 oră", "keep awake for 1 hours"), ("ține ecranul aprins până la 18", "keep awake until 18:00")
+        ("deschide safari", "open safari"), ("închide Chrome-ul", "quit Chrome"), ("ascunde safari", "hide safari"), ("repornește safari", "restart safari"), ("deschide setările de sunet", "sound settings"), ("setări wifi", "wifi settings"), ("oprește portul 3000", "kill port 3000"), ("hărți", "maps"), ("stânga sus", "top left quarter"), ("parolă de 16 caractere", "password 16"), ("pin din 4 cifre", "4 digit pin"), ("număr aleator între 1 și 100", "random number 1 to 100")]) == ""
+}
+
+test "what Romanian looks for, writes and translates stays as typed" {
+    assert wrong_readings([("notează: cumpără lapte", "note cumpără lapte"), ("caută pisici pe youtube", "youtube pisici"), ("caută pe youtube pisici", "youtube pisici"), ("hartă București", "maps București"), ("imagini cu pisici", "images of pisici"), ("caută fișierul raport", "find file raport"), ("steagul României", "flag romania"), ("emoji inimă", "emoji heart"), ("inimă", "emoji heart")
+        ("tradu Bună ziua în germană", "translate Bună ziua to german"), ("cum se spune salut în engleză", "translate salut to english"), ("ce înseamnă serendipity", "define serendipity"), ("Salut Lume cu majuscule", "uppercase Salut Lume")]) == ""
+    assert asked_in_romanian("tradu Bună ziua în germană", "ro") == .Some("translate Bună ziua to german") && asked_in_romanian("salut în base64", "ro") == .Some("salut in base64") && asked_in_romanian("255 în hex", "ro") == .Some("255 in hex") && asked_in_romanian("100 fahrenheit în celsius", "ro") == .Some("100 fahrenheit in celsius")
+    let taken = ""
+    for q in ["pisici pe masă", "buget 2027", "bon 15 lei", "google 15 lei", "cumpăr 2 pâini", "o casă", "cât costă un bilet la tren", "la mulți ani", "raport vânzări ianuarie", "tradu în engleză", "volum 200", "ora în"] { if asked_in_romanian(q, "ro") is .Some(to) { taken.push("$q: $to\n") } }
+    assert taken == ""
+}
+
+test "Romanian is read in English too when it is a language of the system" {
+    let s = State { tongue: Tongue { also: ["ro"] }, now: 1798642000, utc_offset: 7200, zone: "Europe/Bucharest" }
+    learn_speeches(mut s)
+    assert as_asked(s, "ora in Tokyo") == "time in tokyo" && as_asked(s, "oprește wifi-ul") == "turn off wifi" && as_asked(s, "20% din 350") == "20% of 350"
+    for q in ["maine", "paste", "note", "data", "mut", "mai", "restart calculator", "10 km to mi", "time in tokyo", "open mail"] { assert as_asked(s, q) == q }
+    s.tongue.also = []
+    s.tongue.speeches = []
+    assert as_asked(s, "ora in Tokyo") == "ora in Tokyo"
+    assert also_spoken("en-US ro-RO fr_FR.UTF-8 ro") == ["ro", "fr"] && also_spoken("ro") == ["ro"] && also_spoken("en-RO rom-RO").len() == 0u64 && also_spoken("").len() == 0u64
+}
+
+priv fn first_row(s: State, typed: str) -> str {
+    let q = s.clone()
+    update(mut q, .SetQuery(typed.clone()))
+    if q.results.len() == 0u64 { "nothing" } else { q.results[0u64].title.clone() }
+}
+
+test "the rows of the English question show for the Romanian one" {
+    let s = State { system: builtin_system(.Mac, Desk { tools: TOOLS.clone() }), settings: settings_panes(.Mac), commands: builtin_commands(), tongue: Tongue { also: ["ro"] }, now: 1798642000, utc_offset: 7200, zone: "Europe/Bucharest", apps: [AppEntry { name: "Safari", path: "/Applications/Safari.app" }, AppEntry { name: "Maps", path: "/Applications/Maps.app" }], running: ["/Applications/Safari.app"] }
+    let wrong = ""
+    for (typed, want) in [("oprește portul 3000", "What Listens on Port 3000"), ("volumul la 30", "Set Volume to 30%"), ("ține treaz 2 ore", "Keep Awake for 2 Hours"), ("închide safari", "Quit Safari"), ("repornire", "Restart"), ("harta", "Maps"), ("hart", "Maps"), ("notează lapte", "Save “lapte” as a Note"), ("oprește sunetul", "Mute"), ("setări sunet", "Sound"), ("istoricul clipboardului", "Clipboard History"), ("wifi settings", "Wi-Fi"), ("display settings", "Displays"), ("keyboard settings", "Keyboard")] {
+        let got = first_row(s, typed)
+        if got != want { wrong.push("$typed: $got, not $want\n") }
+    }
+    assert wrong == ""
+}
+
+test "a wide letter after digits in Romanian is no timer and no trap" {
+    let wrong = ""
+    for q in ["10é", "10éh", "10日", "10👍"] {
+        let got = asked_in_romanian(q, "ro") ?? "none"
+        if got != "none" { wrong.push("$q: $got\n") }
+    }
+    assert wrong == ""
+    let _ = asked_in_romanian("cronometru 10é", "ro")
+}

@@ -1,0 +1,63 @@
+/// What of the results can be dragged out of the search, and what then goes along.
+namespace bloodcast
+
+/// In the order of the numbers in native/mac/drag.m, which begin with 1.
+@derive(Copy, Eq, Show)
+pub enum LoadKind {
+    Files
+    App
+    Text
+    Link
+    Picture
+}
+
+@derive(Eq)
+pub struct Load {
+    pub kind: LoadKind = .Files
+    /// The path of each file on a line, the text, or the address.
+    pub what: str = ""
+    /// The number of a copied picture, or 0.
+    pub image: u64 = 0
+    /// What stands on it while it is dragged, or for a picture what its file is called.
+    pub name: str = ""
+}
+
+pub fn LoadKind.number(k: LoadKind) -> u64 {
+    match k {
+        .Files => 1u64
+        .App => 2u64
+        .Text => 3u64
+        .Link => 4u64
+        .Picture => 5u64
+    }
+}
+
+/// How far the pointer goes with the button held before it is no click any more. A click acts at once here, so a hand
+/// that shakes gets more room than elsewhere.
+priv const PULL: f32 = 8.0
+
+pub fn pulled(dx: f32, dy: f32) -> bool { dx * dx + dy * dy >= PULL * PULL }
+
+/// What goes along when `item` is dragged, or `None` for what stays.
+pub fn load_of(s: State, item: ResultItem) -> Option<Load> {
+    if !(s.os is .Mac) || s.setup.on || s.menu.open || is_asking(s) || is_reading(s) { return .None }
+    if item.kind is .File | .App {
+        return if item.payload.starts_with("/") { .Some(Load { kind: if item.payload.ends_with(".app") { .App } else { .Files }, what: item.payload.clone(), name: item.title.clone() }) } else { .None }
+    }
+    if project_of(s, item) is .Some(p) {
+        // Or it is on another computer.
+        return if p.host.len() == 0u64 && p.path.starts_with("/") { .Some(Load { what: p.path.clone(), name: item.title.clone() }) } else { .None }
+    }
+    if !(item.kind is .Clipboard) { return .None }
+    let .Some(c) = s.clipboard.get_cloned(item.source) else { return .None }
+    if c.image.id != 0u64 { return .Some(Load { kind: .Picture, image: c.image.id, name: s.tongue.say(c.text) }) }
+    if c.files { return .Some(Load { what: c.text.clone(), name: c.title() }) }
+    if is_link(c.text) { return .Some(Load { kind: .Link, what: c.text.trim().clone(), name: item.title.clone() }) }
+    .Some(Load { kind: .Text, what: c.text.clone(), name: item.title.clone() })
+}
+
+/// Somebody took it: the search has done its work, as after Return.
+pub fn carried_off(mut s: State) {
+    remember_search(mut s, true)
+    s.want_hide = true
+}

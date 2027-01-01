@@ -1,0 +1,74 @@
+/// An extension that is being installed, as its row shows it: a ring that closes with what has come, and then a check mark.
+namespace bloodcast
+
+/// How long the check mark stays before the row says again what Return does.
+priv const ARRIVED_NS: u64 = 1100000000
+/// The rest is for checking it and putting it in its place.
+priv const MOST_COMING: f32 = 0.94
+
+pub struct Arriving {
+    pub id: str = ""
+    /// From 0 to 1.
+    pub share: f32 = 0.0
+    /// When it was in its place, on the clock that never goes back, or 0.
+    pub at: u64 = 0
+    /// Those that came since the marketplace was opened, and whether each took the place of an older one. Their rows stay where they
+    /// were, or they would jump away under the hand.
+    pub fresh: Vec<(str, bool)> = []
+}
+
+fn begin_arriving(mut s: State, id: str) {
+    s.market.arriving.id = id.clone()
+    s.market.arriving.share = 0.0
+    s.market.arriving.at = 0
+    s.dirty = true
+}
+
+fn end_arriving(mut s: State, ok: bool, update: bool, now: u64) {
+    if !ok {
+        s.market.arriving.id = ""
+        return
+    }
+    let id = s.market.arriving.id.clone()
+    if s.mode is .Market && !s.market.arriving.fresh.any(|f| f.0 == id) { s.market.arriving.fresh.push((id, update)) }
+    s.market.arriving.share = 1.0
+    s.market.arriving.at = now
+}
+
+/// Take what has come by now, in thousandths, and end the check mark when it was there long enough.
+fn mind_arriving(mut s: State, came: u64, now: u64) {
+    if s.market.arriving.id.len() == 0u64 { return }
+    if s.market.arriving.at > 0u64 {
+        if now - s.market.arriving.at < ARRIVED_NS { return }
+        s.market.arriving.id = ""
+        s.dirty = true
+        return
+    }
+    let share = MOST_COMING * std.num.min(came, 1000u64).to_f32() / 1000.0
+    if share <= s.market.arriving.share { return }
+    s.market.arriving.share = share
+    s.dirty = true
+}
+
+/// Whether the row of `item` shows the ring or the check mark now. The ring of one that waits for another is empty.
+fn is_arriving(s: State, item: ResultItem) -> bool {
+    if !(item.kind is .Market) || s.market.review is .Some(_) { return false }
+    waits(s, item.source) || has_come(s, item)
+}
+
+priv fn has_come(s: State, item: ResultItem) -> bool {
+    if s.market.arriving.id.len() == 0u64 { return false }
+    if s.market.catalog.entries.get_view(item.source) is .Some(o) { o.id == s.market.arriving.id } else { false }
+}
+
+/// Whether it is on its way still, for who can't see the ring.
+fn still_comes(s: State, item: ResultItem) -> bool { is_arriving(s, item) && (s.market.arriving.at == 0u64 || !has_come(s, item)) }
+
+fn draw_arriving(mut v: ui.View<Msg>, s: State, item: ResultItem, ink: ui.Color) {
+    let id = if s.market.catalog.entries.get_view(item.source) is .Some(o) { o.id.clone() } else { "" }
+    let a = if has_come(s, item) { s.market.arriving.clone() } else { Arriving {} }
+    let share = v.spring("came_$id", a.share, ui.motion.MORPH)
+    // The ring closes first, however fast it came.
+    let done = v.spring("there_$id", if a.at > 0u64 && share > 0.985 { 1.0 } else { 0.0 }, ui.motion.MORPH)
+    ring(mut v, "ring", share, done, ink, 1.0)
+}

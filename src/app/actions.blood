@@ -1,0 +1,813 @@
+/// Carrying out what the pure `update` asked for: opening, running, copying, and the clipboard and
+/// shortcut that belong to the whole app.
+namespace bloodcast
+
+/// What to say when a picture could not be made the background.
+pub fn wallpaper_problem(s: State, code: u64) -> str needs { std.sys.Fs } {
+    match code {
+        2 => "The image is too large",
+        3 => unsaved(s.home, "${s.own_dir}/wallpapers", "Could not save to ${own_folder(s)}"),
+        4 => s.os.pick("macOS did not take that", "Your desktop did not take that"),
+        _ => "The image is not there any more",
+    }
+}
+
+/// Hide after an action that worked; otherwise stay open and say why.
+fn finish(mut s: State, ok: bool, problem: str) {
+    if ok { s.want_hide = true } else {
+        complain(mut s, problem)
+        not_used(mut s)
+    }
+    s.dirty = true
+}
+
+fn put_on_clipboard(mut s: State, mut sh: ui.Window, text: str) needs { ui.WindowHost, Native } {
+    let ok = sh.clipboard_write(text)
+    if ok && is_hidden(s, text) { Native.mark_secret() }
+    // This change is ours: it must not come back as something the user copied.
+    if ok { s.clip_stamp = Native.clipboard_stamp() }
+    finish(mut s, ok, "Could not copy it. Try again")
+}
+
+/// Copy `text` as it looked, when that is known and still there, and then paste it or remember it as a copy.
+fn hand_out(mut s: State, mut sh: ui.Window, style: u64, text: str, paste: bool) needs { ui.WindowHost, Native, std.sys.Clock } {
+    if style != 0u64 && Native.style_copy(style, text) == 1u64 { was_copied(mut s, true, "") } else { put_on_clipboard(mut s, mut sh, text) }
+    if paste { s.want_paste = s.want_hide } else if s.want_hide {
+        s.now = wall_seconds()
+        remember_copy(mut s, text)
+    }
+}
+
+/// The same for a copied picture or a file, which is on the clipboard already when `ok`.
+fn was_copied(mut s: State, ok: bool, problem: str) needs { Native } {
+    if ok { s.clip_stamp = Native.clipboard_stamp() }
+    finish(mut s, ok, problem)
+    s.want_paste = false
+}
+
+/// What to call something that is opened, in a message.
+pub fn open_name(what: str) -> str {
+    if !what.starts_with("/") { return "The link" }
+    let parts = what.split("/")
+    let file = parts[parts.len() - 1u64].clone()
+    std.text.strip_suffix(file, ".app") ?? std.text.strip_suffix(file, ".desktop") ?? file
+}
+
+/// The same for something of the user's: an app is called what the list calls it.
+pub fn name_of(s: State, what: str) -> str {
+    if s.apps.find_index(|a| a.path == what) is .Some(i) { s.apps[i].name.clone() } else { open_name(what) }
+}
+
+/// What the desktop says of an app that it lets nobody ask to quit.
+priv const MUST_END: u64 = 4294967296
+
+/// Go on after the app at `path` was asked to quit by `asked` of its windows or processes.
+priv fn was_quit(mut s: State, path: str, anew: bool, asked: u64) {
+    let name = name_of(s, path)
+    if asked == MUST_END { ask_to_end(mut s, path, name, anew) } else { finish(mut s, asked > 0u64, "${head_of(name, 60u64)} is not running any more") }
+}
+
+/// What to say when a file is gone. A long name would push the reason off the end of the line.
+pub fn gone(path: str) -> str { if path.contains("\n") { "One of these files is not there any more" } else { "${head_of(open_name(path), 60u64)} is not there any more" } }
+
+/// What only a row of an extension does.
+priv fn for_extension(mut s: State, act: Action) -> bool needs { Native, std.sys.Fs } {
+    match act {
+        .CopyKept(name) => was_copied(mut s, Native.kept_copy(name) == 1u64, "The image is not there any more")
+        .EmptyClipboard => was_copied(mut s, Native.clipboard_empty() == 1u64, "Could not copy it. Try again")
+        .Wallpaper(name) => {
+            for e in s.extensions { if name.starts_with("${s.own_dir}/extensions/${e.id}/kept\n") { count_use(mut s, e.id, "wallpaper", false, false); break } }
+            let how = Native.wallpaper(name, "${s.own_dir}/wallpapers")
+            finish(mut s, how == 1u64, wallpaper_problem(s, how))
+        }
+        .ShowLarge(text) => {
+            Native.show_large(text)
+            finish(mut s, true, "")
+        }
+        _ => { return false }
+    }
+    true
+}
+
+fn open_thing(mut s: State, what: str, as_text: bool) needs { Native } {
+    let name = name_of(s, what)
+    let run = Native.open(if as_text { 1u64 } else { 0u64 }, what)
+    if run > 0u64 { started(mut s, run, name, .Opening) }
+    finish(mut s, run > 0u64, if what.starts_with("/") { gone(what) } else { "No app opens this link" })
+}
+
+/// How `locale` writes dates, or the user when it is `""`. `None` for one that the system doesn't know.
+fn words_of(locale: str) -> Option<DateWords> needs { Native } {
+    let known = date_words(text_from(4096u64) { mut out => Native.date_words(locale, mut out) })
+    if known is .None && locale.len() == 0u64 { .Some(DateWords {}) } else { known }
+}
+
+/// The text on the clipboard, `""` when there is none or it is longer than `most`, and `.None` when it changed meanwhile.
+fn copied_text(stamp: i64, most: u64) -> Option<str> needs { Native } { read_copied(stamp, most, false) }
+
+/// The same, or with `files` the path of each copied file on a line.
+priv fn read_copied(stamp: i64, most: u64, files: bool) -> Option<str> needs { Native } {
+    let room = MAX_CLIP
+    loop {
+        let bytes = Vec.filled<u8>(room, 0u8)
+        let n = if files { Native.clipboard_files(stamp, mut bytes) } else { Native.clipboard_text(stamp, mut bytes) }
+        if n < 0 { return .None }
+        if n.to_u64() <= room { return .Some(std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "") }
+        if n.to_u64() > most { return .Some("") }
+        room = n.to_u64()
+    }
+}
+
+/// The copied texts that `pieces` need, newest first, or why there are none to fill in.
+fn copies_for(s: State, pieces: Vec<Piece>) -> Result<Vec<str>, str> needs { Native } {
+    let most: u64 = oldest_copy(pieces)
+    let stamp = Native.clipboard_stamp()
+    if stamp < 0 { return .Err("What you copied last is secret, so Bloodcast does not fill it in") }
+    let out: Vec<str> = []
+    if s.fill_stamp != 0 && stamp == s.fill_stamp {
+        // This is what was filled in last. The user copied nothing since, and means what they copied before.
+        out.push(s.fill_from.clone())
+    } else {
+        let .Some(text) = copied_text(stamp, MAX_IMAGE_BYTES) else { return .Err("The clipboard just changed. Try again") }
+        if text.len() > 0u64 { out.push(text) }
+    }
+    add_copies(mut out, s.clipboard, most)
+    if out.len() > most { return .Ok(out) }
+    .Err(if most == 0u64 { "There is no copied text to fill in" } else if !s.prefs.clipboard { "This needs an older copy, and clipboard history is off" } else { "This needs an older copy than there is" })
+}
+
+/// Whether `path` is that of a file, and nothing is there.
+priv fn is_gone(path: str) -> bool needs { Native } { path.starts_with("/") && Native.file_ready(PATH_CHOSEN, path) == 2u64 }
+
+/// Something chosen that has to wait: for a text from another app, selected or copied there, which has yet to hand it over, or for
+/// the disk of a file.
+pub struct Waiting {
+    pub act: Action
+    /// What `State` had for after it.
+    pub copied: str
+    pub tell: str
+    pub used: str
+    /// Where it was chosen, see `Placing`.
+    pub shows: u64
+    pub query: str
+    pub views: u64
+}
+
+/// Whether nothing else was done since `h` was chosen, and it was not given up. Otherwise it would go into the wrong app, or take the
+/// palette away. `stays` tells whether the app that it is for is still in front.
+pub fn still_wanted(s: State, h: Waiting, stays: bool) -> bool {
+    if h.shows != 0u64 { return s.windows.seen && !s.want_hide && !s.want_quit && s.shows == h.shows && s.query == h.query && s.views == h.views }
+    // What only opens a file is for no app.
+    let anywhere = if file_for(h.act) is .Some(f) { f.0 == PATH_CHOSEN } else { false }
+    !s.windows.seen && (stays || anywhere)
+}
+
+/// Whether something is filled into `act` that `word` stands for.
+priv fn fills(s: State, act: Action, word: str) -> bool { if act is .Fill(t) { mark_count(pieces_of(t.text, s.snippets), word) > 0u64 } else { false } }
+
+/// The file that `act` does something with, and what `Native.file_ready` calls that.
+pub fn file_for(act: Action) -> Option<(u64, str)> {
+    let (why, path) = match act {
+        .Open(p) | .Edit(p) | .Reveal(p) | .Trash(p) | .OpenWith { path: p, .. } | .CopyWords { path: p, .. } => (PATH_CHOSEN, p.clone())
+        .CopyFile(p) | .PasteFile(p) => (PATH_COPIED, p.clone())
+        _ => return .None
+    }
+    if path.starts_with("/") { .Some((why, path)) } else { .None }
+}
+
+/// Whether everything that `act` waits for is there: 0 not yet, 1 yes, or 2 when it does not answer.
+priv fn readiness(s: State, act: Action) -> u64 needs { Native } {
+    let file = if file_for(act) is .Some(f) { Native.file_ready(f.0, f.1) } else { 1u64 }
+    let copied = if fills(s, act, "clipboard") { Native.clipboard_ready(Native.clipboard_stamp(), 0u64) } else { 1u64 }
+    if file == 3u64 || copied == 2u64 { return 2u64 }
+    if file == 0u64 || copied == 0u64 || fills(s, act, "selection") && Native.selected_ready() == 0u64 { 0u64 } else { 1u64 }
+}
+
+/// What to do now: what was chosen since the last turn, or what was held back until it had all it needs. Nothing goes on while the
+/// keyboard is `away`, until it is known whether the user left.
+fn next_action(mut s: State, away: bool) -> Action needs { Native } {
+    if s.action is .None && s.windows.held is .None { next_delivery(mut s) }
+    let act = s.action.clone()
+    s.action = .None
+    if !(act is .None) {
+        // What was chosen later takes its place.
+        if s.windows.held is .Some(was) { given_up(mut s, was.used) }
+        s.windows.held = .None
+        let selected = fills(s, act, "selection")
+        let file = file_for(act)
+        if s.sandbox || !selected && !fills(s, act, "clipboard") && file is .None { return act }
+        // Nearly every file is there at once.
+        if file is .Some(f) { if Native.file_ready(f.0, f.1) is 1u64 | 2u64 { return act } }
+        if selected { Native.selected_ask() }
+        s.windows.held = .Some(Waiting { act, copied: s.copied.clone(), tell: s.tell.clone(), used: s.used.clone(), shows: if s.windows.seen { s.shows } else { 0u64 }, query: s.query.clone(), views: s.views })
+    }
+    let .Some(h) = s.windows.held.clone() else { return .None }
+    if !still_wanted(s, h, Native.target_stays() != 0u64) {
+        s.windows.held = .None
+        given_up(mut s, h.used)
+        return .None
+    }
+    let ready = if away { 0u64 } else { readiness(s, h.act) }
+    if ready == 0u64 { return .None }
+    s.windows.held = .None
+    if ready == 2u64 {
+        nothing_came(mut s, h)
+        return .None
+    }
+    s.copied = h.copied.clone()
+    s.tell = h.tell.clone()
+    s.used = h.used.clone()
+    h.act
+}
+
+/// What was held back is not done any more, and was no use of it either.
+priv fn given_up(mut s: State, used: str) needs { Native } {
+    Native.selected_drop()
+    take_back(mut s, used)
+}
+
+/// The disk of a file or the app of a copy does not answer, so nothing is done.
+priv fn nothing_came(mut s: State, h: Waiting) {
+    take_back(mut s, h.used)
+    let name = if file_for(h.act) is .Some(f) { name_of(s, f.1) } else { "" }
+    complain(mut s, no_answer(head_of(name, 60u64)))
+    if !s.windows.seen {
+        s.notice = s.status.clone()
+        s.summon = true
+    }
+    s.dirty = true
+}
+
+/// The text that is selected in the app in front. Without any it says why, and gives `None`.
+fn selection_for(mut s: State) -> Option<str> needs { Native } {
+    let bytes = Vec.filled<u8>(MAX_CLIP, 0u8)
+    let n = Native.selected_text(mut bytes)
+    if n > 0 { return .Some(std.text.from_utf8_slice(bytes.view_of()[0u64..n.to_u64()]) ?? "") }
+    if n == -1 {
+        ask_rights(mut s, "Reading what is selected needs the permission that pasting needs")
+        return .None
+    }
+    finish(mut s, false, no_selection(n, head_of(s.front_app, 60u64)))
+    .None
+}
+
+/// Why there is no selected text from `app`, after what `Native.selected_text` said.
+pub fn no_selection(n: i64, app: str) -> str {
+    match n {
+        -2 => "Too much is selected to fill it in"
+        -3 => no_answer(app)
+        _ => if app.len() > 0u64 { "No text is selected in $app" } else { "No text is selected" }
+    }
+}
+
+pub fn no_answer(app: str) -> str { "${if app.len() > 0u64 { app.clone() } else { "The app" }} does not answer. Try again in a moment" }
+
+/// Look up what goes into `t` and use it.
+fn fill_and_use(mut s: State, mut sh: ui.Window, t: Template) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let pieces = pieces_of(t.text, s.snippets)
+    let g = Given { now: wall_seconds(), utc_offset: Native.utc_offset(), zone: s.zone.clone(), answers: t.answers.clone() }
+    for l in locales_of(pieces) { if words_of(l) is .Some(w) { g.words.push((l.clone(), w)) } }
+    for _ in 0..mark_count(pieces, "uuid") { g.ids.push(if (try std.Uuid.v4()).ok() is .Some(id) { id.text() } else { "" }) }
+    let copied = mark_count(pieces, "clipboard") > 0u64
+    if copied {
+        match copies_for(s, pieces) {
+            .Ok(copies) => g.copies = copies.clone()
+            .Err(problem) => {
+                finish(mut s, false, problem)
+                return
+            }
+        }
+    }
+    if mark_count(pieces, "selection") > 0u64 {
+        let .Some(text) = selection_for(mut s) else { return }
+        g.selection = text
+    }
+    let done = fill_in(pieces, g, t.into)
+    let act = use_filled(t, done.text, s.home)
+    if act is .Open(what) {
+        // A copy that is the whole address could be anything, and opening a file can run it.
+        let found = starts_with_found(pieces)
+        if found.len() > 0u64 && !is_link(what) {
+            finish(mut s, false, if found == "selection" { "What is selected is not a web address" } else { "What you copied is not a web address" })
+            return
+        }
+    }
+    // Not among the copies, or the next one filled in could take it for one.
+    if act is .Copy(filled) { put_on_clipboard(mut s, mut sh, filled) } else { execute_action(mut s, mut sh, act) }
+    if s.want_paste { s.paste_back = done.back }
+    if copied && t.then is .Paste | .Copy && !s.status_bad {
+        s.fill_stamp = s.clip_stamp
+        s.fill_from = g.copies[0u64].clone()
+    }
+}
+
+priv fn is_blank_file(name: str) -> bool needs { std.sys.Fs, std.sys.Env } { load_own(name) is .Ready(text) && text.trim().len() == 0u64 }
+
+/// Keep `text` as a snippet and show it among the others, or without a text, open its file to write one.
+fn save_snippet(mut s: State, wanted: str, text: str) needs { Native, std.sys.Fs, std.sys.Env } {
+    let made = try std.sys.Fs.make_dir_all(own_path("snippets"))
+    let name = wanted.clone()
+    let n: u64 = 2
+    // A file without a text is no snippet yet, and one that can't be read is not listed.
+    while n < 100u64 && (s.snippets.any(|o| eq_ci(o.name, name)) || (!(load_own("snippets/$name.md") is .Missing) && !is_blank_file("snippets/$name.md"))) {
+        name = "$wanted $n"
+        n += 1
+    }
+    let file = "snippets/$name.md"
+    if made is .Err || !(if is_blank_file(file) { write_own(file, text) } else { make_file(file, text) }) {
+        complain(mut s, unsaved(s.home, own_path("snippets"), "Could not save it in ${own_folder(s)}/snippets"))
+        s.dirty = true
+        return
+    }
+    if text.trim().len() == 0u64 {
+        update(mut s, .SetMode(.All))
+        s.edited = true
+        open_thing(mut s, own_path("snippets/$name.md"), true)
+        return
+    }
+    s.snippets.push(SnippetEntry { name: name.clone(), preview: preview_of(text), body: without_last_break(text), file: "$name.md" })
+    settle_snippets(mut s.snippets)
+    show_snippet(mut s, name)
+    say(mut s, "Saved as “$name”")
+    s.dirty = true
+}
+
+/// Begin a script called `name` and open it to be written.
+fn make_script(mut s: State, name: str) needs { Native, std.sys.Fs, std.sys.Env } {
+    let base = script_file_of(name)
+    let file = base.clone()
+    let n: u64 = 2
+    while n < 100u64 && (std.sys.Fs.exists(own_path("scripts/$file")) ?? false) {
+        file = "${base[0u64..base.len() - 3u64]}-$n.sh"
+        n += 1u64
+    }
+    let made = try std.sys.Fs.make_dir_all(own_path("scripts"))
+    s.dirty = true
+    if made is .Err || !make_file("scripts/$file", new_script(name)) {
+        complain(mut s, unsaved(s.home, own_path("scripts"), "Could not make it in ${own_folder(s)}/scripts"))
+        return
+    }
+    let problems: Vec<str> = []
+    s.scripts = load_scripts(mut problems)
+    s.edited = true
+    open_thing(mut s, own_path("scripts/$file"), true)
+}
+
+/// Keep `link` as a line of the user's commands and show it.
+fn save_command(mut s: State, move made: CommandEntry) needs { std.sys.Fs, std.sys.Env } {
+    let saved = match load_exact("commands.tsv") {
+        .Ready(text) => write_own("commands.tsv", with_command(text, made))
+        .Missing => write_own("commands.tsv", with_command("", made))
+        .Unreadable => false
+    }
+    s.dirty = true
+    if !saved {
+        complain(mut s, unsaved(s.home, config_dir(), "Could not write commands.tsv. Check that file in ${own_folder(s)}"))
+        return
+    }
+    let problems: Vec<str> = []
+    s.commands = load_commands(mut problems)
+    show_command(mut s, made.name)
+    say(mut s, "Saved as “${made.name}”")
+}
+
+/// Whether `path` is one of the user's own files, or their folder.
+fn is_own(s: State, path: str) -> bool { s.own_dir.len() > 0u64 && path.starts_with(s.own_dir) }
+
+/// Show what the command `run` prints while it does.
+priv fn shows_run(mut s: State, cmd: Shell, run: u64) needs { std.sys.Clock } {
+    show_printed(mut s, cmd, run)
+    s.showing.since = std.sys.Clock.now()
+    s.summon = true
+    s.dirty = true
+}
+
+/// Tick a box of a note in its file, or take its tick away.
+priv fn tick_note(mut s: State, file: str, line: str, nth: u64) needs { std.sys.Fs, std.sys.Env } {
+    let kept = match load_exact("notes/$file") {
+        .Ready(text) => {
+            let mark = if text.starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }
+            if ticked(without_mark(text), line, nth) is .Some(now) { write_own("notes/$file", "$mark$now") } else { false }
+        }
+        _ => false
+    }
+    if !kept { complain(mut s, unsaved(s.home, own_path("notes"), "Could not change $file in ${own_folder(s)}/notes")) }
+}
+
+/// Move a file, an app or a folder to the Trash, and take it off the list.
+priv fn move_to_trash(mut s: State, path: str) needs { Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if trash_chosen(s, path) {
+        s.look.found.retain(|f| f.path != path)
+        left_folder(mut s, path)
+        market_removed(mut s, path)
+        let gone: Vec<str> = [n.file.clone() for n in s.snippets if snippet_file(s, n) == path]
+        s.snippets.retain(|n| !gone.contains(n.file))
+        let dropped: Vec<str> = [n.file.clone() for n in s.notes.all if note_path(s, n) == path]
+        s.notes.all.retain(|n| !dropped.contains(n.file))
+        rebuild(mut s)
+        say(mut s, "Moved to the Trash")
+    } else {
+        complain(mut s, if is_gone(path) { gone(path) } else { s.os.pick("macOS did not let Bloodcast move it to the Trash. Try it in Finder", "It could not be moved to the Trash. Try it in your file manager") })
+    }
+    s.dirty = true
+}
+
+fn execute_action(mut s: State, mut sh: ui.Window, move act: Action) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    if for_extension(mut s, act) { return }
+    match move act {
+        // Views are opened, and questions asked, by `update` itself.
+        .CopyKept(_) | .EmptyClipboard | .Wallpaper(_) | .ShowLarge(_) | .None | .Go(_) | .Look { .. } | .Ask(_) | .Answer(_) | .Enter(_) | .Errand(_) | .Market { .. } | .Get(_) => {}
+        .Fill(t) => fill_and_use(mut s, mut sh, t),
+        .MakeScript(name) => make_script(mut s, name),
+        .SaveSnippet { name, text } => save_snippet(mut s, name, text),
+        .SaveNote { text, to, stay } => save_note(mut s, text, to, stay),
+        .File { deal, from, to } => do_filing(mut s, deal, from, to),
+        .TickNote { file, line, nth } => tick_note(mut s, file, line, nth),
+        .SaveLink { name, link } => {
+            let to = own_address(link)
+            save_command(mut s, CommandEntry { name, kind: to.kind, value: to.value })
+        }
+        .SaveCommand { name, line } => save_command(mut s, CommandEntry { name, kind: "shell", value: line, words: "show" }),
+        .Copy(text) => hand_out(mut s, mut sh, 0u64, text, false),
+        .Paste(text) => hand_out(mut s, mut sh, 0u64, text, true),
+        .CopyStyled { style, text } => hand_out(mut s, mut sh, style, text, false),
+        .PasteStyled { style, text } => hand_out(mut s, mut sh, style, text, true),
+        .CopyPicture(id) => was_copied(mut s, Native.picture_copy(id) == 1u64, "The image is not there any more"),
+        .PastePicture(id) => {
+            was_copied(mut s, Native.picture_copy(id) == 1u64, "The image is not there any more")
+            s.want_paste = s.want_hide
+        }
+        .CopyFile(path) => {
+            let ok = Native.file_copy(path) == 1u64
+            was_copied(mut s, ok, gone(path))
+            if ok && s.want_hide {
+                s.now = wall_seconds()
+                remember_files(mut s, path)
+            }
+        }
+        .PasteFile(path) => {
+            was_copied(mut s, Native.file_copy(path) == 1u64, gone(path))
+            s.want_paste = s.want_hide
+        }
+        .CopyWords { id, path } => {
+            if Native.texts_state() == 2u64 { return finish(mut s, false, "Install Tesseract to read the text in images") }
+            let run = Native.read_picture(id, path)
+            finish(mut s, run > 0u64, if path.len() > 0u64 { gone(path) } else { "The image is not there any more" })
+            if run > 0u64 {
+                started(mut s, run, "", .Reading)
+                if s.copied.len() == 0u64 { Native.tell(s.tongue.say("Reading the text…")) }
+            }
+        }
+        .OpenWith { path, app } => {
+            let run = Native.open_with(path, app)
+            if run > 0u64 { started(mut s, run, name_of(s, path), .Opening) }
+            finish(mut s, run > 0u64, gone(if is_gone(path) { path } else { app }))
+        }
+        .Trash(path) => move_to_trash(mut s, path),
+        .AllowPaste => want_rights(mut s)
+        .Allow(what) => if !s.sandbox { if what == ALLOW_CALENDAR { Native.events_ask() } else { Native.allow(what) } }
+        .Open(what) => {
+            if is_own(s, what) {
+                s.edited = true
+                // It is made with the first note.
+                if what == "${s.own_dir}/notes" { if (try std.sys.Fs.make_dir_all(what)) is .Err { return complain(mut s, unsaved(s.home, config_dir(), "Could not make it in ${own_folder(s)}")) } }
+            }
+            open_thing(mut s, what, false)
+        }
+        .Edit(path) => {
+            if is_own(s, path) { s.edited = true }
+            open_thing(mut s, path, true)
+        }
+        .RunShell(cmd) => {
+            // Copied is what it says, and not what it complains of.
+            let run = Native.run(if cmd.users { 1u64 } else { 0u64 }, match cmd.printed { .Dropped => 0u64, .Copied | .Told | .InRow => 1u64, .Shown => 2u64 }, cmd.command)
+            if run > 0u64 { started(mut s, run, cmd.name, doing_of(s.os, cmd)) }
+            if run > 0u64 && cmd.printed is .Shown { shows_run(mut s, cmd, run) } else if run > 0u64 && cmd.printed is .InRow {
+                // The list stays, to see it there.
+                begin_line(mut s, cmd.command, run)
+            } else { finish(mut s, run > 0u64, "Could not run the command") }
+        }
+        .RunInTerminal(line) => {
+            let run = Native.run_in_terminal(line)
+            if run > 0u64 { started(mut s, run, "The terminal", .Opening) }
+            finish(mut s, run > 0u64, "Found no terminal to run it in")
+        }
+        .ShowRun(run) => if show_again(mut s, run) { read_printed(mut s) },
+        .StopRun { run, force } => if Native.run_stop(run, if force { 1u64 } else { 0u64 }) == 1u64 { note_stop(mut s, run) },
+        .Reveal(path) => finish(mut s, Native.reveal(path) == 1u64, gone(path)),
+        .Stop { pid, path, force } => stop_process(mut s, pid, path, force),
+        .QuitApp(path) => was_quit(mut s, path, false, Native.quit_app(path)),
+        .HideApp(path) => finish(mut s, Native.hide_app(path) > 0u64, "${head_of(name_of(s, path), 60u64)} has nothing to hide"),
+        .RestartApp(path) => was_quit(mut s, path, true, Native.restart_app(path)),
+        .EndApp { path, anew } => was_quit(mut s, path, anew, Native.end_app(if anew { 1u64 } else { 0u64 }, path)),
+        .LockScreen => finish(mut s, Native.lock_screen() == 1u64, s.os.pick("macOS did not lock the screen", "The screen did not lock. Your desktop may need a screen locker")),
+        .Hear { id, input } => choose_sound(mut s, id, input),
+        .Arrange(spot) => arrange(mut s, spot),
+        .Raise(id) => raise(mut s, id),
+        .Carry(deed) => carry_out(mut s, deed),
+        .StartTimer(t) => start_timer(mut s, t),
+        .StopTimer(id) => stop_timer(mut s, id),
+        .ChooseMenu(id) => choose_menu(mut s, id),
+        .Reload => s.need_reload = true,
+        .OpenSettings => s.pane.show = true,
+        .ShowLog => s.log.show = true,
+        .OpenPage(p) => open_page(mut s, p),
+        .ImportFile => {
+            open_page(mut s, .Search)
+            s.pane.importing.want_file = true
+        }
+    }
+}
+
+/// Show the menus as the settings have them now.
+fn sync_menus(s: State) needs { Native } {
+    if s.headless { return }
+    let _ = Native.set_menus(said_rows(s.tongue, APP_ROWS), said_rows(s.tongue, HELP_ROWS), said_rows(s.tongue, icon_rows(s)))
+    let _ = Native.menu_icon(if !s.prefs.menu_bar { 0u64 } else if s.paused { 2u64 } else { 1u64 })
+}
+
+/// Do what was chosen in a menu since the last turn.
+fn poll_menus(mut s: State) needs { Native } {
+    if s.headless { return }
+    let row = Native.menu_choice()
+    if menu_choice_at(row) is .Some(choice) {
+        menu_chosen(mut s, choice)
+        if choice is .Pause { sync_menus(s) }
+        if choice is .LetSleep { let _ = stay_awake(mut s, 0) }
+    }
+}
+
+/// The end of what `run` has printed, and how much there is of it in all.
+fn printed_by(run: u64) -> (str, u64) needs { Native } {
+    let size = Native.run_size(run)
+    let some = if size > MOST_PRINTED { MOST_PRINTED } else { size }
+    let bytes = Vec.filled<u8>(some, 0u8)
+    let n = Native.run_read(run, size - some, mut bytes)
+    (std.text.from_utf8_lossy(bytes.view_of()[0u64..n]), size)
+}
+
+/// Show what the command on screen has printed by now, and all of it once it has ended.
+fn read_printed(mut s: State) needs { Native } {
+    let run = s.showing.run
+    let (text, size) = printed_by(run)
+    take_text(mut s, text, size, if s.showing.over { .Some(s.showing.code) } else { .None })
+    if s.showing.over { Native.run_drop(run) }
+}
+
+/// How long a command may take before what it has printed so far is shown.
+const QUICK_NS: u64 = 300000000
+
+/// Take what commands print since the last turn, and see which have ended.
+fn poll_printed(mut s: State, mut sh: ui.Window, visible: bool) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs } {
+    // Looking at how much it is keeps what prints without end from filling the disk.
+    for r in s.runs { if r.doing is .Showing | .Copying | .Telling | .Lining { let _ = Native.run_size(r.run) } }
+    if s.jobs.len() > 0u64 { for run in forget_jobs(mut s, wall_seconds()) { Native.run_drop(run) } }
+    loop {
+        let over = Native.run_over()
+        if over == 0u64 { break }
+        let run = over / 256u64
+        if s.listing == run {
+            take_shortcuts(mut s, printed_by(run).0, over % 256u64 != 0u64)
+            Native.run_drop(run)
+            continue
+        }
+        let before = s.notice.clone()
+        s.notice = ""
+        if s.thinking.run == run {
+            let text = printed_by(run).0
+            s.thinking.run = 0u64
+            extension_ended(mut s, text, over % 256u64)
+            Native.run_drop(run)
+        } else if s.showing.run == run {
+            s.showing.over = true
+            s.showing.code = over % 256u64
+            read_printed(mut s)
+        } else if s.filed.any(|f| f.run == run) {
+            filing_ended(mut s, run, over % 256u64, printed_by(run).0)
+            Native.run_drop(run)
+        } else if is_copying(s, run) {
+            let in_row = visible && s.row_lines.any(|l| l.run == run)
+            let copy = take_copied(mut s, run, over % 256u64, printed_by(run).0)
+            Native.run_drop(run)
+            if in_row { s.told = "" }
+            if copy.len() > 0u64 {
+                if sh.clipboard_write(copy) {
+                    s.clip_stamp = Native.clipboard_stamp()
+                    s.now = wall_seconds()
+                    remember_copy(mut s, copy)
+                } else {
+                    s.told = ""
+                    complain(mut s, "Could not copy it. Try again")
+                }
+            }
+        } else {
+            s.now = wall_seconds()
+            if !ended_alone(mut s, run, over % 256u64) { Native.run_drop(run) }
+        }
+        if s.told.len() > 0u64 {
+            if visible {
+                say(mut s, s.told.clone())
+                s.status_printed = s.told_printed
+            } else { Native.tell(said_told(s)) }
+        }
+        s.told = ""
+        s.told_printed = false
+        // What went wrong is told at once, and once more when Bloodcast is opened: nobody may have looked.
+        if visible { s.notice = "" } else if s.notice.len() > 0u64 { Native.tell(s.tongue.say(s.notice)) } else { s.notice = before }
+        s.dirty = true
+    }
+    // One that is done in a moment is shown from its start. Any other is followed.
+    let live = is_showing(s) && !s.showing.over && std.sys.Clock.now() - s.showing.since >= QUICK_NS
+    if live && Native.run_size(s.showing.run) != s.showing.size { read_printed(mut s) }
+}
+
+/// Ask macOS for the shortcuts of the Shortcuts app. The answer comes to `poll_printed`.
+fn list_shortcuts(mut s: State, now: i64) needs { Native } {
+    s.listing = Native.run(0u64, 1u64, LIST_SHORTCUTS)
+    s.listing_since = now
+    s.shortcuts_at = now
+}
+
+/// Keep the list of them fresh.
+fn poll_shortcuts(mut s: State, now: i64) needs { Native } {
+    // While it is under way Bloodcast cannot rest.
+    if s.listing > 0u64 && now - s.listing_since >= LIST_MAY_TAKE { let _ = Native.run_stop(s.listing, 1u64) }
+    if wants_shortcuts(s, now) { list_shortcuts(mut s, now) }
+}
+
+/// Report what went wrong in the background since the last turn.
+fn poll_failures(mut s: State, visible: bool) needs { Native } {
+    loop {
+        let failure = Native.run_failure()
+        if failure == 0u64 { break }
+        update(mut s, .CommandFailed { run: failure / 256u64, code: failure % 256u64 })
+        // On screen it is said already.
+        if visible { s.notice = "" }
+        s.dirty = true
+    }
+}
+
+/// Add newly copied text to the history. Content marked secret by its app is never read. Returns
+/// whether there is a change that should be looked at again soon.
+fn poll_clipboard(mut s: State) -> bool needs { Native, std.sys.Clock } {
+    // What was deleted or cleared must not stay in memory until the next copy.
+    if pictures_mark(s) != s.pictures { keep_pictures(mut s) }
+    let stamp = Native.clipboard_stamp()
+    if stamp == s.clip_stamp { return false }
+    if s.fill_stamp != 0 {
+        s.fill_stamp = 0
+        s.fill_from = ""
+    }
+    let from = if stamp > 0 && stamp != s.clip_fresh { text_from(NAMES_ROOM) { mut out => Native.copied_in(mut out) } } else { "" }
+    if !clipboard_turn(mut s, stamp, (std.sys.Clock.now() / 1000000u64).to_i64(), from) { return stamp != s.clip_stamp }
+    let skipped = is_skipped(s)
+    if skipped && s.os is .Mac {
+        s.clip_stamp = stamp
+        return false
+    }
+    // The app that it was copied in may take its time to hand it over.
+    if Native.clipboard_ready(stamp, if s.prefs.images { MAX_PICTURE_BYTES } else { 0u64 }) != 1u64 { return false }
+    // A copied file has its name as a text too. Without an answer the clipboard changed, or was marked, while being read.
+    let .Some(paths) = read_copied(stamp, MAX_IMAGE_BYTES, true) else { return true }
+    let files = paths.len() > 0u64
+    let look = Vec.filled<u8>(256u64, 0u8)
+    let k = if !files { Native.clipboard_style(stamp, MAX_STYLE_BYTES / 2u64, mut look) } else { 0 }
+    if k == -2 { return false }
+    let .Some(text) = if files { Option.Some(paths) } else { copied_text(stamp, MAX_IMAGE_BYTES) } else { return true }
+    s.clip_stamp = stamp
+    if passed_over(mut s, text, skipped) {
+        keep_pictures(mut s)
+        return false
+    }
+    let style = if k > 0 { (std.text.from_utf8_slice(look.view_of()[0u64..k.to_u64()]) ?? "").split("\t") } else { [] }
+    if text.len() > 0u64 {
+        s.now = wall_seconds()
+        // When an app is closed, a Linux desktop goes on offering what was copied there. That is no copy from the next app.
+        let again = !(s.os is .Mac) && s.clipboard.len() > 0u64 && s.clipboard[0].files == files && s.clipboard[0].text == text
+        let source = if again { "" } else { clip_source(s) }
+        if files { update(mut s, .FilesCaptured { paths: text, from: source }) } else if style.len() == 2u64 { update(mut s, .StyledCaptured { text, from: source, style: parse_count(style[0]).to_u64(), bytes: parse_count(style[1]).to_u64() }) } else { update(mut s, .ClipboardCaptured { text, from: source }) }
+        s.dirty = true
+    } else if s.prefs.images {
+        let about = Vec.filled<u8>(256u64, 0u8)
+        let m = Native.clipboard_picture(stamp, mut about)
+        if m < 0 { return true }
+        let p = (std.text.from_utf8_slice(about.view_of()[0u64..m.to_u64()]) ?? "").split("\t")
+        if p.len() == 4u64 {
+            s.now = wall_seconds()
+            let source = clip_source(s)
+            update(mut s, .PictureCaptured { image: Picture { id: parse_count(p[0]).to_u64(), w: parse_count(p[1]).to_u64(), h: parse_count(p[2]).to_u64(), bytes: parse_count(p[3]).to_u64() }, from: source })
+            s.dirty = true
+        }
+    }
+    keep_pictures(mut s)
+    false
+}
+
+/// A number that is another one as soon as the history has other pictures.
+fn pictures_mark(s: State) -> u64 {
+    let n: u64 = 0
+    for c in s.clipboard {
+        if c.image.id != 0u64 { n = (n ^ c.image.id).wrapping_mul(1099511628211) }
+        if c.style != 0u64 { n = (n ^ c.style).wrapping_mul(1099511628211) }
+    }
+    n
+}
+
+/// Let go of the pictures that are not in the history any more.
+fn keep_pictures(mut s: State) needs { Native } {
+    s.pictures = pictures_mark(s)
+    let ids = "0"
+    for c in s.clipboard { for id in [c.image.id, c.style] { if id != 0u64 { ids.push(" $id") } } }
+    Native.pictures_keep(ids)
+}
+
+/// The key a shortcut is on. Letters move with the keyboard layout.
+fn hotkey_code(text: str, hk: Hotkey) -> u32 needs { Native } {
+    let letter = hotkey_letter(text)
+    if letter == 0u8 { return hk.code }
+    Native.key_code(letter.to_u64(), if hk.cmd { 1u64 } else { 0u64 }, hk.code.to_u64()).to_u32()
+}
+
+fn register(mut sh: ui.Window, id: u32, text: str) -> bool needs { ui.WindowHost, Native } {
+    let _ = sh.unregister_hotkey(id)
+    let hk = parse_hotkey(text) ?? Hotkey {}
+    sh.register_hotkey(id, hotkey_code(text, hk), ui.Mods { cmd: hk.cmd, opt: hk.opt, ctrl: hk.ctrl, shift: hk.shift })
+}
+
+/// Give back every shortcut.
+fn drop_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
+    if !s.sandbox { for i in 0..s.bound.len() + 1u64 { let _ = sh.unregister_hotkey(HOTKEY_ID + i.to_u32()) } }
+    s.bound.clear()
+}
+
+/// A shortcut's modifiers as the native side counts them.
+fn mods_of(hk: Hotkey) -> u64 {
+    (if hk.cmd { 1u64 } else { 0u64 }) + (if hk.shift { 2u64 } else { 0u64 }) + (if hk.opt { 4u64 } else { 0u64 }) + (if hk.ctrl { 8u64 } else { 0u64 })
+}
+
+/// Whether another app keeps this shortcut for itself.
+priv fn is_kept(text: str) -> bool needs { Native } {
+    let hk = parse_hotkey(text) ?? Hotkey {}
+    Native.shortcut_kept(hotkey_code(text, hk).to_u64(), mods_of(hk)) == 1u64
+}
+
+/// Whether the system uses it. macOS accepts it all the same, and never delivers it.
+priv fn is_systems(text: str) -> bool needs { Native } {
+    let hk = parse_hotkey(text) ?? Hotkey {}
+    Native.shortcut_taken(hotkey_code(text, hk).to_u64(), mods_of(hk)) == 1u64
+}
+
+/// Register the shortcut from the settings, or say that there is none, and those of the bindings. When another
+/// app has the same one, macOS lets both answer and does not tell, unless that app keeps it for itself.
+fn apply_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+    drop_hotkeys(mut s, mut sh)
+    let kept = !s.sandbox && is_kept(s.prefs.hotkey)
+    let ok = s.sandbox || register(mut sh, HOTKEY_ID, s.prefs.hotkey) && !kept && !(s.os is .Mac && is_systems(s.prefs.hotkey))
+    for i in 0..s.bindings.len() {
+        if s.bindings[i].shortcut.len() == 0u64 { continue }
+        s.bound.push(s.bindings[i].target.clone())
+        s.bindings[i].kept = !s.sandbox && is_kept(s.bindings[i].shortcut)
+        let took = s.sandbox || register(mut sh, HOTKEY_ID + s.bound.len().to_u32(), s.bindings[i].shortcut)
+        s.bindings[i].refused = !took || (!s.sandbox && s.os is .Mac && is_systems(s.bindings[i].shortcut))
+    }
+    let caps = said_keys(s, s.prefs.hotkey)
+    s.by_hand = !s.sandbox && Native.shortcut_by_hand() == 1u64
+    tell_refusal(mut s, if ok || s.by_hand { "" } else { "${if kept { "Another app keeps" } else { s.os.pick("macOS refused", "Your desktop refused") }} $caps. Choose another shortcut in Settings" })
+}
+
+/// Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be
+/// had, the old one stays. All shortcuts are registered again either way, because recording gave them back.
+fn try_hotkey(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+    let text = s.pane.try_hotkey.clone()
+    let target = s.pane.record_for.clone()
+    s.pane.try_hotkey = ""
+    s.dirty = true
+    let caps = said_keys(s, text)
+    let owner = shortcut_owner(s, text, target)
+    let old = if target.len() > 0u64 { shortcut_of(s, target) } else { s.prefs.hotkey.clone() }
+    let problem = if owner.len() > 0u64 {
+        "$caps is already the shortcut for $owner. Type another one"
+    } else if target.len() > 0u64 && old.len() == 0u64 && shortcut_count(s.bindings) >= MAX_SHORTCUTS {
+        "All $MAX_SHORTCUTS shortcuts are in use. Remove one first"
+    } else if is_systems(text) {
+        "${s.os.pick("macOS", "Your desktop")} uses $caps itself. Type another one"
+    } else if !s.sandbox && is_kept(text) {
+        "Another app keeps $caps for itself. Type another one"
+    } else if !s.sandbox && !register(mut sh, HOTKEY_ID, text) {
+        // Tried under Bloodcast's own number, which is free while recording.
+        "${s.os.pick("macOS", "Your desktop")} refused $caps. Type another one"
+    } else { "" }
+    if problem.len() > 0u64 {
+        pane_note(mut s, problem, true)
+    } else {
+        if target.len() > 0u64 {
+            set_binding(mut s, target, .Shortcut, text)
+        } else {
+            s.prefs.hotkey = text.clone()
+            s.changed.push(("hotkey", text))
+            end_steps(mut s)
+        }
+        pane_note(mut s, "Shortcut changed to $caps. If another app opens too, it has the same one", false)
+    }
+    apply_hotkeys(mut s, mut sh)
+}

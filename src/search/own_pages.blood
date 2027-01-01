@@ -1,0 +1,109 @@
+/// Single settings of Bloodcast in the search, for who types what they want changed: `change shortcut`, `search engine`.
+namespace bloodcast
+
+struct OwnSetting {
+    /// What its row on that page is called.
+    title: str
+    page: Page
+    /// What else people type for it, apart by `, `.
+    words: str
+    /// One word of several does not find it, which mostly means something else.
+    whole: bool = false
+    /// The system that has it, when only one does.
+    only: Option<Os> = .None
+}
+
+priv const OWN_SETTINGS: Vec<OwnSetting> = [
+    OwnSetting { title: "Shortcut", page: .General, words: "Change Shortcut, Change Hotkey, Change Keyboard Shortcut, Option Space, Alt Space, Cmd Space, Command Space, Replace Spotlight" }
+    OwnSetting { title: "Open at login", page: .General, words: "Launch at Login, Start at Login, Start at Startup, Start Automatically, Run at Startup, Autostart" }
+    OwnSetting { title: "Show in the menu bar", page: .General, words: "Menu Bar Icon, Hide Menu Bar Icon, Hide Icon, Tray Icon" }
+    OwnSetting { title: "Paste into other apps", page: .General, words: "Allow Paste, Allow Pasting, Paste Not Working, Paste Does Not Work" }
+    OwnSetting { title: "Language", page: .General, words: "Change Language, Change the Language" }
+    OwnSetting { title: "Appearance", page: .Appearance, words: "Change Appearance, Change Theme, Transparency, Liquid Glass" }
+    OwnSetting { title: "Search the web with", page: .Search, words: "Search Engine, Change Search Engine, Default Search Engine, Web Search Engine, Use DuckDuckGo, Use Ecosia, Use Kagi" }
+    OwnSetting { title: "Convert currencies", page: .Search, words: "Currency Converter, Currency Conversion, Exchange Rates" }
+    OwnSetting { title: "Default settings", page: .About, words: "Reset Bloodcast, Reset Settings" }
+    OwnSetting { title: "Something not working?", page: .About, words: "Report a Bug, Report Bug, Report a Problem, Report an Issue, Feedback, Support, Contact Support" }
+    OwnSetting { title: "Open as", page: .Appearance, words: "Search Bar, Bar with Bubbles, Bar with List, Compact Mode, Compact Search, Change Bubbles, Search Bubbles", whole: true, only: .Some(.Mac) }
+    OwnSetting { title: "See-through glass", page: .Appearance, words: "Glass Transparency, Less Transparent", whole: true, only: .Some(.Linux) }
+    OwnSetting { title: "Keyboard layout on open", page: .General, words: "Keyboard Layout, Input Source, Switch Keyboard Layout", whole: true, only: .Some(.Mac) }
+    OwnSetting { title: "Clipboard history", page: .Clipboard, words: "Clipboard Settings, Turn Off Clipboard History, Turn Off Clipboard, Disable Clipboard History, Stop Clipboard History", whole: true }
+    OwnSetting { title: "Keep images", page: .Clipboard, words: "Clipboard Images", whole: true }
+    OwnSetting { title: "Forget each copy", page: .Clipboard, words: "Delete Old Copies, Clipboard Expiration", whole: true }
+    OwnSetting { title: "Keep after quitting", page: .Clipboard, words: "Save Clipboard History, Keep Clipboard History, Clipboard After Restart", whole: true }
+    OwnSetting { title: "Never keep copies from", page: .Clipboard, words: "Ignore App, Ignored Apps, Exclude App, Excluded Apps", whole: true }
+    OwnSetting { title: "Look in", page: .Files, words: "File Search Settings, Search Scope, Search Whole Mac", whole: true }
+    OwnSetting { title: "Show files in the main search", page: .Files, words: "Turn Off File Search, Disable File Search, Hide Files from Search", whole: true }
+    OwnSetting { title: "Find files with", page: .Files, words: "Search Without Spotlight, Files Without Spotlight", whole: true, only: .Some(.Mac) }
+    OwnSetting { title: "Never show files from", page: .Files, words: "Exclude Folder, Excluded Folders, Ignore Folder, Hide Folder from Search", whole: true }
+    OwnSetting { title: "Find screenshots by their text", page: .Files, words: "Screenshot Text, Text in Screenshots", whole: true }
+    OwnSetting { title: "Commands and links", page: .Search, words: "Hide Commands", whole: true }
+    OwnSetting { title: "System actions", page: .Search, words: "Hide System Actions, Turn Off System Actions", whole: true }
+    OwnSetting { title: "Apple Shortcuts", page: .Search, words: "Siri Shortcuts", whole: true, only: .Some(.Mac) }
+    OwnSetting { title: "Extensions you don’t have yet", page: .Search, words: "Extension Suggestions, Suggest Extensions", whole: true }
+    OwnSetting { title: "Upcoming Events", page: .Search, words: "Calendar Access, Turn On Calendar, Turn Off Calendar, Calendar Permission", whole: true }
+    OwnSetting { title: "What you use most comes first", page: .Search, words: "Reset Ranking, Reset Suggestions, Forget What I Use", whole: true }
+    OwnSetting { title: "Check for updates", page: .About, words: "Automatic Updates, Auto Update, Turn Off Updates, Disable Updates", whole: true }
+]
+
+/// They come after what has such a name itself, as the page Language & Region of the system.
+priv const OWN_SETTING_SCORE: i64 = 440
+/// While its words are only begun, they may become something else, and it comes after all that is found.
+priv const BEGUN_SETTING_SCORE: i64 = 100
+
+/// Add those that are called what is typed, or begin like that.
+fn add_own_settings(mut out: Vec<ResultItem>, s: State, f: Search) {
+    if f.q.len() < 4u64 || f.guess { return }
+    for o in OWN_SETTINGS {
+        let title = if s.os is .Linux { o.title.replace("menu bar", "system tray") } else { o.title.clone() }
+        if o.only is .Some(os) { if os != s.os { continue } }
+        // A view of that name is what is meant, and a row that opens this page has it already.
+        let named = !out.any(|r| eq_ci(r.title, title) || (r.note.len() == 0u64 && r.action == Action.OpenPage(o.page))) && own_score(f, s, title, "") >= MEANT
+        if !named && find_ci(f.q, o.words, 0u64) != .Some(0u64) && find_ci(", ${f.q}", o.words, 0u64) is .None { continue }
+        let all = eq_ci(f.q, s.tongue.word(title)) || eq_ci(f.q, title) || find_ci(", ${f.q},", ", ${o.words},", 0u64) is .Some(_)
+        if o.whole && !f.q.contains(" ") && !eq_ci(f.q, s.tongue.word(title)) { continue }
+        add(mut out, ResultItem { kind: .Command, title, note: "Bloodcast Settings", payload: "sliders", action: .OpenPage(o.page), score: if o.whole && !all { BEGUN_SETTING_SCORE } else { OWN_SETTING_SCORE }, section: "Commands" })
+    }
+}
+
+/// Add the page of the system and the apps that `asked` names.
+fn add_meant(mut out: Vec<ResultItem>, s: State, asked: str) {
+    add_meant_pages(mut out, s, asked)
+    add_named_apps(mut out, s, app_in(asked))
+}
+
+/// Add the page of the system that `asked` names. Where there are only settings of Bloodcast it comes behind them: `change language`
+/// may mean either.
+fn add_meant_pages(mut out: Vec<ResultItem>, s: State, asked: str) {
+    add_pages(mut out, s, page_in(asked, false))
+    let name = page_in(asked, true)
+    if name.len() == 0u64 || out.len() == 0u64 || !s.prefs.panes || !out.all(|r| r.action is .OpenPage(_)) { return }
+    let pages: Vec<ResultItem> = []
+    add_settings(mut pages, s, search_for(s, name.replace(" and ", " & ")))
+    for p in pages { if !s.hidden.contains(p.key) { add(mut out, ResultItem { score: OWN_SETTING_SCORE - 1, ..p.clone() }) } }
+}
+
+/// Add the apps and pages that `asked` may mean just as well, where only settings of Bloodcast were found. Gives the words that found them.
+/// They stay behind a setting that is found by one word of several.
+fn add_besides(mut out: Vec<ResultItem>, s: State, asked: str) -> Option<Search> {
+    if out.len() == 0u64 || !out.all(|r| r.action is .OpenPage(_)) || page_in(asked, true).len() > 0u64 { return .None }
+    let most = if OWN_SETTINGS.any(|o| o.whole && out.any(|r| r.title == o.title)) { 1000 } else { OWN_SETTING_SCORE - 1 }
+    let more: Vec<ResultItem> = []
+    let named = add_told(mut more, s, asked)
+    let f = search_for(s, asked)
+    f.guess = true
+    add_apps(mut more, s, f, false)
+    if out.all(|r| r.score == BEGUN_SETTING_SCORE) { if begun_in_speech(s, s.query.trim()) is .Some(name) { add_in_english(mut more, s, name) } }
+    for m in more { if (m.kind is .Setting || (m.kind is .App && m.score > CALLED)) && !s.hidden.contains(m.key) && !out.any(|r| r.key == m.key) { add(mut out, ResultItem { score: std.num.min<i64>(m.score, most), ..m.clone() }) } }
+    named
+}
+
+/// Add what a question about the computer or Bloodcast is after, such as `how do i change the shortcut`. Nothing that acts at
+/// once: who asks how to sleep wants to read about it.
+fn add_questioned(mut out: Vec<ResultItem>, s: State, bare: str) {
+    let f = search_for(s, bare)
+    add_all(mut out, s, f, false)
+    let long = bare.contains(" ")
+    out.retain(|r| r.score >= SCATTERED && (r.kind is .Setting || (r.kind is .App && long) || r.confirm || (r.kind is .Command && !(r.action is .RunShell(_)))))
+    add_pages(mut out, s, page_in(bare, true))
+}

@@ -1,0 +1,70 @@
+/// When the astronomical seasons begin: spring, summer, autumn and winter.
+namespace bloodcast
+
+/// The 24 periodic terms of the equinox and solstice times, as Meeus gives them: amplitude, phase, speed.
+priv const TERMS: str = "485 324.96 1934.136;203 337.23 32964.467;199 342.08 20.186;182 27.85 445267.112;156 73.14 45036.886;136 171.52 22518.443;77 222.54 65928.934;74 296.72 3034.906;70 243.58 9037.513;58 119.81 33718.147;52 297.17 150.678;50 21.02 2281.226;45 247.54 29929.562;44 325.15 31555.956;29 60.93 4443.417;18 155.12 67555.328;17 288.79 4562.452;16 198.04 62894.029;14 199.76 31436.921;12 95.39 14577.848;12 287.11 31931.756;12 320.81 34777.259;9 227.73 1222.114;8 15.45 16859.074"
+
+priv fn season_jde(year: i64, which: u64) -> Option<f64> {
+    let y = (year.to_f64() - 2000.0) / 1000.0
+    let y2 = y * y
+    let y3 = y2 * y
+    let y4 = y2 * y2
+    let j0 = match which {
+        0u64 => 2451623.80984 + 365242.37404 * y + 0.05169 * y2 - 0.00411 * y3 - 0.00057 * y4
+        1u64 => 2451716.56767 + 365241.62603 * y + 0.00325 * y2 + 0.00888 * y3 - 0.00030 * y4
+        2u64 => 2451810.21715 + 365242.01767 * y - 0.11575 * y2 + 0.00337 * y3 + 0.00078 * y4
+        _ => 2451900.05952 + 365242.74049 * y - 0.06223 * y2 - 0.00823 * y3 + 0.00032 * y4
+    }
+    let t = (j0 - 2451545.0) / 36525.0
+    let w = (35999.373 * t - 2.47) * std.f64.PI / 180.0
+    let dl = 1.0 + 0.0334 * std.f64.cos(w) + 0.0007 * std.f64.cos(2.0 * w)
+    let sum = 0.0
+    for line in TERMS.split(";") {
+        let p = line.split(" ")
+        let a = std.num.parse_f64(p[0u64]) ?? return .None
+        let b = std.num.parse_f64(p[1u64]) ?? return .None
+        let c = std.num.parse_f64(p[2u64]) ?? return .None
+        sum += a * std.f64.cos((b + c * t) * std.f64.PI / 180.0)
+    }
+    .Some(j0 + 0.00001 * sum / dl)
+}
+
+/// The local day on which season `which` (0 spring, 1 summer, 2 autumn, 3 winter) begins in `year`.
+pub fn season_day(which: u64, year: i64, m: Moment) -> Option<i64> {
+    if year < 1000 || year > 3000 { return .None }
+    let jde = season_jde(year, which)?
+    // Dynamical time is about 69 seconds ahead of UTC in these years.
+    let at = ((jde - 2440587.5) * 86400.0 - 69.2).to_i64()
+    .Some(day_at(at, m))
+}
+
+/// Read a season, with its year and a word such as `begin`: `first day of spring 2027`.
+pub fn Reader.season(mut r: Reader, m: Moment, lean: Lean, near: i64) -> Option<Day> {
+    let start = r.at
+    let _ = r.any("first day of|start of|beginning of")
+    let _ = r.phrase("the")
+    let which: u64 = if r.any("spring|springtime") { 0u64 } else if r.any("summer|summertime") { 1u64 } else if r.any("autumn|fall") { 2u64 } else if r.any("winter|wintertime") { 3u64 } else { r.at = start; return .None }
+    let _ = r.any("begin|begins|start|starts")
+    let year = r.said_year()
+    if !r.done() { r.at = start; return .None }
+    let day = if year is .Some(y) { season_day(which, y, m).map { move d => Day { day: d, sure: true } } } else { nearest_year(near, lean) { y => season_day(which, y, m) }.map { move d => Day { day: d } } }
+    if day is .None { r.at = start }
+    day
+}
+
+/// The next beginning of each season, for `when do the seasons begin`.
+pub fn seasons_answer(mut r: Reader, m: Moment) -> Option<Answer> {
+    let start = r.at
+    if !r.any("when do the seasons begin|when do the seasons start|when do seasons begin|when do seasons start|when are the seasons|when does the season begin|when does the season start") { return .None }
+    let year = r.said_year()
+    if !r.done() { r.at = start; return .None }
+    let today = local_day(m)
+    let c = civil(today)
+    let y = year ?? (if season_day(0u64, c.year, m) is .Some(s) && s >= today { c.year } else { c.year + 1 })
+    let days: Vec<str> = []
+    for i in 0..4u64 {
+        let d = season_day(i, y, m)?
+        days.push(short_day(d, m))
+    }
+    .Some(Answer { text: std.text.join(days, ", "), note: "$y" })
+}

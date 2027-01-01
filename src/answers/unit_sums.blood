@@ -1,0 +1,514 @@
+/// Reckoning with amounts: `3 m x 4 m x 20 cm`, `12 m2 / 3 m`, `20 kN/m2 * 6 m`, `10 cm + 5%`. Each family of units has its powers of
+/// meter, kilogram, second and the like. Products add them up, and what comes out is shown in the unit that fits what was typed.
+namespace bloodcast
+
+@derive(Copy, Eq)
+priv struct Dimension {
+    length: i64 = 0
+    mass: i64 = 0
+    time: i64 = 0
+    data: i64 = 0
+    angle: i64 = 0
+    dots: i64 = 0
+    charge: i64 = 0
+}
+
+/// What a family is made of, how many meters, kilograms and seconds its base unit has, and the units its amounts are shown in: put
+/// together from what was typed, or else the largest that leaves something before the point, for whoever types metric units and
+/// for all others.
+priv struct Measure {
+    family: str
+    of: Dimension
+    base: f64 = 1.0
+    /// L is the length that was typed, and so on with area M(ass), F(orce), T(ime), V(olume), D(ata) and P(ower).
+    made: str = ""
+    metric: str
+    other: str = ""
+}
+
+priv fn kinds() -> Vec<Measure> {
+    [
+        Measure { family: "length", of: Dimension { length: 1 }, made: "L", metric: "mm|cm|m|km", other: "in|ft|mi" }
+        Measure { family: "area", of: Dimension { length: 2 }, made: "L²", metric: "mm²|cm²|m²|ha|km²", other: "in²|ft²|ac|mi²" }
+        Measure { family: "volume", of: Dimension { length: 3 }, base: 0.001, made: "V|L³", metric: "mL|L|m³", other: "fl oz|gal" }
+        Measure { family: "mass", of: Dimension { mass: 1 }, base: 0.001, made: "M", metric: "mg|g|kg|t", other: "oz|lb" }
+        Measure { family: "time", of: Dimension { time: 1 }, metric: "s|min|h|d" }
+        Measure { family: "data", of: Dimension { data: 1 }, made: "D", metric: "B|kB|MB|GB|TB" }
+        Measure { family: "rate", of: Dimension { data: 1, time: -1 }, made: "D/T", metric: "kB/s|MB/s|GB/s" }
+        Measure { family: "speed", of: Dimension { length: 1, time: -1 }, base: 0.2777777777777778, made: "L/T", metric: "km/h", other: "mph" }
+        Measure { family: "acceleration", of: Dimension { length: 1, time: -2 }, made: "L/T²", metric: "m/s²", other: "ft/s²" }
+        Measure { family: "flow", of: Dimension { length: 3, time: -1 }, base: 0.0002777777777777778, made: "V/T|L³/T", metric: "L/h|L/min|m³/h", other: "gpm" }
+        Measure { family: "density", of: Dimension { mass: 1, length: -3 }, made: "M/V|M/L³", metric: "kg/m³", other: "lb/ft³" }
+        Measure { family: "surface", of: Dimension { mass: 1, length: -2 }, made: "M/L²", metric: "g/m²|kg/m²", other: "lb/ft²" }
+        Measure { family: "line", of: Dimension { mass: 1, length: -1 }, made: "M/L", metric: "g/m|kg/m", other: "lb/ft" }
+        Measure { family: "force", of: Dimension { mass: 1, length: 1, time: -2 }, made: "F", metric: "N|kN|MN", other: "lbf" }
+        Measure { family: "pressure", of: Dimension { mass: 1, length: -1, time: -2 }, made: "F/L²", metric: "Pa|kPa|MPa", other: "psi" }
+        Measure { family: "load", of: Dimension { mass: 1, time: -2 }, made: "F/L", metric: "N/m|kN/m", other: "plf" }
+        Measure { family: "weight", of: Dimension { mass: 1, length: -2, time: -2 }, made: "F/L³", metric: "N/m³|kN/m³", other: "pcf" }
+        Measure { family: "moment", of: Dimension { mass: 1, length: 2, time: -2 }, made: "FL", metric: "Nm|kNm|MNm", other: "ft lb" }
+        Measure { family: "energy", of: Dimension { mass: 1, length: 2, time: -2 }, made: "Ph", metric: "J|kJ|MJ", other: "BTU" }
+        Measure { family: "power", of: Dimension { mass: 1, length: 2, time: -3 }, made: "P", metric: "W|kW|MW", other: "hp" }
+        Measure { family: "frequency", of: Dimension { time: -1 }, metric: "Hz|kHz|MHz|GHz" }
+        Measure { family: "angle", of: Dimension { angle: 1 }, metric: "°" }
+        Measure { family: "css", of: Dimension { dots: 1 }, metric: "px" }
+        Measure { family: "charge", of: Dimension { charge: 1 }, metric: "mAh|Ah" }
+    ]
+}
+
+/// The powers of `a` with those of `b`, `times` over: once for a product, and -1 times for a quotient.
+priv fn combined(a: Dimension, b: Dimension, times: i64) -> Dimension {
+    Dimension { length: a.length + times * b.length, mass: a.mass + times * b.mass, time: a.time + times * b.time, data: a.data + times * b.data, angle: a.angle + times * b.angle, dots: a.dots + times * b.dots, charge: a.charge + times * b.charge }
+}
+
+/// A step on the way: a plain number, a percentage, or an amount.
+@derive(Copy)
+priv struct Term {
+    /// In meters, kilograms, seconds and so on.
+    value: f64
+    size: f64
+    kind: TermKind
+    of: Dimension = Dimension {}
+    /// The unit it is shown in, as long as nothing made another kind of amount of it.
+    unit: Option<u64> = .None
+}
+
+@derive(Copy, Eq)
+priv enum TermKind { Number, Percent, Amount }
+
+/// Reads such a sum.
+priv struct Terms {
+    all: Vec<Unit>
+    kinds: Vec<Measure>
+    text: str
+    /// The family that a name is in when it could be in several: 8 oz are a weight, but not beside cups.
+    first: str = ""
+    /// Whether a number may be for each of something: 12 for 1 kg, where money was taken out.
+    per: bool = false
+    at: u64 = 0
+    /// Something was multiplied, divided or changed by a percentage.
+    scaled: bool = false
+    summed: bool = false
+    depth: u64 = 0
+    used: Vec<u64> = []
+    /// The families that names in it could be in.
+    met: Vec<str> = []
+}
+
+priv fn Terms.skip(mut r: Terms) { while r.at < r.text.len() && is_space(r.text.byte(r.at)) { r.at += 1 } }
+
+/// Go past `sign` when it is next.
+priv fn Terms.takes(mut r: Terms, sign: str) -> bool {
+    r.skip()
+    let end = r.at + sign.len()
+    if end > r.text.len() || !r.text.is_char_boundary(end) || !eq_ci(r.text[r.at..end], sign) { return false }
+    // A word ends where it ends.
+    if is_alpha(sign.byte(0u64)) && end < r.text.len() && is_letter(r.text.byte(end)) { return false }
+    r.at = end
+    true
+}
+
+priv fn Terms.kind(r: Terms, family: str) -> Option<u64> { r.kinds.find_index(|k| k.family == family) }
+
+/// The families whose units fit best at `at` and can be reckoned with. Twice as warm is not twice the degrees.
+priv fn Terms.families(mut r: Terms, at: u64) -> Vec<str> {
+    let known = [f.clone() for f in families_at(r.all, r.text, at) if r.kind(f.0) is .Some(_)]
+    let found = [f.0.clone() for f in known if f.1 == known[0].1]
+    for f in found { if !r.met.contains(f) { r.met.push(f.clone()) } }
+    let out: Vec<str> = if found.contains(r.first) { [r.first.clone()] } else { [] }
+    for f in found { if f != r.first { out.push(f.clone()) } }
+    out
+}
+
+/// Where the number at `from` ends. A fraction such as `3/4` is one when a unit or a `%` follows it.
+priv fn Terms.number(r: Terms, from: u64) -> u64 {
+    let end = figures_end(r.text, from)
+    if end == from || end >= r.text.len() || r.text.byte(end) != 47u8 { return end }
+    let whole = digits_end(r.text, end + 1u64)
+    let unit = whole
+    while unit < r.text.len() && is_space(r.text.byte(unit)) { unit += 1 }
+    let percent = unit < r.text.len() && r.text.byte(unit) == 37u8 && part_end(r.text, from) is .Some(_)
+    if whole > end + 1u64 && (percent || families_at(r.all, r.text, unit).len() > 0u64) { whole } else { end }
+}
+
+/// `t` for each of a unit: the `/m2` of `80 W/m2`.
+priv fn Terms.each(mut r: Terms, t: Term) -> Term {
+    let out = t
+    loop {
+        let back = r.at
+        if !(r.takes("/") || r.takes("per")) { return out }
+        r.skip()
+        let families = r.families(r.at)
+        let .Some((unit, end)) = unit_at(r.all, if families.len() > 0u64 { families[0].clone() } else { "" }, r.text, r.at) else {
+            r.at = back
+            return out
+        }
+        r.at = end
+        r.used.push(unit)
+        let k = r.kind(r.all[unit].family) ?? 0u64
+        let one = r.all[unit].factor * r.kinds[k].base
+        out = Term { value: out.value / one, size: out.size / one, kind: .Amount, of: combined(out.of, r.kinds[k].of, -1), unit: .None }
+    }
+}
+
+/// The amount in `family` whose number is at `from` and whose first unit is at `unit`. Feet go on in inches.
+priv fn Terms.amount(mut r: Terms, family: str, from: u64, unit: u64) -> Option<Term> {
+    let end = (unit_at(r.all, family, r.text, unit)?).1
+    loop {
+        let next = end
+        while next < r.text.len() && is_space(r.text.byte(next)) { next += 1 }
+        let more = r.number(next)
+        if more == next { break }
+        end = more
+        while more < r.text.len() && is_space(r.text.byte(more)) { more += 1 }
+        let .Some(part) = unit_at(r.all, family, r.text, more) else { break }
+        end = part.1
+    }
+    let q = quantity(r.all, family, r.text[from..end])?
+    let k = r.kind(family)?
+    r.at = end
+    r.used.push(q.unit)
+    .Some(Term { value: q.value * r.kinds[k].base, size: q.size * r.kinds[k].base, kind: .Amount, of: r.kinds[k].of, unit: .Some(q.unit) })
+}
+
+/// `t` with the power behind its parenthesis: `(1.75 m)^2`.
+priv fn Terms.raised(mut r: Terms, t: Term) -> Term {
+    let squared = r.takes("²") || r.takes("^2")
+    if !squared && !(r.takes("³") || r.takes("^3")) { return t }
+    r.scaled = true
+    if squared { times(t, t) } else { times(times(t, t), t) }
+}
+
+/// A number, a percentage, an amount such as `5 ft 11`, or a sum in parentheses.
+priv fn Terms.one(mut r: Terms) -> Option<Term> {
+    if r.takes("(") {
+        r.depth += 1
+        if r.depth > 8u64 { return .None }
+        let inner = r.sum()?
+        r.depth -= 1
+        if !r.takes(")") { return .None }
+        inner = r.raised(inner)
+        r.skip()
+        if !(inner.kind is .Number) { return .Some(inner) }
+        let families = r.families(r.at)
+        if families.len() == 0u64 { return .Some(inner) }
+        let (unit, end) = unit_at(r.all, families[0], r.text, r.at)?
+        let k = r.kind(families[0])?
+        r.at = end
+        r.scaled = true
+        r.used.push(unit)
+        let one = r.all[unit].factor * r.kinds[k].base
+        return .Some(r.each(Term { value: inner.value * one, size: inner.size * one, kind: .Amount, of: r.kinds[k].of, unit: .Some(unit) }))
+    }
+    let minus = r.takes("-")
+    r.skip()
+    let from = r.at
+    let end = r.number(from)
+    if end == from { return .None }
+    let .Ok(v) = try evaluate(r.text[from..end]) else { return .None }
+    let sign: f64 = if minus { -1.0 } else { 1.0 }
+    r.at = end
+    if r.takes("%") { return .Some(Term { value: sign * v / 100.0, size: v / 100.0, kind: .Percent }) }
+    let (many, unit) = many_at(r.text, end)
+    while unit < r.text.len() && is_space(r.text.byte(unit)) { unit += 1 }
+    for family in r.families(unit) { if r.amount(family, from, unit) is .Some(t) { return .Some(r.each(Term { value: sign * t.value, ..t })) } }
+    r.at = if many == 1.0 { end } else { unit }
+    let t = Term { value: sign * v * many, size: v * many, kind: .Number }
+    .Some(if r.per { r.each(t) } else { t })
+}
+
+priv fn Terms.product(mut r: Terms) -> Option<Term> {
+    let a = r.one()?
+    loop {
+        let divides = r.takes("/")
+        // 20% of 5 km, 3/4 of 2 km
+        let of = !divides && (a.kind is .Percent || (a.kind is .Number && a.value != std.f64.trunc(a.value))) && r.takes("of")
+        let by = !divides && !of && (r.takes("x") || r.takes("by"))
+        let lasts = !divides && !of && !by && r.takes("for")
+        if !divides && !of && !by && !lasts && !r.takes("*") { return .Some(a) }
+        r.scaled = true
+        let b = r.one()?
+        if by && !may_times(a, b, r.met.contains("length")) { return .None }
+        // 50 km/h for 3 h
+        if lasts && !(a.kind is .Amount && a.of.time < 0 && b.of == Dimension { time: 1 }) { return .None }
+        a = if divides { quotient(a, b, r.per)? } else { times(a, b) }
+    }
+}
+
+/// Whether an `x` stands for a sign between the two. `3 m x 2` can be a room whose other side has no unit, and `iPhone 5 x 2` is a name.
+/// With `far`, an m was read that may be a meter.
+priv fn may_times(a: Term, b: Term, far: bool) -> bool {
+    if a.kind is .Amount && b.kind is .Amount { return true }
+    if a.kind is .Percent || b.kind is .Percent { return false }
+    let amount = if a.kind is .Amount { a } else { b }
+    !(amount.kind is .Amount) || (amount.unit is .Some(_) && amount.of != Dimension { length: 1 } && !(far && amount.of == Dimension { time: 1 }))
+}
+
+priv fn times(a: Term, b: Term) -> Term {
+    let value = a.value * b.value
+    let size = a.size * b.size
+    if a.kind is .Amount && b.kind is .Amount { return whole_of(Term { value, size, kind: .Amount, of: combined(a.of, b.of, 1) }) }
+    let main = if b.kind is .Amount || (a.kind is .Percent && !(b.kind is .Percent)) { b } else { a }
+    Term { value, size, ..main }
+}
+
+/// `per` is for sums of money, where 12 / 4 kg is a price.
+priv fn quotient(a: Term, b: Term, per: bool) -> Option<Term> {
+    if b.value == 0.0 || (b.kind is .Amount && !(a.kind is .Amount) && !per) { return .None }
+    let value = a.value / b.value
+    let size = a.size / std.f64.abs(b.value)
+    if !(b.kind is .Amount) { return .Some(Term { value, size, ..a }) }
+    .Some(whole_of(Term { value, size, kind: .Amount, of: combined(a.of, b.of, -1) }))
+}
+
+/// Twelve meters by sixty centimeters are twenty, and no amount.
+priv fn whole_of(t: Term) -> Term { if t.of == (Dimension {}) { Term { kind: .Number, ..t } } else { t } }
+
+priv fn Terms.sum(mut r: Terms) -> Option<Term> {
+    let a = r.product()?
+    loop {
+        let plus = r.takes("+")
+        if !plus && !r.takes("-") { return .Some(a) }
+        r.summed = true
+        let b = r.product()?
+        let sign: f64 = if plus { 1.0 } else { -1.0 }
+        if b.kind is .Percent && !(a.kind is .Percent) {
+            r.scaled = true
+            a = Term { value: a.value * (1.0 + sign * b.value), size: a.size * (1.0 + b.size), ..a }
+        } else if a.kind == b.kind && a.of == b.of && !(r.differs(a, b)) { a = Term { value: a.value + sign * b.value, size: std.f64.max(a.size, b.size), ..a } } else { return .None }
+    }
+}
+
+/// A moment and an energy are both newtons times meters, and still no sum.
+priv fn Terms.differs(r: Terms, a: Term, b: Term) -> bool {
+    let .Some(x) = a.unit else { return false }
+    let .Some(y) = b.unit else { return false }
+    r.all[x].family != r.all[y].family
+}
+
+priv fn may_have_unit(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 34u8 || b == 39u8 || (is_letter(b) && b != 120u8 && b != 88u8) { return true }
+    }
+    false
+}
+
+/// What `text` comes to when all of it is a sum with units in it, and of the dimension that is wanted.
+priv fn reckon(text: str, per: bool, want: Option<Dimension>) -> Option<(Terms, Term)> {
+    if text.len() > 120u64 || !may_have_unit(text) { return .None }
+    let r = Terms { all: units(), kinds: kinds(), text: worded_signs(text), per }
+    let turn: u64 = 0
+    loop {
+        r.first = if turn == 0u64 { "" } else { r.met[turn - 1u64].clone() }
+        r.at = 0
+        r.depth = 0
+        r.scaled = false
+        r.summed = false
+        r.used = []
+        if r.sum() is .Some(t) {
+            r.skip()
+            let fits = if want is .Some(d) { t.of == d } else { t.kind is .Number || r.shown_in(t) is .Some(_) || r.fuel(t) is .Some(_) }
+            if r.at == r.text.len() && r.used.len() > 0u64 && !(t.kind is .Percent) && std.f64.is_finite(t.value) && fits { return .Some((r, t)) }
+        }
+        if turn >= r.met.len() || turn > 6u64 { return .None }
+        turn += 1
+    }
+}
+
+/// The parts of a unit's name: kN/m² is a kilonewton and two meters.
+priv fn Terms.parts(r: Terms, unit: u64) -> Vec<(str, str, u64)> {
+    let out: Vec<(str, str, u64)> = []
+    for part in r.all[unit].names[0].split("/") {
+        let bare = part.replace("²", "").replace("³", "")
+        let power: u64 = if part.contains("³") { 3u64 } else if part.contains("²") { 2u64 } else { 1u64 }
+        for u in r.all {
+            if !among(u.family, "length|mass|force|time|volume|data|power") { continue }
+            if u.names[0] == part { out.push((u.family.clone(), part.clone(), 1u64)) } else if u.names[0] == bare && u.family == "length" { out.push((u.family.clone(), bare.clone(), power)) }
+        }
+    }
+    out
+}
+
+/// The unit of `family` that was typed most, and of several the first.
+priv fn Terms.typed(r: Terms, family: str) -> str {
+    let seen: Vec<(str, u64)> = []
+    for u in r.used {
+        for p in r.parts(u) {
+            if p.0 != family { continue }
+            if seen.find_index(|s| s.0 == p.1) is .Some(i) { seen[i].1 += p.2 } else { seen.push((p.1.clone(), p.2)) }
+        }
+    }
+    let best: u64 = 0
+    for i in 0..seen.len() { if seen[i].1 > seen[best].1 { best = i } }
+    if seen.len() == 0u64 { "" } else { seen[best].0.clone() }
+}
+
+/// `F/L²` with the units that were typed, or `""` when one of them was not.
+priv fn Terms.made(r: Terms, pattern: str) -> str {
+    let out = ""
+    for c in pattern.chars() {
+        let family = match c {
+            76u32 => "length"
+            77u32 => "mass"
+            70u32 => "force"
+            84u32 => "time"
+            86u32 => "volume"
+            68u32 => "data"
+            80u32 => "power"
+            _ => ""
+        }
+        if family.len() == 0u64 {
+            std.text.push_scalar(mut out, c)
+            continue
+        }
+        let name = r.typed(family)
+        if name.len() == 0u64 { return "" }
+        out.push(name)
+    }
+    out
+}
+
+priv const NOT_METRIC: str = "in|ft|yd|mi|in²|ft²|yd²|ac|mi²|in³|ft³|yd³|oz|lb|st|gal|fl oz|mph|ft/s|lbf|kip|psi|ksi|psf|gpm|cfm|cfs|BTU|BTU/h|hp|ft lb|in lb|lb/ft³|lb/ft²|lb/ft|plf|pcf"
+
+/// The unit that `t` is shown in: its own, the one that what was typed makes, or one of a size that fits.
+priv fn Terms.shown_in(r: Terms, t: Term) -> Option<u64> {
+    if !(t.kind is .Amount) { return .None }
+    if t.unit is .Some(u) { return .Some(u) }
+    let names = [r.all[u].names[0].clone() for u in r.used]
+    // Turns a minute are no angle a second, which a power would need.
+    if t.of.mass != 0 && names.contains("rpm") { return .None }
+    let bends = r.typed("force").len() > 0u64 || r.used.any(|u| among(r.all[u].family, "moment|load|weight"))
+    let other = names.any(|n| NOT_METRIC.split("|").contains(n))
+    for k in r.kinds {
+        if k.of != t.of || (k.family == "moment" && !bends) || (k.family == "energy" && bends) { continue }
+        let v = std.f64.abs(t.value / k.base)
+        for pattern in k.made.split("|") {
+            let name = r.made(pattern)
+            // Watts for some seconds are joules.
+            if name.len() == 0u64 || (k.family == "energy" && r.typed("time") == "s") { continue }
+            let i = for at in named(r.all, name) { if r.all[at].family == k.family { break at } } else { continue }
+            if v == 0.0 || (v / r.all[i].factor >= 1.0e-6 && v / r.all[i].factor < 1.0e10) { return .Some(i) }
+        }
+        let best: Option<u64> = .None
+        for name in (if other && k.other.len() > 0u64 { k.other.clone() } else { k.metric.clone() }).split("|") {
+            let .Some(i) = r.all.find_index(|u| u.family == k.family && u.names[0] == name) else { continue }
+            if best is .None || v / r.all[i].factor >= 0.9999999999 { best = .Some(i) }
+        }
+        return best
+    }
+    .None
+}
+
+/// `t` in the unit `to`, of a family with the same dimension.
+priv fn Terms.told(r: Terms, t: Term, to: u64) -> Option<Answer> {
+    let base = r.kinds[r.kind(r.all[to].family)?].base
+    converted(r.all, Quantity { value: t.value / base, size: t.size / base, unit: to, parts: 1u64, signed: false }, to)
+}
+
+/// How much fuel a way takes: `45 l / 600 km`, `300 miles / 10 gal`.
+priv fn Terms.fuel(r: Terms, t: Term) -> Option<Answer> {
+    let far = r.typed("length")
+    let much = r.typed("volume")
+    if !among(far, "km|mi") || !among(much, "L|gal|UK gal") || r.used.len() != 2u64 || t.value <= 0.0 { return .None }
+    let used = if t.of == (Dimension { length: 2 }) { t.value } else if t.of == (Dimension { length: -2 }) { 1.0 / t.value } else { return .None }
+    let name = if far == "mi" { if much == "UK gal" { "UK mpg" } else { "mpg" } } else if t.of.length < 0 { "km/L" } else { "L/100 km" }
+    let to = r.all.find_index(|u| u.names[0] == name)?
+    let v = used * 1.0e8
+    converted(r.all, Quantity { value: v, size: v, unit: to, parts: 1u64, signed: false }, to)
+}
+
+priv fn number_told(v: f64) -> Answer {
+    let text = format_value(tidy(v))
+    let shown = grouped(text)
+    Answer { text: shown.clone(), copy: if shown == text { "" } else { text } }
+}
+
+/// The sides of `10x15 cm`, `3.5 x 4.2 m` or `3 m by 4 m`, each with its unit.
+priv fn sides(text: str) -> Option<Vec<str>> {
+    let parts: Vec<str> = [p.trim() for p in text.replace("X", "x").replace(" by ", "x").split("x")]
+    let n = parts.len()
+    if n < 2u64 || n > 3u64 || text.len() > 60u64 || !digit_at(text, 0u64) { return .None }
+    let all = units()
+    let last = quantity(all, "length", parts[n - 1u64])?
+    if last.parts > 2u64 || last.signed || !digit_at(parts[n - 1u64], 0u64) { return .None }
+    let bare: u64 = 0
+    for i in 0..n - 1u64 {
+        if is_plain_number(parts[i]) {
+            parts[i] = "${parts[i]} ${all[last.unit].names[0]}"
+            bare += 1
+        } else if quantity(all, "length", parts[i]) is .None { return .None }
+    }
+    if bare == 0u64 || bare == n - 1u64 { .Some(parts) } else { .None }
+}
+
+/// Whether the first number may say how many there are: `4 x 100 m` is a race, `4 x 6 m` a room.
+priv fn may_count(q: str, each: Vec<str>) -> bool {
+    if each.len() != 2u64 || q.starts_with(each[0]) { return false }
+    let all = units()
+    let .Some(a) = quantity(all, "length", each[0]) else { return false }
+    let .Some(b) = quantity(all, "length", each[1]) else { return false }
+    b.value > a.value * 10.0
+}
+
+/// `3.5 m * 2`, `120 cm / 4`, `10 cm + 5%`, `20% of 350 m2`, `5 km + 300 m` and `3.5 m x 4.2 m`.
+priv fn scale(q: str) -> Option<Answer> {
+    if !(digit_at(q, 0u64) || ["(", "-", ".", "half ", "a "].any(|c| q.starts_with(c))) || !can_reckon(q) { return .None }
+    let text = q.clone()
+    if sides(q) is .Some(each) { if !may_count(q, each) { text = std.text.join(each, " x ") } }
+    let (r, t) = reckon(text, false, .None)?
+    if t.kind is .Number { return if r.scaled { .Some(number_told(t.value)) } else { .None } }
+    let fuel = r.fuel(t)
+    if fuel is .Some(_) { return fuel }
+    let to = r.shown_in(t)?
+    // How long a download takes is told by `over_time`.
+    if r.all[to].family == "time" && r.typed("data").len() > 0u64 { return .None }
+    // Times are added up as such, see `lengths`.
+    if !r.scaled && (!r.summed || r.all[to].family == "time") { return .None }
+    r.told(t, to)
+}
+
+priv fn can_reckon(q: str) -> bool { ["*", "/", "%", "(", "x", "X", "+", "-"].any(|c| q.contains(c)) || [" by ", " times ", " plus ", " minus ", " of ", " for ", " per "].any(|w| find_ci(w, q, 0u64) is .Some(_)) }
+
+/// The same in the unit that is asked for: `3 m x 4 m` in ft2, `20% of 5 km` in m, `0.5 m / 10 m` in %.
+priv fn scaled_to(q: str, unit: str) -> Option<Answer> {
+    if !can_reckon(q) { return .None }
+    if among(unit, "%|percent") {
+        let (r, t) = reckon(q, false, .Some(Dimension {}))?
+        return if r.scaled { percent_answer(t.value, "") } else { .None }
+    }
+    let all = units()
+    let each = sides(q)
+    let text = if each is .Some(s) { std.text.join(s, " x ") } else { q.clone() }
+    for to in named(all, unit) {
+        if all[to].family == "length" { if each is .Some(s) { return sides_told(all, s, to) } }
+        if all[to].family == "fuel" {
+            let .Some((r, t)) = reckon(q, false, .None) else { continue }
+            let .Some(own) = r.fuel(t) else { continue }
+            return pair(all, own.text, unit)
+        }
+        let .Some(k) = kinds().find_index(|k| k.family == all[to].family) else { continue }
+        let want = kinds()[k].of
+        if reckon(text, false, .Some(want)) is .Some((r, t)) { return if r.scaled || r.summed { r.told(t, to) } else { .None } }
+        // Kilograms on a square meter are a weight too.
+        let .Some((r, t)) = reckon(text, false, .None) else { continue }
+        let .Some(own) = r.shown_in(t) else { continue }
+        let .Some(plain) = r.told(t, own) else { continue }
+        if quantity(all, all[to].family, if plain.copy.len() > 0u64 { plain.copy } else { plain.text }) is .Some(amount) { return converted(all, amount, to) }
+    }
+    .None
+}
+
+priv fn sides_told(all: Vec<Unit>, each: Vec<str>, to: u64) -> Option<Answer> {
+    let shown: Vec<str> = []
+    for side in each { shown.push(format_value(rounded_to(quantity(all, "length", side)?.value / all[to].factor))) }
+    .Some(Answer { text: "${std.text.join(shown, " × ")} ${all[to].names[0]}" })
+}
+
+/// To hundredths, and what is smaller to three digits.
+priv fn rounded_to(v: f64) -> f64 { if std.f64.abs(v) >= 1.0 { std.f64.round(v * 100.0) / 100.0 } else { rounded(v, 100.0) } }
+
+/// What a price for each of something comes to, without its currency: `1.45/l * 50 l`.
+priv fn priced(text: str) -> Option<f64> {
+    let (r, t) = reckon(text, true, .Some(Dimension {}))?
+    if r.scaled { .Some(t.value) } else { .None }
+}

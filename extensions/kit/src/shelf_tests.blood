@@ -1,0 +1,55 @@
+namespace kit
+
+/// A list with so many words, some of them with letters of more than one byte.
+priv fn many(n: u64) -> Vec<(str, str)> { [("wort$i${if i % 7u64 == 0u64 { "ü" } else { "" }}", "Die Bedeutung von $i 漢字\nin zwei Zeilen") for i in 0u64..n] }
+
+test "what is on a shelf is found by how it begins, and the first is the word itself" {
+    provide { std.sys.MemFs } {
+        let all = many(30000u64)
+        all.push(("Älg", "elk\\n"))
+        all.push(("wort1", "a second meaning"))
+        assert put_on_shelf("big", 1000, all) && shelf_made("big") == 1000 && long_of("big.shelf") > 1500000u64
+        for word in ["wort0ü", "wort1", "wort29999", "wort15000", "wort99", "älg", "ÄLG", "wort777ü"] {
+            let got = on_shelf("big", word, 3u64)
+            if got.len() == 0u64 || got[0u64].0 != word.lower() { assert word == "is not there" }
+        }
+        assert on_shelf("big", "Älg", 9u64) == [("älg", "elk\\n")] && on_shelf("big", "wort1", 2u64)[1u64].1 == "a second meaning"
+        assert on_shelf("big", "wort12345", 9u64)[0u64].1 == "Die Bedeutung von 12345 漢字\nin zwei Zeilen"
+        assert on_shelf("big", "wort2999", 99u64).len() == 11u64 && on_shelf("big", "wort", 500u64).len() == 500u64
+        for word in ["a", "zzz", "wort3x", "漢"] { assert on_shelf("big", word, 9u64).len() == 0u64 }
+        assert in_shelf("big", "von 2999 ", 9u64).len() == 9u64 && in_shelf("big", "elk ä", 9u64).len() == 1u64 && in_shelf("big", "nowhere", 9u64).len() == 0u64
+        assert on_shelf("none", "a", 9u64).len() == 0u64 && in_shelf("none", "a", 9u64).len() == 0u64
+    }
+}
+
+priv fn load_words(mut r: Rows, a: Ask) -> bool needs { std.sys.Fs } {
+    let what = Load { name: "words", from: "https://a.example/words", site: "Words", mb: 9, sha256: std.enc.hex_str(std.crypto.sha256("a one\nb two")) }
+    shelf(mut r, a, what, { text => [(l[0u64..1u64].clone(), l[2u64..].clone()) for l in text.lines()] })
+}
+
+test "a list is loaded once, again when it is old, and the old one stays when that fails" {
+    provide { std.sys.MemFs } {
+        let ask = Ask { facts: [("now", "100000000")] }
+        let r = Rows {}
+        assert !load_words(mut r, ask) && r.text == "fetch https://a.example/words\nsave words.new\nmost 9\n"
+        // It did not come, or something else did.
+        ask.came = [.Failed(500)]
+        r = Rows {}
+        assert !load_words(mut r, ask) && r.text.starts_with("nothing Words has a problem")
+        let _ = try std.sys.write_text("words.new", "x other")
+        ask.came = [.Text("words.new")]
+        r = Rows {}
+        assert !load_words(mut r, ask) && r.text.starts_with("nothing Words said something odd")
+        let _ = try std.sys.write_text("words.new", "a one\nb two")
+        r = Rows {}
+        assert load_words(mut r, ask) && r.text == "" && on_shelf("words", "b", 5u64) == [("b", "two")]
+        assert (std.sys.Fs.exists("words.new") ?? true) == false
+        let later = Ask { facts: [("now", "100000100")] }
+        assert load_words(mut r, later) && r.text == ""
+        let much_later = Ask { facts: [("now", "103000000")] }
+        assert !load_words(mut r, much_later) && r.text.starts_with("fetch ")
+        much_later.came = [.Failed(1)]
+        r = Rows {}
+        assert load_words(mut r, much_later) && r.text == "" && on_shelf("words", "a", 5u64) == [("a", "one")]
+    }
+}

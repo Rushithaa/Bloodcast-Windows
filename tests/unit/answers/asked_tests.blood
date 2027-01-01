@@ -1,0 +1,88 @@
+/// Prices without their tax, mixed numbers, paper, print, shapes, slopes, the other Easter and Roman numerals.
+namespace bloodcast
+
+test "a price without the tax that is in it" {
+    assert wrong_replies([("119 - 19% vat", "100 | Tax 19"), ("119 minus 19% vat", "100 | Tax 19"), ("119 less 19% vat", "100 | Tax 19"), ("119 incl 19%", "100 | Tax 19"), ("119 incl. 19% vat", "100 | Tax 19"), ("119 without 19%", "100 | Tax 19"), ("119 excluding 19% vat", "100 | Tax 19"), ("vat 19% in 119", "100 | Tax 19"), ("19% vat in 119", "100 | Tax 19")
+        ("remove 19% vat from 119", "100 | Tax 19"), ("€119 incl 19% vat", "€100 | Tax €19"), ("119 eur - 19% vat", "€100 | Tax €19"), ("119 with 19% vat included", "100 | Tax 19"), ("119 incl 19% tax", "100 | Tax 19"), ("119 includes 19% vat", "100 | Tax 19"), ("119 includes vat 19%", "100 | Tax 19"), ("$$54 including 8% tax", "$$50 | Tax $$4")]) == ""
+    // A tax can come out of what is earned too, and a tip is taken off by nobody.
+    for q in ["100 - 10% tax", "100 - 10% tip", "119 -", "remove 19%"] { assert "$q ${reply_to(q)}" == "$q none" }
+    assert wrong_replies([("119 - 19%", "96.39"), ("119 + 19% vat", "141.61 | Tax 22.61"), ("vat 19% of 100", "19 | Total 119"), ("$$80 less 20% discount", "$$64 | You save $$16"), ("$$100 with 8% tax and 20% tip", "$$128 | Tax $$8 · Tip $$20")]) == ""
+}
+
+test "a share that can be a discount or a tax has both answers" {
+    for (q, want) in [("remove 19% from 119", "96.39, If 19% is a discount · You save 22.61; 100, If 19% is tax already in the price · Tax 19; "), ("take 20% from $$60", "$$48, If 20% is a discount · You save $$12; $$50, If 20% is tax already in the price · Tax $$10; "), ("deduct 8.25% from 100", "91.75, If 8.25% is a discount · You save 8.25; 92.38, If 8.25% is tax already in the price · Tax 7.62; ")] {
+        let got = ""
+        for a in both_shares(q) { got.push("${a.text}, ${a.note}; ") }
+        assert got == want
+    }
+    // Said clearly, there is one.
+    for q in ["remove 19% vat from 119", "119 - 19%", "remove 19%", "remove 19% from the list", "remove 0% from 5", "remove 100% from 5", "119 incl 19%", "take 2 from 5"] { assert both_shares(q).len() == 0u64 }
+    let s = State {}
+    update(mut s, .SetQuery("remove 19% from 119"))
+    assert s.results[0u64].title == "96.39" && s.results[1u64].title == "100"
+}
+
+test "mixed numbers" {
+    assert wrong_replies([("3 1/2 in to cm", "8.89 cm"), ("3½ in to cm", "8.89 cm"), ("2 3/4 in in mm", "69.85 mm"), ("5 ft 3 1/2 in in cm", "161.29 cm"), ("1 1/2 cups in ml", "354.882 mL"), ("2 1/2 hours in minutes", "150 minutes"), ("3-1/2 in to cm", "8.89 cm"), ("3-1/2\" to cm", "8.89 cm"), ("½ cup in ml", "118.294 mL"), ("3 1/2 in", "8.89 cm"), ("3/4 in in mm", "19.05 mm"), ("3.5 in to cm", "8.89 cm")]) == ""
+    for q in ["3-1/2 kg", "3 4/2 in", "1/2 1/2 in", "2027 1/2/3", "3.1 1/2 in", "12 1/", "1/2"] { assert mixed_numbers(q) == q }
+    assert mixed_numbers("1 1/3 cups é ½") == "1.333333333333 cups é 0.5"
+    assert mixed_numbers("1:50 1/2 m, 1:50 ½ m, 1:12½, 1,050½ ft, 3.1½") == "1:50 1/2 m, 1:50 0.5 m, 1:12.5, 1,050.5 ft, 3.1½"
+}
+
+test "a mixed number is read wherever a decimal one is" {
+    for q in ["# m at 1:50", "# m at 1:50 in mm", "# in at 1:50 to real", "slope #%", "slope #:12", "#° slope in %", "# x 3 in in px at 300 dpi", "#\" 16:9", "# miles at 3 mph", "# GB at 100 Mbps", "# mi in 30 min", "#% tip on $$45", "119 incl #% vat", "#% off $$80", "$$20/h * # hours", "$$3/kg * # kg", "in # hours", "# days ago", "# hours after 14:00", "# h + 20 min", "# is what percent of 6", "# cups flour in grams"] {
+        let want = reply_to(q.replace("#", "1.5"))
+        assert "$q $want" != "$q none"
+        for number in ["1½", "1 1/2"] { assert "$q ${reply_to(q.replace("#", number))}" == "$q $want" }
+    }
+    assert reply_to("1 1/2 to decimal") == "1.5"
+}
+
+test "sheets of paper" {
+    assert wrong_replies([("a4 size", "210 × 297 mm | 8.27 × 11.69 in"), ("a4", "210 × 297 mm | 8.27 × 11.69 in"), ("a3 in mm", "297 × 420 mm | 11.69 × 16.54 in"), ("a4 in inches", "8.27 × 11.69 in | 210 × 297 mm"), ("a4 landscape size", "297 × 210 mm | 11.69 × 8.27 in"), ("a4 size landscape", "297 × 210 mm | 11.69 × 8.27 in"), ("a4 landscape area", "0.06237 m²"), ("letter size", "8.5 × 11 in | 215.9 × 279.4 mm"), ("legal paper", "8.5 × 14 in | 215.9 × 355.6 mm"), ("tabloid size", "11 × 17 in | 279.4 × 431.8 mm")
+        ("size of a0", "841 × 1189 mm | 33.11 × 46.81 in"), ("a6 paper", "105 × 148 mm | 4.13 × 5.83 in"), ("b5 size", "176 × 250 mm | 6.93 × 9.84 in"), ("c5 size", "162 × 229 mm | 6.38 × 9.02 in"), ("A10 size", "26 × 37 mm | 1.02 × 1.46 in"), ("a4 in cm", "21 × 29.7 cm | 8.27 × 11.69 in")]) == ""
+    for q in ["letter", "legal", "a", "a11 size", "a44", "size", "letter in word", "d4 size", "a4 paper.pdf", "ledger", "a4 to b5"] { assert "$q ${reply_to(q)}" == "$q none" }
+    assert answer("a4", in_bucharest()) is .None
+}
+
+test "pixels at the resolution of a print" {
+    assert wrong_replies([("210mm in px at 300 dpi", "2480 px"), ("300 dpi 10 cm in px", "1181 px"), ("10 x 15 cm at 300 dpi", "1181 × 1772 px"), ("a4 in px at 300 dpi", "2480 × 3508 px"), ("a4 at 300dpi", "2480 × 3508 px"), ("2480 px at 300 dpi in mm", "209.97 mm"), ("2480x3508 px at 300 dpi in mm", "209.97 × 297.01 mm"), ("3000 px at 300 dpi", "25.4 cm"), ("3000 px at 300 dpi in in", "10 in")
+        ("4 in in px at 150 ppi", "600 px"), ("4x6 in at 300 dpi", "1200 × 1800 px"), ("100 mm in px", "377.953 px")]) == ""
+    for q in ["300 dpi", "dpi", "at 300 dpi", "mouse 800 dpi", "10 kg at 300 dpi", "10 cm at 0 dpi", "2480 px at 300 dpi in kg", "10 cm in kg at 300 dpi", "1x2x3 cm at 300 dpi", "x cm at 300 dpi"] { assert printed_dots(q) is .None }
+}
+
+test "the shape of a picture" {
+    assert wrong_replies([("ratio 1920:1080", "16:9 | 1.778:1"), ("1920x1080 aspect ratio", "16:9 | 1.778:1"), ("1920x1080 aspect", "16:9 | 1.778:1"), ("aspect ratio of 1920 × 1080", "16:9 | 1.778:1"), ("1920x1080 to 1280", "1280 × 720 | 16:9"), ("1920x1080 to 720 high", "1280 × 720 | 16:9"), ("16:9 of 1920", "1920 × 1080"), ("16:9 1920", "1920 × 1080"), ("4:3 1024", "1024 × 768"), ("16:9 of 1000", "1000 × 562.5"), ("ratio 2:1", "2:1"), ("ratio 1.5:1", "1.5:1")]) == ""
+    for q in ["10:15 2027", "ratio", "ratio of men to women", "1920x1080", "16:9", "ratio 0:5", "8x8 to do", "10 km to 5", "7:30 1920"] { assert picture_shape(q) is .None }
+}
+
+test "how steep something is" {
+    assert wrong_replies([("slope 1:20", "5% | 2.86°"), ("1:20 slope", "5% | 2.86°"), ("5% slope", "5% | 2.86° · 1:20"), ("5% slope in degrees", "2.86° | 1:20"), ("3% in degrees", "1.72° | 1:33.33"), ("1:20 in %", "5% | 2.86°"), ("1:20 in degrees", "2.86° | 5%"), ("5% slope as a ratio", "1:20 | 2.86°"), ("slope of 45°", "100% | 1:1"), ("60 degree slope", "173.21% | 1.732:1"), ("5 degrees in %", "8.75% | 1:11.43")]) == ""
+    for q in ["slope", "slippery slope", "5%", "1:20", "90 degree slope", "slope 0%", "1:20 in tokyo", "45 deg in rad", "5% in kg", "a pitch"] { assert slope(q) is .None }
+}
+
+test "both Easters" {
+    assert wrong_replies([("orthodox easter", "Sunday, 2 May 2027 | In 123 days · week 17"), ("orthodox easter 2027", "Sunday, 2 May 2027 | In 123 days · week 17"), ("greek easter 2027", "Sunday, 2 May 2027 | In 123 days · week 17"), ("easter 2027", "Sunday, 28 March 2027 | In 88 days · week 12 · Orthodox: 2 May"), ("easter", "Sunday, 28 March 2027 | In 88 days · week 12 · Orthodox: 2 May")
+        ("days until orthodox easter", "123 days | Sunday, 2 May 2027 · 4 months 2 days"), ("orthodox good friday", "Friday, 30 April 2027 | In 121 days · week 17")]) == ""
+    // Those that are known.
+    let known: Vec<(i64, i64, i64)> = [(2016, 5, 1), (2017, 4, 16), (2018, 4, 8), (2019, 4, 28), (2020, 4, 19), (2021, 5, 2), (2022, 4, 24), (2023, 4, 16), (2024, 5, 5), (2025, 4, 20), (2026, 4, 12), (2028, 4, 16), (2029, 4, 8), (2030, 4, 28)]
+    for (y, month, day) in known { assert orthodox_easter(y) == day_of(y, month, day) }
+    assert !reply_to("easter 2025").contains("Orthodox")
+}
+
+test "Roman numerals can be read" {
+    assert wrong_replies([("MMXXVI in decimal", "2026"), ("XIV to number", "14"), ("convert XIV to number", "14"), ("roman XIV in decimal", "14"), ("mcmxciv to a number", "1994"), ("2026 in roman", "MMXXVI"), ("ff hex to decimal", "255 | Binary 1111 1111"), ("1/4 to decimal", "0.25")]) == ""
+    for q in ["mix", "civic", "civic in decimal", "IIII in decimal", "IC to number", "XIV", "phone to number", "mix in water", "MMMMM to number"] { assert ask_base(q) is .None }
+    for n in 1..4000u64 { assert from_roman(roman(n)) == .Some(n) }
+}
+
+test "every other guest is no alarm that comes again, and tax and sums said the other way round" {
+    let m = Moment { now: 1798650000 }
+    for (q, want) in [("remind me at 5pm to thank every other guest", "thank every other guest"), ("remind me at 5pm to check every 10 pages", "check every 10 pages"), ("remind me at 5pm to read each second line", "read each second line")] {
+        assert asked_again(q, m) is .None
+        assert asked_alarms(q, m)[0u64].name == want
+    }
+    for q in ["alarm 7am every other monday", "alarm 7am every 2h", "remind me tomorrow every 2 hours to drink", "alarm 7am every second", "alarm 7am every second week", "alarm 7am every first monday", "alarm 7am every 2nd friday"] { assert (asked_again(q, m) ?? [Timer { secs: 1 }]).len() == 0u64 }
+    for q in ["119 less vat of 19%", "119 excluding vat of 19%", "119 incl. vat 19%", "119 - vat 19%"] { assert (answer(q, m) ?? Answer { text: "none" }).text == "100" }
+    assert coded_sum("100 eur * 2 eur", Rates {}) is .None && coded_sum("100 eur * 2", Rates {}) is .Some(_) && coded_sum("100 eur * 2 + 5 eur", Rates {}) is .Some(_)
+}

@@ -1,0 +1,188 @@
+/// Copies on the disk, for those who want them to outlive Bloodcast. Nothing is written until they say so in Settings. What
+/// is written is sealed, and its key is where the system keeps passwords, see `native/kept_copies.h`.
+namespace bloodcast
+
+/// So long after a new copy it is written, in seconds: more may follow, and an app may say late that it is a secret.
+priv const KEEP_AFTER: i64 = 10
+
+/// So long after it did not work it is tried again.
+priv const KEEP_AGAIN: i64 = 600
+
+priv const NO_KEY: str = "The system gave out no key for your copies, so none are kept"
+
+priv const TROUBLE: str = "Could not read or write the kept copies"
+
+@derive(Copy, Eq)
+pub enum KeptStep {
+    /// Nobody has looked for the file yet. Before that it is never written, or what is in it would be lost.
+    Unknown
+    Reading
+    Read
+    Writing
+    /// The system does not give the key out.
+    Refused
+    /// Nothing is kept, and there is no file.
+    Off
+}
+
+@derive(Copy)
+pub struct KeptCopies {
+    pub step: KeptStep = .Unknown
+    /// What is in the file, see `kept_number`, and how many copies.
+    number: i64 = 0
+    count: u64 = 0
+    /// Since when there is something else to keep, in seconds, or 0.
+    since: i64 = 0
+    /// Not before then, after it did not work.
+    after: i64 = 0
+}
+
+/// The copies that outlive Bloodcast.
+fn kept_clips(s: State) -> Vec<Clip> { [c.clone() for c in s.clipboard if stays(s, c)] }
+
+priv fn stays(s: State, c: Clip) -> bool { s.prefs.clipboard && (s.prefs.keep_copies == "all" || (s.prefs.keep_copies == "pinned" && c.pin > 0u64)) }
+
+/// How many there are, and a number that is another one when they are others.
+priv fn kept_number(s: State, clips: Vec<Clip>) -> (u64, i64) {
+    let count: u64 = 0
+    let n: u64 = 14695981039346656037
+    for c in clips {
+        if !stays(s, c) { continue }
+        count += 1u64
+        for part in [c.at.to_u64(), c.pin, c.image.id, c.text.len(), c.style] { n = (n ^ part).wrapping_mul(1099511628211) }
+    }
+    (count, (n >> 1u64).to_i64())
+}
+
+/// These are the copies that the file has.
+fn settle_kept(mut s: State, clips: Vec<Clip>) {
+    let is = kept_number(s, clips)
+    s.kept = KeptCopies { step: .Read, count: is.0, number: is.1 }
+}
+
+/// Whether something is still on its way to the disk or from it.
+fn is_keeping(s: State) -> bool {
+    match s.kept.step {
+        .Reading | .Writing => true
+        .Read => s.kept.since > 0 && s.kept.after == 0
+        .Unknown => s.prefs.keep_copies != "no"
+        _ => false
+    }
+}
+
+/// Whether the file is to be written now, with `last` because Bloodcast is about to quit. What was deleted goes from the disk at once.
+fn kept_due(mut s: State, now: i64, last: bool) -> bool {
+    let is = kept_number(s, s.clipboard)
+    if is.1 == s.kept.number && is.0 == s.kept.count {
+        s.kept.since = 0
+        return false
+    }
+    if s.kept.since == 0 { s.kept.since = now }
+    last || (now >= s.kept.after && (is.0 < s.kept.count || now - s.kept.since >= KEEP_AFTER))
+}
+
+/// Put the copies in `text`, which the last Bloodcast kept, behind those that were made since.
+fn take_kept(mut s: State, text: str) -> bool {
+    let .Some(old) = read_copies(text, 0u64) else { return false }
+    // The clipboard counts its changes anew.
+    for c in mut old { c.stamp = 0 }
+    settle_kept(mut s, old)
+    // The user may want fewer of them by now. The others leave the disk at once.
+    let all = old.len()
+    old.retain(|c| stays(s, c))
+    if old.len() < all { s.kept = KeptCopies { step: .Read, number: -1, count: all } }
+    let new = [c.clone() for c in s.clipboard]
+    change_clips(mut s) { mut items =>
+        items = [c.clone() for c in old]
+        for i in 0..new.len() { clipboard_push(mut items, new[new.len() - 1u64 - i].clone()) }
+    }
+    // The settings may have been edited meanwhile.
+    drop_unwanted(mut s)
+    expire_clips(mut s)
+    true
+}
+
+priv fn kept_path() -> str needs { std.sys.Env } { own_path("copies") }
+
+/// Tell what went wrong when Bloodcast is opened, or now when it is about something that was just clicked.
+priv fn note_kept(mut s: State, text: str) { if s.pane.open { pane_note(mut s, text, true) } else if s.notice.len() == 0u64 { s.notice = text.clone() } }
+
+/// Go on with reading and writing them, and delete them when they are not wanted any more.
+fn poll_kept(mut s: State, now: i64, last: bool) needs { Native, std.sys.Fs, std.sys.Env } {
+    if s.sandbox { return }
+    if s.prefs.keep_copies == "no" || !s.prefs.clipboard {
+        if s.kept.step is .Off || (s.prefs.doubt && s.prefs.clipboard) { return }
+        let there = !(s.kept.step is .Unknown) || (std.sys.Fs.exists(kept_path()) ?? false) || (std.sys.Fs.exists("${kept_path()}.new") ?? false)
+        let how = if there { Native.copies_drop(kept_path()) } else { 1u64 }
+        if how == 2u64 { return }
+        if how == 0u64 { note_kept(mut s, "Could not delete the kept copies. Delete the file “copies” in ${own_folder(s)}") }
+        s.kept = KeptCopies { step: .Off }
+        return
+    }
+    match s.kept.step {
+        .Off | .Unknown => {
+            s.kept.step = if Native.copies_open(kept_path()) == 1u64 { .Reading } else { .Refused }
+            return
+        }
+        .Refused => return
+        .Reading => {
+            let how = Native.copies_state()
+            if how == 4u64 { return }
+            kept_came(mut s, now, how)
+        }
+        .Writing => {
+            let how = Native.copies_state()
+            if how == 4u64 { return }
+            wrote_kept(mut s, now, how)
+        }
+        .Read => {}
+    }
+    if !(s.kept.step is .Read) || !kept_due(mut s, now, last) { return }
+    let clips = kept_clips(s)
+    let ids = ""
+    for c in clips { for id in [c.image.id, c.style] { if id != 0u64 { ids.push(" $id") } } }
+    let after = s.kept.after
+    settle_kept(mut s, clips)
+    s.kept.step = .Writing
+    s.kept.after = after
+    if Native.copies_keep(kept_path(), pack_copies(clips), ids) != 1u64 { wrote_kept(mut s, now, 3u64) }
+}
+
+priv fn kept_came(mut s: State, now: i64, how: u64) needs { Native } {
+    if how == 2u64 || how == 3u64 {
+        s.kept.step = .Refused
+        note_kept(mut s, if how == 2u64 { NO_KEY } else { TROUBLE })
+        return
+    }
+    let nothing: Vec<u8> = []
+    let size = Native.copies_opened(mut nothing)
+    let text = if size == 0u64 { "" } else { text_from(size) { mut out => Native.copies_opened(mut out) } }
+    s.now = now
+    if how == 5u64 || !take_kept(mut s, text) {
+        s.kept = KeptCopies { step: .Read, number: -1 }
+        note_kept(mut s, "The kept copies were damaged and are gone")
+    }
+    keep_pictures(mut s)
+    s.dirty = true
+}
+
+priv fn wrote_kept(mut s: State, now: i64, how: u64) {
+    if how == 1u64 {
+        s.kept.step = .Read
+        s.kept.after = 0
+        return
+    }
+    let told = s.kept.after > 0
+    s.kept = KeptCopies { step: if how == 2u64 { .Refused } else { .Read }, number: -1, after: now + KEEP_AGAIN }
+    if !told { note_kept(mut s, if how == 2u64 { NO_KEY } else { TROUBLE }) }
+}
+
+/// Before Bloodcast quits, when there is no later.
+fn keep_at_last(mut s: State, now: i64) needs { Native, std.sys.Fs, std.sys.Env } {
+    // What is under way, then what is there, then how that went.
+    for _ in 0..3 {
+        Native.copies_wait()
+        poll_kept(mut s, now, true)
+    }
+    Native.copies_wait()
+}

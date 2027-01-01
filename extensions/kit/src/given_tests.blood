@@ -1,0 +1,23 @@
+namespace kit
+
+test "what was typed comes before the selection, and that before the clipboard" {
+    provide { std.sys.MemFs } {
+        let facts: Vec<(str, str)> = [("clipboard", "c")]
+        assert given(Ask {}).from == "" && given(Ask { facts: facts.clone() }).from == "Copied"
+        facts.push(("selection", "s"))
+        assert given(Ask { facts: facts.clone() }).text == "s"
+        facts.push(("answer", "given ä b"))
+        assert text_given(Ask { does: true, value: "given-text", facts: facts.clone() }) && given(Ask { facts: facts.clone() }).text == "ä b" && given_outside(Ask { facts: facts.clone() }).text == "s"
+        assert !text_given(Ask { value: "given-none" }) && !text_given(Ask { does: true, value: "x" })
+        assert text_given(Ask { does: true, value: "given-none" }) && given(Ask { facts }).from == "Selected"
+    }
+}
+
+test "the row offers to type a text, and to go back" {
+    let r = Rows {}
+    given_row(mut r, Given {}, "SQL")
+    assert r.text == "section Text\nrow Type SQL\nicon file-text\nbeside Or select it in another app, or copy it\ndo given-text\nlabel Type SQL\nquestion given SQL\nkind long\n"
+    let typed = Rows {}
+    offer_text(mut typed, Given { text: "a", from: "Typed Here" }, "SQL")
+    assert typed.text.ends_with("start a\ndo given-none\nlabel Use What Is Selected or Copied\n")
+}

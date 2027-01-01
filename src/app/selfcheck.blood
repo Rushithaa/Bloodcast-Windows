@@ -1,0 +1,620 @@
+/// Self-check, active only when `BLOODCAST_VERIFY_DIR` names a folder for its frames.
+///
+/// It posts input into the window queues and reports PASS or FAIL for each
+/// expectation on stderr. It works on made-up data in a sandbox: the user's files are neither read nor
+/// written, nothing is opened, only commands without a trace run, and the clipboard and the shortcut are left alone.
+namespace bloodcast
+
+/// Time for macOS to deliver a step's input and show what it did.
+const STEP_NS: u64 = 450000000u64
+
+struct SelfCheck {
+    dir: str
+    step: u64 = 0
+    /// When the next step is due, by the monotonic clock.
+    due: u64 = 0
+    failed: u64 = 0
+    finished: bool = false
+    /// Actions that would have been carried out.
+    dropped: u64 = 0
+    /// Turns of the event loop since the last step.
+    turns: u64 = 0
+    /// When a menu row was pressed, by the monotonic clock.
+    pressed: u64 = 0
+    /// When the loop turned again after that.
+    woke: u64 = 0
+    /// Extensions to take pictures of, in place of all steps.
+    looks: Vec<(str, str)> = []
+}
+
+/// Where the app `name` is, for the made-up data. On Linux it need not be there.
+priv fn sample_app(os: Os, name: str) -> str { os.pick("/System/Applications/$name.app", "/usr/share/applications/$name.desktop") }
+
+/// What the Shortcuts app of a user could have.
+const SOME_SHORTCUTS: str = "Good Morning\nResize Images\nStart Focus"
+
+/// Made-up data for the sandbox, with the apps that come with every Mac.
+fn load_fixture(mut s: State) needs { std.sys.Fs } {
+    s.home = "/Users/you"
+    if s.os is .Linux {
+        for name in ["Books", "Calendar", "Clock", "Contacts", "Files", "Mail", "Maps", "Music", "Notes", "Photos", "Terminal", "Text Editor", "Videos", "Weather"] { s.apps.push(AppEntry { name: name.clone(), path: sample_app(s.os, name) }) }
+    } else {
+        add_apps_from(mut s.apps, mut [], "/System/Applications", 1u64)
+    }
+    settle_apps(mut s.apps, s.home)
+    s.system = builtin_system(s.os, Desk { tools: TOOLS.clone() })
+    s.settings = settings_panes(s.os)
+    let skipped: Vec<u64> = []
+    s.commands = parse_commands(default_commands(s.os, s.os.own_folder()), mut skipped)
+    s.commands.push(CommandEntry { name: "Free disk space", kind: "shell", value: "df -h / | pbcopy" })
+    let texts: Vec<(str, str)> = [("Address", "1 Infinite Loop\nCupertino, CA 95014"), ("Reply: thanks", "Thank you for the report. I will look into it this week."), ("Signature", "Kind regards,\nYou")]
+    for t in texts { s.snippets.push(SnippetEntry { name: t.0.clone(), preview: preview_of(t.1), body: t.1.clone() }) }
+    let clips: Vec<(str, str)> = [("#FF4D63", "Preview"), ("https://github.com/ChloeVPin/Bloodcast", "Safari"), ("Bloodcast is a launcher for macOS, written in Blood.", "Notes")]
+    for i in 0..clips.len() { s.clipboard.push(Clip { text: clips[i].0.clone(), at: s.now - 90 * (i.to_i64() + 1), from: clips[i].1.clone() }) }
+    for name in ["Notes", "Calendar"] { s.habits.push(Habit { key: "app:${sample_app(s.os, name)}", heat: 3.0, at: s.now }) }
+    s.bindings = [Binding { target: "view:clipboard", alias: "cb", shortcut: "shift+cmd+v" }, Binding { target: "app:${sample_app(s.os, "Notes")}", alias: "nt" }]
+    settle_snippets(mut s.snippets)
+    s.can_paste = true
+    s.front_app = "Notes"
+    rebuild(mut s)
+}
+
+/// What Spotlight would say, about files that every Mac has, or every Linux.
+fn made_up_files(mut s: State) {
+    let lines: Vec<str> = [s.look.asked.replace("\n", "\t")]
+    let q = s.query.trim()
+    if s.mode is .Screenshots {
+        for i in 0..8u64 {
+            let name = if i % 2u64 == 0u64 { "Displays" } else { "Desktop" }
+            lines.push("/System/Library/PreferencePanes/$name.prefPane\ti\t${s.now}\t1200\t${9u64 + i}:41\t${if i < 5u64 { "Today" } else { "Yesterday" }}")
+        }
+    } else {
+        let there: Vec<(str, str)> = if s.os is .Linux { [("/etc/os-release", "t"), ("/etc/hostname", "t"), ("/usr/share", "d"), ("/usr/share/fonts/Helvetica.ttc", "o")] } else { [("/System/Library/CoreServices/DefaultBackground.jpg", "i"), ("/System/Library/CoreServices/SystemVersion.plist", "t"), ("/System/Applications/Utilities", "d"), ("/System/Library/Fonts/Helvetica.ttc", "o")] }
+        for f in there {
+            if q.len() == 0u64 || has_words(plain(q), file_name(f.0)) { lines.push("${f.0}\t${f.1}\t${s.now}\t1200\t9:41\tToday") }
+        }
+    }
+    take_found(mut s, std.text.join(lines, "\n"))
+}
+
+fn expect(mut c: SelfCheck, name: str, ok: bool) needs { Native, std.sys.Stdio } {
+    if !ok { c.failed += 1u64 }
+    let line = if ok { "[verify] PASS " } else { "[verify] FAIL " }
+    line.push(name)
+    // Another app that comes to the front hides the palette, and then many steps fail that have nothing wrong.
+    if !ok { line.push(" (in front: ${front_app(false)})") }
+    std.sys.Stdio.eprintln(line)
+}
+
+/// Whether every icon that rows and menus can ask for exists.
+fn icons_complete() -> bool needs { Native } {
+    let names: Vec<str> = ["alarm", "align-left", "back", "back-right", "book", "bookmark", "choice", "choice-default", "choose", "clipboard", "code", "command", "dice", "equals", "external-link", "file-text", "globe", "info", "link", "lock", "more", "note", "out", "out-left", "search", "sliders", "terminal", "timer"]
+    for c in builtin_commands() { names.push(c.value.clone()) }
+    for e in EXAMPLES { names.push(e.1.clone()) }
+    for e in builtin_system(this_os(), Desk { tools: TOOLS.clone() }) { names.push(e.symbol.clone()) }
+    for c in window_commands() { names.push(c.2.clone()) }
+    // One that does not exist is drawn as the bolt.
+    let bolt = Vec.filled<u8>(1024u64, 0u8)
+    let bytes = Vec.filled<u8>(1024u64, 0u8)
+    if Native.draw_icon(1u64, 0u64, 16.0, 16.0, 1.0, 0xFFFFFFu32, "bloodcast", mut bolt) != 16u64 { return false }
+    for n in names {
+        if Native.draw_icon(1u64, 0u64, 16.0, 16.0, 1.0, 0xFFFFFFu32, n, mut bytes) != 16u64 || bytes == bolt { return false }
+    }
+    true
+}
+
+/// How many emoji the list has, and how many of them come out as nothing, without those that a system may be too old for.
+fn undrawn_emoji(s: State) -> (u64, u64) needs { Native } {
+    let bytes = Vec.filled<u8>(16384u64, 0u8)
+    let all: u64 = 0
+    let missing: u64 = 0
+    for e in s.emoji.list {
+        if e.symbol { continue }
+        all += 1u64
+        if Native.draw_icon(2u64, 0u64, EMOJI_BOX, EMOJI_PT, 1.0, 0u32, e.text, mut bytes) == 0u64 && !e.doubt { missing += 1u64 }
+    }
+    (all, missing)
+}
+
+fn save_frame(mut c: SelfCheck, sh: ui.Window, name: str) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    let saved = sh.screenshot(std.path.join(c.dir, name))
+    if GUIDES { Native.guide_save(std.path.join(c.dir, name)) }
+    expect(mut c, name, saved)
+}
+
+fn post_key(sh: ui.Window, code: i32) needs { ui.WindowHost } {
+    let _ = sh.post_event(ui.engine.EV_KEY, 0u32, code, 0)
+}
+
+/// The arrow that goes on in a line.
+fn onward_key(s: State) -> i32 { if s.tongue.right { 63234 } else { 63235 } }
+
+fn post_text(sh: ui.Window, text: str) needs { ui.WindowHost } {
+    for ch in text.chars() {
+        let _ = sh.post_event(ui.engine.EV_TEXT, 0u32, 0, ch.to_i32())
+    }
+}
+
+/// Click at a point given in window points; the host wire format is 1/16 pt.
+fn post_click(sh: ui.Window, x: f32, y: f32) needs { ui.WindowHost } {
+    let px = (x * 16.0).to_i32()
+    let py = (y * 16.0).to_i32()
+    let _ = sh.post_event(ui.engine.EV_MOVE, 0u32, px, py)
+    let _ = sh.post_event(ui.engine.EV_DOWN, 0u32, px, py)
+    let _ = sh.post_event(ui.engine.EV_UP, 0u32, px, py)
+}
+
+/// A frame drawn by Bloodcast alone, and the window as macOS shows it, glass included.
+fn save_window(mut c: SelfCheck, name: str, settings: bool) needs { Native, std.sys.Stdio } {
+    let saved = Native.photograph(if settings { 1u64 } else { 0u64 }, std.path.join(c.dir, "$name-window.png"))
+    expect(mut c, "$name-window.png", saved == 1u64)
+}
+
+fn check_context_click(mut s: State, x: f32, y: f32, control: u64) needs { Native } {
+    if !s.headless {
+        Native.right_press(x, y, control)
+    } else {
+        update(mut s, .RightClick { x, y })
+        s.dirty = true
+    }
+}
+
+fn headless_wait(c: SelfCheck, wait: u64) -> u64 {
+    if c.step != 10u64 && wait > 20u64 { 20u64 } else { wait }
+}
+
+fn step_delay(c: SelfCheck, headless: bool) -> u64 {
+    if headless && c.step != 10u64 && c.step != 51u64 { 60000000u64 } else { STEP_NS }
+}
+
+priv fn shows_picture(s: State) -> bool { !(s.art.find(look_art(s, s.results[0])) == ui.ImageId.none()) }
+
+/// The shortcut has to work before the palette was ever drawn, as after opening only Settings from the menu bar.
+fn check_first_shortcut(mut c: SelfCheck, mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio } {
+    let _ = p.sh.post_event(ui.engine.EV_HOTKEY, 0u32, HOTKEY_ID.to_i32(), 0)
+    let _ = p.listen(mut s, 20u64)
+    expect(mut c, "the shortcut works before the palette was ever drawn", s.toggle)
+    s.toggle = false
+}
+
+/// What Settings shows of a recording, to tell a key that never came from one that was refused.
+fn recording_now(s: State) -> str needs { Native } {
+    "${if s.pane.recording { "recording" } else { "not recording" }}, state ${Native.form_state()}, says '${s.pane.note}'"
+}
+
+/// The field, the list and the wheel, the calculator, and hiding again.
+fn check_typing(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        0 => {
+            // Taken back by the last step, so that a check that was cut short does not pass.
+            c.failed += 1u64
+            expect(mut c, "opens visible with apps listed", p.visible && s.results.len() > 0u64)
+            expect(mut c, "every icon is drawn", icons_complete())
+            if !s.headless { save_frame(mut c, p.sh, "01-initial.png") }
+            save_palette(mut c, s, p, "01-initial")
+            // A timer does not shake: the digits beside something are all as wide, and only those.
+            expect(mut c, "the digits of a timer are all as wide", even_digits(p.sh, s.os))
+            post_key(p.sh, 63233)
+        }
+        1 => {
+            expect(mut c, "Down moves the selection", s.sel == 1u64)
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, 4800, 1000)
+        }
+        2 => {
+            let row = p.w.rect_of(list_id().index(3u64)) ?? ui.Rect.zero()
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, 4800, ((row.y + row.h / 2.0) * 16.0).to_i32())
+        }
+        3 => {
+            expect(mut c, "the pointer moves the selection in the list", s.sel == 3u64)
+            save_palette(mut c, s, p, "01-pointed")
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, 4800, 3200)
+            let _ = p.sh.post_event(ui.engine.EV_SCROLL, 0u32, 0, 0 - (ROW_H * 48.0).to_i32())
+        }
+        4 => {
+            expect(mut c, "wheel scrolls the list", s.scroll > 100.0)
+            post_key(p.sh, 9)
+        }
+        5 => {
+            expect(mut c, "Tab opens the clipboard history", s.mode is .Clipboard)
+            // macOS 15 has no glass, and there the search paints a light ground by itself.
+            if s.headless { s.pane.words_light = .Some(true) }
+            post_key(p.sh, 27)
+            post_text(p.sh, "s")
+        }
+        6 => {
+            expect(mut c, "Esc goes back, and typing still searches after a click", p.visible && s.mode is .All && s.query == "s")
+            if s.headless { expect(mut c, "a light search without glass paints its ground", s.os is .Linux || ground(s) is .Paint) }
+            save_palette(mut c, s, p, "02-typed")
+            if s.headless { s.pane.words_light = .None }
+            post_key(p.sh, 27)
+            post_key(p.sh, 27)
+        }
+        7 => {
+            expect(mut c, "Esc clears the text, then hides", !p.visible && s.query == "")
+            let _ = p.sh.post_event(ui.engine.EV_HOTKEY, 0u32, HOTKEY_ID.to_i32(), 0)
+        }
+        8 => {
+            expect(mut c, "the shortcut shows a fresh palette", p.visible && s.query == "" && s.mode is .All)
+            // macOS takes the keyboard for a moment now and then, and no other app gets it.
+            if !s.headless { let _ = p.sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0) }
+            post_text(p.sh, "100+10%")
+        }
+        9 => {
+            let answer = if s.results.get_view(0u64) is .Some(item) { item.title.clone() } else { "" }
+            expect(mut c, "the calculator answers in the list", answer == "110")
+            save_palette(mut c, s, p, "03-calculator")
+            if s.headless { let _ = p.sh.post_event(ui.engine.EV_BLUR, 0u32, 0, 0) } else {
+                expect(mut c, "a moment without the keyboard does not hide it", p.visible)
+                Native.leave()
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Views and their shortcuts, menus, clips and messages.
+fn check_menus(mut c: SelfCheck, p: PaletteWindow, mut s: State, turns: u64) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        10 => {
+            expect(mut c, "going to another app hides", !p.visible)
+            expect(mut c, "hidden, the loop sleeps ($turns turns)", turns < 30u64)
+            let _ = p.sh.post_event(ui.engine.EV_HOTKEY, 0u32, HOTKEY_ID.to_i32() + 1i32, 0)
+        }
+        11 => {
+            expect(mut c, "the shortcut of a view opens it", p.visible && s.mode is .Clipboard)
+            let _ = p.sh.post_event(ui.engine.EV_HOTKEY, 0u32, HOTKEY_ID.to_i32() + 1i32, 0)
+        }
+        12 => {
+            expect(mut c, "and hides it again", !p.visible)
+            let _ = p.sh.post_event(ui.engine.EV_HOTKEY, 0u32, HOTKEY_ID.to_i32(), 0)
+        }
+        13 => post_text(p.sh, "restart"),
+        14 => post_key(p.sh, 13),
+        15 => {
+            expect(mut c, "Restart asks first, with Cancel selected", s.menu.open && s.menu.sel == 0u64 && c.dropped == 0u64)
+            save_palette(mut c, s, p, "04-confirm")
+            post_key(p.sh, 27)
+        }
+        16 => {
+            expect(mut c, "Esc closes the menu, not the palette", p.visible && !s.menu.open)
+            update(mut s, .SetQuery(""))
+            update(mut s, .SetMode(.Clipboard))
+            s.dirty = true
+        }
+        17 => {
+            save_palette(mut c, s, p, "05-clipboard")
+            if !s.headless { save_frame(mut c, p.sh, "05-clipboard.png") }
+            post_key(p.sh, 13)
+        }
+        18 => {
+            expect(mut c, "Return on a clip acts once", c.dropped == 1u64)
+            update(mut s, .SetMode(.Snippets))
+            s.dirty = true
+        }
+        19 => {
+            save_palette(mut c, s, p, "06-snippets")
+            let back = p.w.rect_of(back_id()) ?? ui.Rect.zero()
+            // From Snippets up to the search, in the list that this opens.
+            post_click(p.sh, back.x + back.w / 2.0, back.y + back.h / 2.0)
+            for _ in 0..4u64 { post_key(p.sh, 63232) }
+            post_key(p.sh, 13)
+        }
+        20 => {
+            expect(mut c, "the sign of the view leads to the others", p.visible && s.mode is .All)
+            if s.headless && s.os is .Mac {
+                let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 0x043B, 40)
+            } else { update(mut s, .OpenActions) }
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, 4800, 3200)
+            s.dirty = true
+        }
+        21 => {
+            expect(mut c, "the Actions menu opens", s.menu.open)
+            save_palette(mut c, s, p, "07-actions")
+            let row = p.w.rect_of(menu_id().index(2u64)) ?? ui.Rect.zero()
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, ((row.x + 60.0) * 16.0).to_i32(), ((row.y + row.h / 2.0) * 16.0).to_i32())
+        }
+        22 => {
+            expect(mut c, "the pointer moves the selection in a menu", s.menu.open && s.menu.sel == 2u64)
+            save_palette(mut c, s, p, "08-pointed")
+            update(mut s, .Hide)
+            s.dirty = true
+            let row = p.w.rect_of(list_id().index(4u64)) ?? ui.Rect.zero()
+            check_context_click(mut s, 200.0, row.y + 12.0, 0u64)
+        }
+        23 => {
+            expect(mut c, if s.headless { "the context menu targets the requested row" } else { "a right click opens the menu of its row" }, s.menu.open && s.sel == 4u64 && s.menu.x == 202.0)
+            save_palette(mut c, s, p, "09-right-click")
+            let row = p.w.rect_of(list_id().index(1u64)) ?? ui.Rect.zero()
+            check_context_click(mut s, 300.0, row.y + 12.0, 1u64)
+        }
+        24 => {
+            expect(mut c, if s.headless { "retargeting the context menu runs nothing" } else { "a Control-click does too, and opens nothing" }, s.menu.open && s.sel == 1u64 && c.dropped == 1u64)
+            update(mut s, .Hide)
+            s.status = "Said"
+            s.dirty = true
+            post_click(p.sh, 400.0, WIN_H - 20.0)
+        }
+        25 => {
+            expect(mut c, "a click beside a message opens no row under it", p.visible && !s.menu.open && s.sel == 1u64 && c.dropped == 1u64)
+            s.status = ""
+            expect(mut c, "no newer version, no pill", p.w.rect_of(footer_id().child("news").child("update")) is .None)
+            s.news.own = "0.1.1"
+            heard_latest(mut s, "v0.2.0", s.now)
+        }
+        26 => {
+            save_palette(mut c, s, p, "09-update")
+            let pill = p.w.rect_of(footer_id().child("news").child("update")) ?? ui.Rect.zero()
+            post_click(p.sh, pill.x + pill.w / 2.0, pill.y + pill.h / 2.0)
+        }
+        27 => {
+            expect(mut c, "the update pill acts once, and selects nothing", c.dropped == 2u64 && s.sel == 1u64)
+            // Settings and Quick Look require native windows. The live check exercises both.
+            if s.headless { c.step = 49u64 }
+            else { let _ = p.sh.post_event(ui.engine.EV_KEY, 1u32, 44, 0) }
+        }
+        28 => {}
+        _ => {}
+    }
+}
+
+/// Settings: a shortcut that is recorded, its pages, its switches and what is imported.
+fn check_settings(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        29 => {
+            let state = Native.form_state()
+            expect(mut c, "Cmd+, opens Settings in place of the palette", s.pane.open && !p.visible)
+            expect(mut c, "in front of every other window, with the keyboard and all its buttons (state $state)", state == 31u64)
+            let menus = Native.menu_state()
+            expect(mut c, "Settings has a menu bar and a Dock icon (state $menus)", menus == 15u64)
+            save_window(mut c, "10-general", true)
+            let _ = Native.form_press("keys:")
+        }
+        30 => {
+            expect(mut c, "a click starts recording", s.pane.recording)
+            save_window(mut c, "11-recording", true)
+            Native.form_key(107u64, 40u64, 2u64)
+        }
+        31 => {
+            expect(mut c, "Shift alone is refused and recording goes on (${recording_now(s)})", s.pane.recording && s.pane.note_bad)
+            Native.form_key(107u64, 40u64, 12u64)
+        }
+        32 => {
+            expect(mut c, "a good shortcut is taken (${recording_now(s)})", !s.pane.recording && s.prefs.hotkey == "ctrl+option+k")
+            let _ = Native.form_press("side:0")
+            Native.form_key(51u64, 20u64, 1u64)
+        }
+        33 => {
+            expect(mut c, "Cmd+3 goes to the third page", s.pane.page is .Clipboard)
+            save_window(mut c, "12-clipboard", true)
+            let _ = Native.form_press("switch:switch:clipboard")
+        }
+        34 => {
+            expect(mut c, "a switch turns history off and empties it", !s.prefs.clipboard && s.clipboard.len() == 0u64)
+            save_window(mut c, "13-clipboard-off", true)
+            let _ = Native.form_press("side:3")
+        }
+        35 => {
+            expect(mut c, "a click in the sidebar shows its page", s.pane.page is .Files)
+            save_window(mut c, "14-files", true)
+            s.problems = ["commands.tsv: line 7 is not name, tab, kind, tab, value"]
+            update(mut s, .Pane(.Go(.Search)))
+            s.dirty = true
+        }
+        36 => {
+            save_window(mut c, "15-search", true)
+            s.problems.clear()
+            // Down to where the button is, as for whoever clicks it.
+            let _ = Native.form_press("see:push:export")
+            made_up_import(mut s)
+            s.dirty = true
+        }
+        37 => {
+            expect(mut c, "the preview begins at its top", Native.form_press("see:push:import_cancel") == 1u64)
+            save_window(mut c, "15-import", true)
+            let _ = Native.form_press("switch:import_add:1")
+        }
+        38 => {
+            expect(mut c, "a switch in the preview leaves an entry out", s.pane.importing.parts[0].rows[1].choice is .Leave && all_chosen(s.pane.importing) == 1u64)
+            let _ = Native.form_press("push:import_cancel")
+        }
+        39 => {
+            expect(mut c, "Cancel leaves the preview", !s.pane.importing.shows())
+            save_window(mut c, "15-import-undo", true)
+            let _ = Native.form_press("push:import_undo")
+        }
+        40 => {
+            expect(mut c, "undoing asks first, with Cancel chosen", s.pane.sure == .Some(.UndoImport) && !s.pane.importing.want_undo)
+            Native.form_key(54u64, 22u64, 1u64)
+        }
+        41 => {
+            expect(mut c, "Cmd+6 shows the shortcuts", s.pane.page is .Shortcuts)
+            save_window(mut c, "16-shortcuts", true)
+            let _ = Native.form_press("row:view:clipboard")
+        }
+        _ => {}
+    }
+}
+
+/// The shortcuts in Settings, and Settings beside the menu bar and the palette.
+fn check_bindings(mut c: SelfCheck, p: PaletteWindow, mut s: State, now: u64) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        42 => {
+            expect(mut c, "a click records a shortcut for its row", s.pane.recording && s.pane.record_for == "view:clipboard")
+            save_window(mut c, "17-shortcut-recording", true)
+            Native.form_key(107u64, 40u64, 12u64)
+        }
+        43 => {
+            expect(mut c, "the shortcut that opens Bloodcast is not given twice (${recording_now(s)})", !s.pane.recording && s.pane.note_bad && shortcut_of(s, "view:clipboard") == "shift+cmd+v")
+            save_window(mut c, "18-shortcut-taken", true)
+            Native.form_key(102u64, 3u64, 1u64)
+            for ch in "calendar".chars() { Native.form_key(ch.to_u64(), 0u64, 0u64) }
+        }
+        44 => {
+            let rows = binding_rows(s)
+            expect(mut c, "Cmd+F finds what has no shortcut yet", s.pane.find_target == "calendar" && rows.len() > 0u64 && rows[0].name == "Calendar")
+            save_window(mut c, "19-shortcut-search", true)
+            update(mut s, .Pane(.FindSetting("open")))
+            s.dirty = true
+        }
+        45 => {
+            expect(mut c, "a search in Settings finds pages of it", found_settings(s).len() > 0u64)
+            save_window(mut c, "20-found", true)
+            update(mut s, .Pane(.Go(.About)))
+            s.dirty = true
+        }
+        46 => {
+            save_window(mut c, "21-about", true)
+            Native.form_key(27u64, 53u64, 0u64)
+        }
+        47 => {
+            expect(mut c, "Esc closes Settings", !s.pane.open && Native.form_state() == 0u64)
+            expect(mut c, "and goes back to the search", p.visible)
+            // The Dock icon stays until the search goes: without it macOS would take the keyboard away.
+            s.want_hide = true
+            c.step = 125u64
+        }
+        126 => {
+            let menus = Native.menu_state()
+            expect(mut c, "without a window there is no Dock icon (state $menus)", !p.visible && menus == 3u64)
+            c.step = 47u64
+            // The history is off by now, so the loop sleeps for TURN_IDLE_MS unless something wakes it.
+            c.pressed = now
+            c.woke = 0u64
+            let _ = Native.menu_press(3u64)
+        }
+        48 => {
+            // When the palette is there is said too, because a slow Mac can take a second over its first picture.
+            let woke = (c.woke - c.pressed) / 1000000u64
+            let shown = if p.shown_at > c.pressed { (p.shown_at - c.pressed) / 1000000u64 } else { 0u64 }
+            expect(mut c, "a menu row wakes the sleeping loop ($woke ms, shown after $shown ms)", woke < 1000u64)
+            expect(mut c, "and opens the view it names", p.visible && s.mode is .Snippets)
+            let _ = Native.menu_press(5u64)
+        }
+        49 => {
+            let state = Native.form_state()
+            expect(mut c, "About Bloodcast opens Settings there, in front (state $state)", s.pane.open && s.pane.page is .About && !p.visible && state == 31u64)
+            save_window(mut c, "22-about-from-menu", true)
+            let _ = Native.menu_press(1u64)
+        }
+        50 => {
+            if !s.headless { expect(mut c, "Settings turns into the palette", p.visible && !s.pane.open) }
+            expect(mut c, "nothing else was carried out", c.dropped == 2u64)
+            if s.headless {
+                update(mut s, .SetMode(.Files))
+                s.dirty = true
+            } else {
+                let _ = Native.menu_press(5u64)
+                c.step = WAY_STEPS - 1u64
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Run the next step once its wait has passed: check what the last input did, then post another.
+fn selfcheck_tick(mut c: SelfCheck, mut p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let now = std.sys.Clock.now()
+    if c.due == 0u64 { c.due = now + step_delay(c, s.headless) }
+    c.turns += 1u64
+    if c.woke == 0u64 { c.woke = now }
+    if now < c.due || (s.headless && c.turns < 3u64) { return }
+    // The main loop handles actions and hide requests after this check.
+    if c.turns == 1u64 && (s.want_hide || !(s.action is .None)) { return }
+    // Some things take a slow Mac a few seconds: to bring another app or Settings to the front, to open the palette
+    // beside it, to make the first picture of a file or the large icons of all apps, to hand over a key, and to close
+    // Quick Look. They have to happen, but not by the next step.
+    let there = match c.step {
+        10 => !p.visible
+        29 => Native.menu_state() == 15u64
+        31 | 43 => s.pane.note_bad
+        126 => Native.menu_state() == 3u64
+        32 => s.prefs.hotkey == "ctrl+option+k"
+        49 => Native.form_state() == 31u64
+        48 => p.visible
+        50 => p.visible && !s.pane.open
+        51 => s.results.len() > 0u64 && shows_picture(s)
+        55 => s.headless || Native.looking() == 0u64
+        76 => s.showing.over && !s.dirty // Its end has to be drawn, too, before a picture is kept of it.
+        109 => s.results.len() > 0u64 && listens_there(s)
+        // It counts only what is in sight: the app once it was opened, and again after its restart.
+        120 | 122 => Native.hide_app(OTHER_APP) > 0u64
+        121 => Native.hide_app(OTHER_APP) == 0u64
+        110 | 111 | 114 => s.showing.over
+        113 => s.listing == 0u64
+        136 | 138 => apps_drawn(s)
+        149 => s.os is .Linux || !has_drop_glass(s) || drop_of(p.w)[0] > HEADER_H
+        _ => c.step < WAY_STEPS || way_shown(c.step, p, s)
+    }
+    if !there && now < c.due + (if c.step > 107u64 { 30000000000u64 } else { 5000000000u64 }) { return }
+    let turns = c.turns
+    c.turns = 0u64
+    let step = c.step
+    if step <= 9u64 {
+        check_typing(mut c, p, mut s)
+    } else if step <= 28u64 {
+        check_menus(mut c, p, mut s, turns)
+    } else if step <= 41u64 {
+        check_settings(mut c, p, mut s)
+    } else if step <= 50u64 || step == 126u64 {
+        check_bindings(mut c, p, mut s, now)
+    } else if step <= 58u64 {
+        check_found(mut c, p, mut s)
+    } else if step <= 75u64 {
+        check_questions(mut c, p, mut s)
+    } else if step <= 82u64 {
+        check_printed_emoji(mut c, p, mut s)
+    } else if step <= 97u64 {
+        check_lists(mut c, p, mut s)
+    } else if step <= 108u64 {
+        check_answers(mut c, p, mut s)
+    } else if step <= 119u64 {
+        check_commands(mut c, p, mut s, now)
+    } else if step <= 124u64 {
+        check_last(mut c, mut p, mut s, there)
+    } else if step >= WAY_STEPS {
+        check_way(mut c, p, mut s)
+    } else { check_more(mut c, p, mut s) }
+    // It has asked for the end, and that comes with the next turn.
+    if c.finished && step <= 124u64 { return }
+    c.step += 1u64
+    // Capturing a window can take longer than the delay before the next input.
+    c.due = std.sys.Clock.now() + step_delay(c, s.headless)
+}
+
+/// Where the command that is stopped again listens. Not every Linux has a tool for that.
+priv const TEST_PORT: u64 = 38471
+
+/// Try the scripts that rename, copy and move with files in `dir`, and print how each ended and what is there then.
+fn filing_trial(os: Os, dir: str) -> str {
+    let out = "mkdir -p ${shell_quoted("$dir/sub")} && cd ${shell_quoted(dir)} && echo one > a.txt; "
+    for (deal, from, to) in [(Deal.Rename, "a.txt", "A.txt"), (.Copy, "A.txt", "it's b.txt"), (.Move, "it's b.txt", "sub/it's b.txt"), (.Rename, "A.txt", "sub"), (.Move, "A.txt", "none/A.txt")] { out.push("(${filing_script(os, deal, "$dir/$from", "$dir/$to")}); echo $$?; ") }
+    "${out}find . | LC_ALL=C sort; rm A.txt sub/*; rmdir sub; cd /; rmdir ${shell_quoted(dir)}"
+}
+
+fn listens_there(s: State) -> bool needs { Native } { s.os is .Linux || text_from(524288u64) { mut out => Native.processes(mut out) }.contains("\t$TEST_PORT\n") }
+
+/// One that every Mac has, and that asks nothing when it quits. Not TextEdit: on GitHub's Intel Macs with macOS 26 it
+/// stays in sight, even when System Events hides it.
+priv const OTHER_APP: str = "/System/Applications/Calculator.app"
+
+/// A preview as Settings shows it after a file was chosen. Nothing here is read from the user's files.
+fn made_up_import(mut s: State) {
+    let p = Importing { file: "Setup.rayconfig", last: "2 entries from Snippets.json", looked: true }
+    let links = Batch { kind: .Links }
+    links.items = [
+        Exported { name: "GitHub", body: "https://github.com/explore" }
+        Exported { name: "DuckDuckGo", body: "https://duckduckgo.com/?q={argument}" }
+        Exported { name: "Long", body: "https://example.com/a/long/address/that/goes/on/over/more/than/one/line/so/that/it/has/to/wrap?and=on&then=some", extra: "Safari" }
+        Exported { name: "Paste into a search", body: "https://example.com/{browser-tab}" }
+    ]
+    let own = Own { commands: "GitHub\turl\thttps://github.com\n" }
+    links.known = known_of(.Links, own)
+    links.rows = plan_import(.Links, links.items, own)
+    // One kind more, as a whole setup brings it: a command that stays out until it is turned on.
+    let scripts = Batch { kind: .Scripts, items: [Exported { name: "Empty the Cache", body: "#!/bin/zsh -l\nrm -rf ~/.cache/made-up\n" }] }
+    scripts.known = known_of(.Scripts, own)
+    scripts.rows = plan_import(.Scripts, scripts.items, own)
+    p.parts = [move links, move scripts]
+    p.whole = true
+    s.pane.importing = move p
+}

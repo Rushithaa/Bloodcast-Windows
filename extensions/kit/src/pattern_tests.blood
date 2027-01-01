@@ -1,0 +1,38 @@
+namespace kit
+
+priv fn first(p: str, flags: str, text: str) -> str { if pattern(p, flags).found_in(text) is .Some(f) { f.group(text, 0) } else { "-" } }
+
+test "a pattern finds what it says, as in JavaScript" {
+    let all: Vec<(str, str, str, str)> = [
+        ("a+b", "", "xaaab", "aaab"), ("a+?", "", "aaa", "a"), ("(a|ab)(c|bcd)(d*)", "", "abcd", "abcd"), ("^b", "", "ab", "-"), ("^b", "m", "a\nb", "b"),
+        ("[^a-c]+", "", "abcdef", "def"), ("\\bfoo\\b", "", "a foo b", "foo"), ("\\d{2,3}", "", "1 12345", "123"), ("x{0}y", "", "xy", "y"), ("a{,2}", "", "a{,2}", "a{,2}"),
+        ("STRASSE|ä", "i", "Ä", "Ä"), ("[а-я]+", "i", "Привет", "Привет"), ("(?<=\\$$)\\d+", "", "€5 $$12", "12"), ("(?<!\\$$)\\b\\d+", "", "$$12 34", "34"), ("\\w+(?=!)", "", "hey you!", "you"),
+        ("(\\w)\\1", "", "hello", "ll"), ("(?<c>.)\\k<c>", "", "abba", "bb"), ("a.c", "", "a\nc", "-"), ("a.c", "s", "a\nc", "a\nc"), ("\\p{Han}+", "u", "ab漢字c", "漢字"), ("[\\p{Han}\\d]+", "", "a漢1", "漢1"),
+        ("\\u{1F600}", "", "x😀", "😀"), ("\\x41", "", "A", "A"), ("(?:)", "", "a", ""), ("(a*)*b", "", "aaab", "aaab"), ("(?:a|b|cd)+$$", "", "xabcd", "abcd"), ("a||b", "", "b", ""), ("[]a]", "", "]", "-"),
+    ]
+    for (p, flags, text, says) in all {
+        let got = first(p, flags, text)
+        if got != says { assert "$p: $got" == says }
+    }
+}
+
+test "what is found can be replaced, with its groups" {
+    let swap = pattern("(\\w+) (?<last>\\w+)", "")
+    assert swap.replaced("ada lovelace, alan turing", "$$<last> $$1") == "lovelace ada, turing alan"
+    assert pattern("\\s+", "").replaced(" a  b ", "") == "ab" && pattern("x*", "").replaced("ab", "-") == "-a-b-"
+    assert pattern("(a)(z)?", "").replaced("a", "[$$2$$&$$3$$$$]") == "[a$$3$$]" && pattern("é", "").replaced("été", "e") == "ete"
+    assert pattern(".", "").all_in("äö", 9).all.len() == 2u64
+}
+
+test "one that is wrong says why, and one that would never end is given up" {
+    for p in ["(a", "a)", "[a", "*a", "a**", "[b-a]", "a{3,2}", "\\2(a)", "\\k<x>", "(?<x>a)(?<x>b)", "\\p{Nonsense}", "a\\", "(?a)", "(((a{900}){900}){900})"] {
+        if pattern(p, "").wrong.len() == 0u64 { assert p == "is wrong" }
+        assert !pattern(p, "").fits("aaa")
+    }
+    let long = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab!"
+    let found = pattern("^(a+)+$$", "").all_in(long, 1)
+    assert found.slow && found.all.len() == 0u64
+    let deep = ""
+    for _ in 0u64..3000u64 { deep.push("(") }
+    assert pattern(deep, "").wrong.len() > 0u64
+}

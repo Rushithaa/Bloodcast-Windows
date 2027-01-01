@@ -1,0 +1,392 @@
+/// The editor of `editor.blood`, drawn over the settings window on Linux. Its sizes and how it moves are those of
+/// `BloodcastEditor` in `native/mac/settings_editor.m`: its glass grows out of the button that opened it.
+namespace bloodcast
+
+/// Where it is in the window once it is open, and in that the card with the lines.
+const SHEET_X: f32 = SIDE_W + 8.0
+const SHEET_Y: f32 = SETTINGS_HEADER_H + 2.0
+const SHEET_W: f32 = SETTINGS_W - SIDE_W - 16.0
+const SHEET_H: f32 = SETTINGS_H - SHEET_Y - 8.0
+const SHEET_CARD: ui.Rect = ui.Rect { x: 8.0, y: 58.0, w: SHEET_W - 16.0, h: SHEET_H - 100.0 }
+/// The place that scrolls.
+const SHEET_TEXT: ui.Rect = ui.Rect { x: 16.0, y: 60.0, w: TEXT_W, h: TEXT_H }
+
+/// How wide the field is that has the keyboard: it is there for the cursor.
+priv const CARET_W: f32 = 2.0
+/// Further than any line that is drawn.
+priv const BESIDE: f32 = 4000.0
+
+fn editor_id() -> ui.Id { ui.key("settings").child("editor").child("clip_place").child("clip").child("down").child("sheet").child("text_place").child("text").child("words_place").child("words").child("field") }
+
+fn writes(move msg: EditorMsg) -> Msg { .Pane(.Write { msg, cell: 0.0 }) }
+
+/// What was done to the text of `e`: to the file in Settings, or to the long text that an extension asks for.
+priv fn writes_in(e: Editor, move msg: EditorMsg, cell: f32) -> Msg { if e.wraps { .Long { msg, cell } } else { .Pane(.Write { msg, cell }) } }
+
+/// Whether a point of the window is over the lines of the open editor.
+fn over_text(e: Editor, x: f32, y: f32) -> bool {
+    let (left, top) = (x - SHEET_X - SHEET_TEXT.x, y - SHEET_Y - SHEET_TEXT.y)
+    // Not over the two bars that scroll it.
+    let wide = TEXT_W - (if e.most_top() > 0.0 { BAR_EDGE + BAR_W } else { 0.0 })
+    let high = TEXT_H - (if e.most_left() > 0.0 { BAR_EDGE + BAR_W } else { 0.0 })
+    e.open() && !e.locked && left >= 0.0 && left < wide && top >= 0.0 && top < high
+}
+
+/// What the keys do for the window while the editor is open.
+fn editor_keys(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Escape, ui.Mods {}, writes(.Leave { window: false }))
+    v.key(ui.KeyIn.Char { ch: 119u32 }, ui.Mods { cmd: true }, writes(.Leave { window: true }))
+    v.key(ui.KeyIn.Char { ch: 115u32 }, ui.Mods { cmd: true }, writes(.Save))
+    v.key(ui.KeyIn.Char { ch: 113u32 }, ui.Mods { cmd: true }, .Quit)
+}
+
+/// A line that is in sight: which one, where it begins in the text, and where each of its letters does.
+struct Row {
+    i: u64
+    from: u64
+    text: str
+    stops: Vec<ui.authority.GlyphStop>
+}
+
+/// Whether its letters stand one after the other from the left, and none changes with the next.
+priv fn is_simple(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) >= 0xD6u8 && text.byte(i) < 0xE3u8 { return false } }
+    true
+}
+
+/// How far from the start of a line each of its letters is. Between two Tabs they stand as they always do.
+priv fn row_stops(mut v: ui.View<Msg>, e: Editor, line: str, font: ui.Font, cell: f32) -> Vec<ui.authority.GlyphStop> {
+    let out: Vec<ui.authority.GlyphStop> = [ui.authority.GlyphStop { byte: 0, x: 0.0 }]
+    let (at, x): (u64, f32) = (0, 0.0)
+    for part in line.split("\t") {
+        if at > 0u64 || out.len() > 1u64 {
+            x = after_tab(x)
+            at += 1u64
+            out.push(ui.authority.GlyphStop { byte: at, x })
+        }
+        let plain = true
+        for i in 0..part.len() { if part.byte(i) >= 128u8 { plain = false } }
+        if e.wraps && is_simple(part) {
+            // Each as wide as it is alone, and what is over is shared out: a line is measured once, not each letter of it.
+            let (sum, wide) = (e.reach_of(part, part.len()), v.measure_text(part, font))
+            let (far, i): (f32, u64) = (0.0, 0)
+            while i < part.len() {
+                let next = std.text.next_grapheme(part, i)
+                far += e.reach_of(part[i..next], next - i)
+                out.push(ui.authority.GlyphStop { byte: at + next, x: x + far * wide / sum })
+                i = next
+            }
+            x += wide
+        } else if plain && !e.wraps {
+            for i in 1u64..part.len() + 1u64 { out.push(ui.authority.GlyphStop { byte: at + i, x: x + i.to_f32() * cell }) }
+            x += part.len().to_f32() * cell
+        } else {
+            for stop in stops_of(mut v, part, font) { if stop.byte > 0u64 { out.push(ui.authority.GlyphStop { byte: at + stop.byte, x: x + stop.x }) } }
+            x += v.measure_text(part, font)
+        }
+        at += part.len()
+        // An empty first part is followed by a Tab all the same.
+        if at == 0u64 && line.len() > 0u64 { out.push(ui.authority.GlyphStop { byte: 0, x: 0.0 }) }
+    }
+    out
+}
+
+/// Where the byte `at` of a line is.
+priv fn stop_x(stops: Vec<ui.authority.GlyphStop>, at: u64) -> f32 {
+    let x: f32 = 0.0
+    for stop in stops { if stop.byte <= at { x = stop.x } }
+    x
+}
+
+/// The place in the text under a point of the place that scrolls.
+priv fn hit(rows: Vec<Row>, x: f32, y: f32) -> u64 {
+    if rows.len() == 0u64 { return 0u64 }
+    let line = std.num.max<f32>(std.f32.floor((y - TEXT_Y) / TEXT_LINE), 0.0).to_u64()
+    let r = std.num.min(if line > rows[0].i { line - rows[0].i } else { 0u64 }, rows.len() - 1u64)
+    let (at, off): (u64, f32) = (0, std.f32.INFINITY)
+    for stop in rows[r].stops {
+        if std.f32.abs(stop.x + TEXT_X - x) < off {
+            off = std.f32.abs(stop.x + TEXT_X - x)
+            at = stop.byte
+        }
+    }
+    rows[r].from + at
+}
+
+/// What a key does in the words, or none when it is for the window.
+priv fn key_said(e: Editor, key: ui.KeyIn, mods: ui.Mods) -> Option<EditorMsg> {
+    let (more, plain) = (mods.shift, !mods.cmd && !mods.opt && !mods.ctrl)
+    if !(e.asks is .Nothing) {
+        // Return may still come from typing, so it never writes over another app's changes.
+        if key is .Enter && plain && e.asks is .Leave { return .Some(.Agree) }
+        return .None
+    }
+    let page = (e.h / TEXT_LINE).to_i64() - 1
+    // To both ends of the text, as anywhere on a Mac.
+    let far = std.os.macos() && mods.cmd && !mods.opt && !mods.ctrl
+    match key {
+        .Up => if plain { return .Some(.Rows { by: -1, more }) } else if far { return .Some(.Ends { right: false, more }) }
+        .Down => if plain { return .Some(.Rows { by: 1, more }) } else if far { return .Some(.Ends { right: true, more }) }
+        .PageUp => if plain { return .Some(.Rows { by: -page, more }) }
+        .PageDown => if plain { return .Some(.Rows { by: page, more }) }
+        .Home => if mods.cmd { return .Some(.Ends { right: false, more }) }
+        .End => if mods.cmd { return .Some(.Ends { right: true, more }) }
+        .Enter => if plain { return .Some(.Type("\n")) }
+        .Tab => if plain && !more && !e.wraps { return .Some(.Type("\t")) }
+        .Space => if plain { return .Some(.Type(" ")) }
+        _ => {}
+    }
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => .Some(.Step { unit, right, more: extend })
+        .Delete { unit, right } => .Some(.Erase { unit, right })
+        .SelectAll => .Some(.All)
+        .Copy => .Some(.Copy)
+        .Cut => .Some(.Cut)
+        .Paste => .Some(.Paste)
+        .Undo => .Some(.Undo)
+        .Redo => .Some(.Redo)
+        .Pass => .None
+    }
+}
+
+/// The box that the lines are in, `all` wide.
+@derive(Copy)
+priv struct Lines {
+    all: f32
+    right: bool
+}
+
+/// The window is turned round for a language that is written from the right, see `turn.blood`, but a file is not. So this
+/// goes to where the turn brings it back from.
+priv fn Lines.x(l: Lines, x: f32, w: f32) -> f32 { if l.right { l.all - x - w } else { x } }
+
+/// Something at a place of what it lies in.
+priv fn placed(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) { lies(mut v, true, key, x, y, w, h, body) }
+
+/// The same, `over` the glass or beneath it.
+priv fn lies(mut v: ui.View<Msg>, over: bool, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<Msg>| -> ()) {
+    v.col("${key}_place", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: over, blocks_input: false, pad: ui.Insets { left: x, top: y } }) }) { mut v =>
+        v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { mut v => body(mut v) }
+    }
+}
+
+/// The open editor. It goes over everything else but the buttons at the top.
+fn editor_sheet(mut v: ui.View<Msg>, s: State, t: Tones) {
+    let e = s.pane.editor
+    let open = e.open()
+    let grown = v.spring("editor_grown", if open { 1.0 } else { 0.0 }, GLASS_SPRING)
+    // A jump is followed softly, and the pointer at once.
+    let (left, top) = (v.spring("editor_left", e.left, ui.motion.LEAD), v.spring("editor_top", e.top, ui.motion.LEAD))
+    if e.path.len() == 0u64 || !open && grown < TURNED { return }
+    let way = clamped(grown)
+    let b = e.button
+    let at = ui.Rect { x: b.x + (SHEET_X - b.x) * grown, y: b.y + (SHEET_Y - b.y) * grown, w: std.num.max<f32>(b.w + (SHEET_W - b.w) * grown, 1.0), h: std.num.max<f32>(b.h + (SHEET_H - b.h) * grown, 1.0) }
+    let bend = std.num.min<f32>(std.num.min<f32>(at.w, at.h) / 2.0, 12.0 + 6.0 * way)
+    v.stack("editor", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: open }) }) { mut v =>
+        if open { editor_keys(mut v) }
+        let dim = std.num.min<f32>(way * 5.0 + (if open { 0.2 } else { 0.0 }), 1.0)
+        let veil = if t.light { ui.Color.srgb(237u8, 237u8, 237u8, 0.6 * dim) } else { ui.Color.srgb(0u8, 0u8, 0u8, 0.45 * dim) }
+        v.rect("veil", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, radius: SETTINGS_RADIUS, corners: .Squircle, bg: .Some(veil) }) })
+        if open { v.on_input(|move p: ui.InputEvent| -> ui.Reply<Msg> {
+            // The strip at the top still moves the window.
+            if !(p.kind is .Down { button: .Left, clicks: _ }) { return .Take }
+            if p.y < SETTINGS_HEADER_H { return .Pass }
+            let beside = p.x < SHEET_X || p.x >= SHEET_X + SHEET_W || p.y < SHEET_Y || p.y >= SHEET_Y + SHEET_H
+            if beside { .Send(writes(.Leave { window: false })) } else { .Take }
+        }) }
+        v.col("skin", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: at.x, top: at.y } }) }) { mut v =>
+            v.rect("glass", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, style: v.style(glass_style(GLASS_REGULAR, bend, 0.0)) })
+        }
+        // What is on the glass stands still, and the glass uncovers it.
+        v.col("clip_place", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, opacity: clamped((way - 0.45) / 0.4), pad: ui.Insets { left: at.x, top: at.y } }) }) { mut v =>
+            v.row("clip", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h }, justify: .End, style: v.style(ui.Style { overlay: true, blocks_input: false, clip_children: true, radius: bend, corners: .Squircle }) }) { mut v =>
+                v.col("down", ui.Box { w: .Fixed { pt: at.x + at.w - SHEET_X }, h: .Fill, justify: .End }) { mut v =>
+                    v.stack("sheet", ui.Box { w: .Fill, h: .Fixed { pt: at.y + at.h - SHEET_Y } }) { mut v => sheet(mut v, s, t, if e.soft { left } else { e.left }, if e.soft { top } else { e.top }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn sheet(mut v: ui.View<Msg>, s: State, t: Tones, left: f32, top: f32) {
+    let e = s.pane.editor
+    let say = e.foot(s.problems)
+    let head_font = ui.Font.sized(14.0, TYPE_LABEL)
+    let head = v.style(ui.Style { font: head_font, color: .Some(t.ink), overlay: true, blocks_input: false })
+    let small = ui.Font.sized(11.0, TYPE_NOTE)
+    placed(mut v, "title", 22.0, 14.0, 300.0, 17.0) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.text("text", fit(mut v, s.tongue.say(e.title), head_font, 300.0), head)
+            v.describe_heading()
+        }
+    }
+    placed(mut v, "file", 22.0, 32.0, 300.0, 14.0) { mut v => v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.text("text", fit(mut v, file_name(e.path), small, 300.0), v.style(ui.Style { font: small, color: .Some(t.ink_soft), overlay: true, blocks_input: false })) } }
+    placed(mut v, "tools", 0.0, 0.0, SHEET_W, 60.0) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, gap: 10.0, pad: ui.Insets { right: 15.5, top: 0.5 } }) { mut v =>
+            sheet_button(mut v, s, t, "save", "Save", e.dirty && e.takes(), .Save)
+            close_button(mut v, s, t)
+        }
+    }
+    placed(mut v, "card", SHEET_CARD.x, SHEET_CARD.y, SHEET_CARD.w, SHEET_CARD.h) { mut v =>
+        v.rect("face", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, ..surface(s, t, t.card) }) })
+    }
+    placed(mut v, "text", SHEET_TEXT.x, SHEET_TEXT.y, TEXT_W, TEXT_H) { mut v => draw_lines(mut v, s, e, t, t.ink, left, top) }
+    if e.most_left() > 0.0 { bar(mut v, t, e, true, left, SHEET_TEXT.x, SHEET_TEXT.y) }
+    if e.most_top() > 0.0 { bar(mut v, t, e, false, top, SHEET_TEXT.x, SHEET_TEXT.y) }
+    placed(mut v, "foot", 22.0, SHEET_H - 42.0, SHEET_W - 38.0, 42.0) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 8.0 }) { mut v =>
+            let room = if say.yes.len() > 0u64 { 250.0 } else { SHEET_W - 44.0 }
+            v.text("text", fit(mut v, s.tongue.say(say.say), small, room), v.style(ui.Style { font: small, color: .Some(if say.bad { t.bad } else { t.ink_soft }), overlay: true, blocks_input: false }))
+            v.space()
+            if say.yes.len() > 0u64 {
+                sheet_button(mut v, s, t, "no", say.no, true, .Refuse)
+                sheet_button(mut v, s, t, "yes", say.yes, true, .Agree)
+            }
+        }
+    }
+}
+
+/// A push button on the glass of the editor.
+priv fn sheet_button(mut v: ui.View<Msg>, s: State, t: Tones, key: str, english: str, ready: bool, move msg: EditorMsg) {
+    let label = s.tongue.say(english)
+    let font = ui.Font.aligned(13.0, TYPE_TEXT, ui.TextAlign.Center)
+    let wide = std.f32.ceil(v.measure_text(label, font)) + 24.0
+    let back = if ready { t.button } else { t.button.with_alpha(t.button.a * 0.5) }
+    v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, overlay: true, blocks_input: false, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if ready { t.button_down } else { back }), color: .Some(if ready { t.ink } else { t.ink_quiet }), pad: ui.Insets.zero() })
+        v.button_box("action", label, .Fill, .Fill, st, writes(if ready { move msg } else { .Let }))
+        if !ready { v.describe(ui.DISABLED, "") }
+    }
+}
+
+priv fn close_button(mut v: ui.View<Msg>, s: State, t: Tones) {
+    v.row("close", ui.Box { w: .Fixed { pt: BUTTON_H }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        // The circle lies in the button, or it would not know that it is held.
+        v.row("action", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: v.style(ui.Style { overlay: true, blocks_input: false, ..unseen_face() }) }) { mut v =>
+            v.on_click(writes(.Leave { window: false }))
+            v.describe(0u8, s.tongue.say("Close"))
+            let face = v.style(ui.Style { corners: .Circle, bg: .Some(t.button), pressed_bg: .Some(t.button_down), inherit_hover: true, overlay: true, blocks_input: false })
+            v.row("round", ui.Box { w: .Fixed { pt: PLUS_W }, h: .Fixed { pt: PLUS_W }, align: .Center, justify: .Center, style: face }) { mut v => sign(mut v, "cross", .Cross, 18.0, t.ink, 1.4, true) }
+        }
+    }
+}
+
+/// The lines, `left` and `top` further than they are scrolled to, and the cursor in its color.
+fn draw_lines(mut v: ui.View<Msg>, s: State, e: Editor, t: Tones, caret_ink: ui.Color, left: f32, top: f32) {
+    let over = !e.wraps
+    let font = if e.wraps { long_font() } else { ui.Font.sized(TEXT_PT, ui.FACE_MONO) }
+    let cell = v.measure_text("0000000000", font) / 10.0
+    let first = std.num.min(std.num.max<f32>((top - TEXT_Y) / TEXT_LINE, 0.0).to_u64(), e.lines.len() - 1u64)
+    let last = std.num.min(std.num.max<f32>((top + e.h - TEXT_Y) / TEXT_LINE, 0.0).to_u64() + 1u64, e.lines.len())
+    let here = e.line_of(e.caret)
+    let (lo, hi) = e.marked()
+    let marks = if lo != hi { t.accent.with_alpha(if s.pane.behind { 1.0 } else if t.light { 0.3 } else { 0.5 }) } else { ui.Color.clear() }
+    let bad = e.bad_line(s.problems)
+    // Before anything is drawn: to find out what a press is on, not everything that holds something is gone through.
+    let rows: Vec<Row> = []
+    for i in first..last {
+        let (from, to) = e.line(i)
+        let text = if i == here && e.coming.len() > 0u64 { "${e.text[from..e.caret]}${e.coming}${e.text[e.caret..to]}" } else { e.text[from..to].clone() }
+        rows.push(Row { i, from, stops: row_stops(mut v, e, text, font, cell), text })
+    }
+    let ink = v.style(ui.Style { font, color: .Some(t.ink), overlay: over, blocks_input: false })
+    let l = Lines { all: if t.right { std.num.max<f32>(e.wide + 2.0 * TEXT_X, e.w + left) + BESIDE } else { e.w + left }, right: t.right }
+    v.col("down", ui.Box { w: .Fill, h: .Fill, justify: .End, style: v.style(ui.Style { overlay: over, blocks_input: false, clip_children: true }) }) { mut v =>
+        v.decorative()
+        v.row("along", ui.Box { w: if t.right { .Fixed { pt: e.w + left } } else { .Fill }, h: .Fixed { pt: e.h + top }, justify: .End }) { mut v =>
+            v.stack("all", ui.Box { w: .Fixed { pt: l.all }, h: .Fill }) { mut v =>
+                for row in rows {
+                    let (i, stops) = (row.i, row.stops)
+                    let (from, to) = e.line(i)
+                    let y = TEXT_Y + i.to_f32() * TEXT_LINE
+                    if bad == .Some(i) { stripe(mut v, over, l, "bad_$i", TEXT_X, y, left + e.w - TEXT_X, TEXT_LINE, t.bad.with_alpha(0.22)) }
+                    if lo != hi && lo <= to && hi > from {
+                        let a = stop_x(stops, std.num.max(lo, from) - from)
+                        // What ends a line is marked up to the edge.
+                        let b = if hi > to && i + 1u64 < e.lines.len() { std.num.max<f32>(left + e.w - TEXT_X, a) } else { stop_x(stops, std.num.min(hi, to) - from) }
+                        stripe(mut v, over, l, "mark_$i", TEXT_X + a, y, b - a, TEXT_LINE, marks)
+                    }
+                    let at: u64 = 0
+                    let n: u64 = 0
+                    for part in row.text.split("\t") {
+                        let (x, wide) = (TEXT_X + stop_x(stops, at), stop_x(stops, at + part.len()) - stop_x(stops, at))
+                        if part.len() > 0u64 && x < left + e.w && x + wide > left {
+                            lies(mut v, over, "part_${i}_$n", l.x(x, wide), y, wide, 15.0) { mut v => v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v => v.text("text", part, ink) } }
+                        }
+                        at += part.len() + 1u64
+                        n += 1u64
+                    }
+                    if i == here && e.coming.len() > 0u64 {
+                        let (a, b) = (stop_x(stops, e.caret - from), stop_x(stops, e.caret - from + e.coming.len()))
+                        stripe(mut v, over, l, "coming", TEXT_X + a, y + 15.0, b - a, 1.0, t.ink)
+                    }
+                }
+            }
+        }
+    }
+    v.on_input(|move p: ui.InputEvent| -> ui.Reply<Msg> {
+        let x = if t.right { e.w - p.x } else { p.x }
+        let at = hit(rows, x + left, p.y + top)
+        match p.kind {
+            .Down { button: .Left, clicks } => .Send(writes_in(e, .Press { at, clicks, more: p.mods.shift, x, y: p.y }, cell))
+            .Move => if e.held { .Send(writes_in(e, .Pull { at, x, y: p.y }, 0.0)) } else { .Take }
+            .Up { button: .Left } => .Send(writes_in(e, .Let, 0.0))
+            .Cancel => .Send(writes_in(e, .Let, 0.0))
+            // Shift turns the wheel sideways, as everywhere.
+            .Wheel { dx, dy, precise } => .Send(writes_in(e, if p.mods.shift && dx == 0.0 { .Roll { dx: dy, dy: 0.0, soft: !precise } } else { .Roll { dx, dy, soft: !precise } }, 0.0))
+            _ => .Take
+        }
+    })
+    // Blood's own field has the keyboard, at the line with the cursor. It shows only that: the words are above.
+    let (from, to) = e.line(here)
+    let line = "${e.text[from..e.caret]}${e.coming}${e.text[e.caret..to]}"
+    let stops = row_stops(mut v, e, line, font, cell)
+    let caret = e.caret - from + (if e.coming.len() > 0u64 { e.coming_at } else { 0u64 })
+    let (x, y) = (TEXT_X + stop_x(stops, caret) - left, TEXT_Y + here.to_f32() * TEXT_LINE - top)
+    let seen = x >= 0.0 && x <= e.w && y > -TEXT_LINE && y < e.h && lo == hi && e.takes()
+    lies(mut v, over, "words", std.num.max<f32>(if t.right { e.w - x - CARET_W } else { x }, 0.0), std.num.max<f32>(y, 0.0), CARET_W, TEXT_LINE) { mut v =>
+        let clear = ui.Color.clear()
+        let st = v.style(ui.Style { font, bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), color: .Some(clear), caret_ink: .Some(if seen { caret_ink } else { clear }), pad: ui.Insets.zero(), overlay: over, blocks_input: false })
+        v.field("field", if over { "${s.tongue.say(e.title)}, ${file_name(e.path)}" } else { e.title.clone() }, "", ui.FieldSpec { w: .Fill, h: .Fill, font: .Some(font), style: st }, |move _text| writes_in(e, .Let, 0.0))
+        v.on_input(|move p: ui.InputEvent| -> ui.Reply<Msg> {
+            match p.kind {
+                .Key { key, repeat: _ } => if key_said(e, key, p.mods) is .Some(msg) { .Send(writes_in(e, msg, cell)) } else { .Pass }
+                .Text { text } => .Send(writes_in(e, .Type(text.clone()), cell))
+                .Composing { text, caret: at } => .Send(writes_in(e, .Coming { text: text.clone(), at }, cell))
+                _ => .Pass
+            }
+        })
+    }
+}
+
+priv fn stripe(mut v: ui.View<Msg>, over: bool, l: Lines, key: str, x: f32, y: f32, w: f32, h: f32, ink: ui.Color) {
+    lies(mut v, over, key, l.x(x, std.num.max<f32>(w, 0.0)), y, std.num.max<f32>(w, 0.0), h) { mut v => v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: over, blocks_input: false, bg: .Some(ink) }) }) }
+}
+
+/// The bar that scrolls across, or down, when not all is in sight.
+fn bar(mut v: ui.View<Msg>, t: Tones, e: Editor, across: bool, now: f32, x0: f32, y0: f32) {
+    let over = !e.wraps
+    let (_, long, room) = e.bar(across)
+    let from = (room - long) * clamped(now / std.num.max<f32>(if across { e.most_left() } else { e.most_top() }, 1.0))
+    // The one below goes from the left, as the lines do.
+    if across && t.right { from = room - long - from }
+    let (x, y) = if across { (x0 + BAR_EDGE, y0 + e.h - BAR_EDGE - BAR_W) } else { (x0 + e.w - BAR_EDGE - BAR_W, y0 + BAR_EDGE) }
+    let (w, h) = if across { (room, BAR_W) } else { (BAR_W, room) }
+    lies(mut v, over, if across { "across" } else { "along" }, x, y, w, h) { mut v =>
+        v.decorative()
+        v.rect("rail", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: over, blocks_input: false, corners: .Capsule, bg: .Some(faint(t.light, 0.03)) }) })
+        lies(mut v, over, "thumb", if across { from } else { 0.0 }, if across { 0.0 } else { from }, if across { long } else { w }, if across { h } else { long }) { mut v =>
+            v.rect("fill", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: over, blocks_input: false, corners: .Capsule, bg: .Some(faint(t.light, 0.5)) }) })
+        }
+        v.on_input(|move p: ui.InputEvent| -> ui.Reply<Msg> {
+            let at = if !across { p.y } else if t.right { room - p.x } else { p.x }
+            match p.kind {
+                .Down { button: .Left, clicks: _ } => .Send(writes_in(e, .Slide { across, at, pressed: true }, 0.0))
+                .Move => if e.grip is .Some(_) { .Send(writes_in(e, .Slide { across, at, pressed: false }, 0.0)) } else { .Take }
+                .Up { button: .Left } => .Send(writes_in(e, .Let, 0.0))
+                .Cancel => .Send(writes_in(e, .Let, 0.0))
+                _ => .Pass
+            }
+        })
+    }
+}

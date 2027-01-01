@@ -1,0 +1,139 @@
+namespace bloodcast
+
+priv fn bubbled(n: u64) -> State {
+    let s = State {}
+    s.prefs.bar = "bubbles"
+    s.prefs.bubbles = first_drops(n)
+    s.native_glass = true
+    s.apps = [AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }]
+    rebuild(mut s)
+    s
+}
+
+/// The frame at `ms`, with everything that should move by then moved.
+priv fn bubbled_on(mut s: State, mut w: ui.Scene<Msg>, ms: u64) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    w.input_with(mut s, ui.Input.Tick { now_ns: ms * 1000000u64 }, draw, on_msg)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+priv fn click_at(mut s: State, mut w: ui.Scene<Msg>, x: f32) {
+    w.input_with(mut s, ui.Input.Down { x, y: HEADER_H / 2.0 }, draw, on_msg)
+    w.input_with(mut s, ui.Input.Up { x, y: HEADER_H / 2.0 }, draw, on_msg)
+}
+
+test "the bar and its bubbles are together as wide as the window, however many there are" {
+    for n in 1u64..DROPS.len() + 1u64 {
+        let s = bubbled(n)
+        let last = bubble_box(s, n - 1u64, 0.0)
+        assert is_bar(s) && last.0 + last.1 == WIN_W && last.1 == HEADER_H
+        // The bar stays the largest part of it by far or at least half of it.
+        assert bar_w(s) >= WIN_W / 2.0 - 40.0 && bubble_box(s, 0u64, 0.0).0 > bar_w(s)
+        // Melted, each one reaches the middle of what is before it, and the end stays where it is.
+        for i in 0..n {
+            let b = bubble_box(s, i, 1.0)
+            let before = if i == 0u64 { bar_w(s) } else { let a = bubble_box(s, i - 1u64, 1.0); a.0 + a.1 }
+            assert b.0 <= before - HEADER_H / 2.0 && b.0 + b.1 == bubble_box(s, i, 0.0).0 + HEADER_H
+        }
+    }
+    // None of that without a bar, or beside the one with the list.
+    let s = bubbled(3u64)
+    s.prefs.bar = "list"
+    assert bubbles_of(s) == 0u64 && bar_w(s) == WIN_W && beside_bar(s) == 0.0
+    s.prefs.bar = "bubbles"
+    s.os = .Linux
+    assert bubbles_of(s) == 0u64 && bubble_at(s, WIN_W - 10.0) is .None
+}
+
+test "a click on a bubble opens its view, and out of the view the bubbles are back" {
+    for i in 0u64..3u64 {
+        let s = bubbled(3u64)
+        let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+        bubbled_on(mut s, mut w, 1000u64)
+        let b = bubble_box(s, i, 0.0)
+        assert bubble_at(s, b.0 + 1.0) == .Some(i) && bubble_at(s, b.0 - 1.0) is .None
+        click_at(mut s, mut w, b.0 + b.1 / 2.0)
+        assert s.mode == DROPS[i] && !is_bar(s) && bubble_at(s, b.0 + 1.0) is .None
+        take_in(mut s, .Hide)
+        assert s.mode is .All && is_bar(s) && !s.want_hide
+    }
+}
+
+test "beside bubbles the sign at the start does nothing, and once they are gone it opens the views" {
+    let s = bubbled(3u64)
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    assert lead_does(s) is .None
+    bubbled_on(mut s, mut w, 1000u64)
+    click_at(mut s, mut w, INSET + 10.0)
+    assert !s.menu.open && is_bar(s)
+    // So the bar can be dragged there.
+    assert palette_grip(s, w, INSET + 10.0, HEADER_H / 2.0)
+    // Down unfolds it with nothing typed, and then nothing else on it leads to the views.
+    take_in(mut s, .Move(1))
+    assert !is_bar(s) && s.query == "" && (lead_does(s) ?? ("", Msg.Hide)).0.starts_with("Views")
+    for ms in 1u64..60u64 { bubbled_on(mut s, mut w, 1000u64 + ms * 16u64) }
+    assert !palette_grip(s, w, INSET + 10.0, HEADER_H / 2.0)
+    click_at(mut s, mut w, INSET + 10.0)
+    assert s.menu.open && !s.menu.drops && s.menu.items.len() == VIEWS.len()
+    take_in(mut s, .Hide)
+    take_in(mut s, .SetQuery("n"))
+    assert lead_does(s) is .Some(_)
+    // So it does in a view.
+    take_in(mut s, .SetQuery(""))
+    update(mut s, .SetMode(.Files))
+    assert (lead_does(s) ?? ("", Msg.Hide)).0.starts_with("Views")
+}
+
+test "a bubble is no place to drag the bar by, and what is between them is" {
+    let s = bubbled(3u64)
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    bubbled_on(mut s, mut w, 1000u64)
+    for i in 0u64..3u64 {
+        let b = bubble_box(s, i, 0.0)
+        assert !palette_grip(s, w, b.0 + b.1 / 2.0, HEADER_H / 2.0)
+    }
+    assert palette_grip(s, w, bar_w(s) / 2.0, HEADER_H / 2.0)
+    // Neither is one that melts, for as long as something of it is there.
+    take_in(mut s, .SetQuery("n"))
+    let melting: u64 = 0
+    for ms in 0u64..60u64 {
+        bubbled_on(mut s, mut w, 1000u64 + ms * 16u64)
+        let melted = melted_now(w)
+        if melted >= 1.0 { continue }
+        melting += 1u64
+        for i in 0u64..3u64 {
+            let b = bubble_box(s, i, melted)
+            assert !palette_grip(s, w, b.0 + b.1 / 2.0, HEADER_H / 2.0)
+        }
+    }
+    assert melting > 2u64 && !is_bar(s) && palette_grip(s, w, WIN_W - 5.0, HEADER_H / 2.0)
+}
+
+test "the bubbles melt into the bar before it unfolds, and come out of it once it is folded" {
+    let s = bubbled(3u64)
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    bubbled_on(mut s, mut w, 1000u64)
+    let apart = necks_of(s, w)
+    assert apart.len() == 8u64 && apart[0] == bar_w(s) && apart[1] == 0.0 && !w.wants_frame()
+    take_in(mut s, .SetQuery("n"))
+    assert beside_bar(s) == 0.0
+    bubbled_on(mut s, mut w, 1000u64)
+    let reached = 0.0
+    for ms in 1u64..60u64 {
+        bubbled_on(mut s, mut w, 1000u64 + ms * 16u64)
+        let now = melted_now(w)
+        assert now >= reached
+        // It gets no taller before all of it is one bar.
+        if now < 1.0 { assert shape_of(w)[0] == HEADER_H }
+        reached = now
+    }
+    assert reached == 1.0 && necks_of(s, w).len() == 2u64 && shape_of(w)[0] == WIN_H && !w.wants_frame()
+    take_in(mut s, .SetQuery(""))
+    bubbled_on(mut s, mut w, 3000u64)
+    for ms in 1u64..60u64 {
+        bubbled_on(mut s, mut w, 3000u64 + ms * 16u64)
+        if melted_now(w) < 1.0 { assert shape_of(w)[0] == HEADER_H }
+    }
+    assert melted_now(w) == 0.0 && necks_of(s, w).len() == 8u64 && !w.wants_frame()
+}

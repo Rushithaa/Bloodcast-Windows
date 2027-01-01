@@ -1,0 +1,95 @@
+namespace bloodcast
+
+priv fn hexed(hex: str) -> Vec<u8> { (try std.text.from_hex(hex)).ok() ?? [] }
+
+/// What came out, in one word when it is not a text.
+priv fn came(o: Opened) -> str {
+    match o {
+        .Text(t) => t.clone()
+        .Asks => "(asks)"
+        .Wrong => "(wrong)"
+        .Bad(why) => "(bad) $why"
+    }
+}
+
+const LONG_KEY: str = "feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308"
+
+test "the cipher gives what NIST published for a start value of another length" {
+    let text = hexed("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39")
+    let got = sealed_with(hexed(LONG_KEY), hexed("cafebabefacedbad"), text)
+    assert std.enc.hex_str(got[0u64..text.len()]) == "c3762df1ca787d32ae47c13bf19844cbaf1ae14d0b976afac52ff7d79bba9de0feb582d33934a4f0954cc2363bc73f7862ac430e64abe499f47c9b1f"
+}
+
+test "the seal is the one that Blood makes, for every length around a block" {
+    let key = hexed(LONG_KEY)
+    let start = hexed("cafebabefacedbaddecaf888")
+    let text: Vec<u8> = []
+    for n in 0..70u64 {
+        let theirs = std.bytes.Bytes.new()
+        assert (try std.crypto.aes_gcm_seal(key, start, [], text, mut theirs)) is .Ok
+        assert sealed_with(key, start, text) == std.bytes.Bytes.into_vec(move theirs)
+        text.push((n * 37u64 & 255u64).to_u8())
+    }
+}
+
+test "one changed byte or another key opens nothing" {
+    let key = hexed(LONG_KEY)
+    let start = hexed("000102030405060708090a0b0c0d0e0f")
+    let all = sealed_with(key, start, "some text that is longer than a block")
+    let n = all.len() - 16u64
+    assert unsealed(key, start, all[0u64..n], all[n..]) is .Some(t) && t == std.bytes.of_str("some text that is longer than a block")
+    for i in 0..all.len() {
+        let other = all.clone()
+        other[i] = other[i] ^ 1u8
+        assert unsealed(key, start, other[0u64..n], other[n..]) is .None
+    }
+    key[31] = key[31] ^ 1u8
+    assert unsealed(key, start, all[0u64..n], all[n..]) is .None
+}
+
+test "an export is opened with its passphrase and with no other" {
+    let salt = hexed("101112131415161718191a1b1c1d1e1f")
+    let start = hexed("000102030405060708090a0b0c0d0e0f")
+    let .Some(box) = locked_box("{\"snippets\":[]}", "correct horse", salt, start) else {
+        assert false
+        return
+    }
+    assert came(open_locked(box, "")) == "(asks)" && came(open_locked(box, "correct horsf")) == "(wrong)" && came(open_locked(box, "correct horse")) == "{\"snippets\":[]}"
+    // Cut short anywhere, it says so and never falls over.
+    for n in 8..box.len() { assert !(open_locked(box[0u64..n], "") is .Text(_)) }
+    assert !(open_locked(box[0u64..box.len() - 1u64], "correct horse") is .Text(_))
+    // A heading that claims to be longer than the file.
+    let odd = box.clone()
+    odd[11] = 127u8
+    assert came(open_locked(odd, "x")) == "(bad) $NOT_A_BOX"
+}
+
+test "one without a passphrase and the kinds from before are read too" {
+    let text = "{\"quicklinks\":[]}"
+    let plain: Vec<u8> = std.bytes.of_str("RAYCFG3\n")
+    let head = std.compress.gzip.compress("{\"schemaVersion\":3,\"encryption\":null}")
+    for i in 0..4u64 { plain.push((head.len() >> 8u64 * i & 255u64).to_u8()) }
+    for b in head { plain.push(b) }
+    for b in std.compress.gzip.compress(text) { plain.push(b) }
+    assert came(open_locked(plain, "")) == text
+    assert came(open_locked(std.compress.gzip.compress(text), "")) == text && came(open_locked(text, "")) == text
+    // In letters, sealed and not.
+    let salt = hexed("101112131415161718191a1b1c1d1e1f")
+    let start = hexed("000102030405060708090a0b")
+    let .Some(key) = (try { std.crypto.scrypt("password", salt, std.crypto.ScryptParams.new(14u8, 8u32, 1u32)?, 32u64)? }).ok() else {
+        assert false
+        return
+    }
+    let all = sealed_with(key, start, std.compress.gzip.compress(text))
+    let n = all.len() - 16u64
+    let letters = "{\"schemaVersion\":2,\"encryption\":{\"salt\":\"${std.enc.hex_str(salt)}\",\"iv\":\"${std.enc.hex_str(start)}\",\"authTag\":\"${std.enc.hex_str(all[n..])}\"},\"data\":\"${std.enc.hex_str(all[0u64..n])}\"}"
+    assert came(open_locked(std.compress.gzip.compress(letters), "")) == "(asks)" && came(open_locked(letters, "password")) == text && came(open_locked(letters, "passwore")) == "(wrong)"
+    assert came(open_locked("{\"data\":\"${std.enc.hex_str(std.bytes.of_str(text))}\"}", "")) == text
+}
+
+test "the oldest kind is opened with the key made by openssl" {
+    let old = hexed("000102030405060708090a0b0c0d0e0fb6da855be0fa41fd08d882ed2cb9237736b85e6cef775f2af906507adeea6147d04b459f044fadd1d024323820fa06bf038539191d67fa80419e7b6da6636ddecbd8eaf57c217f6e92c86aa8f615d413feb26ce5ddce46ccbad679a2c3b5a4d4")
+    assert came(open_locked(old, "")) == "(asks)" && came(open_locked(old, "longwordz")) == "(wrong)"
+    assert came(open_locked(old, "longwords")).contains("\"name\":\"Old\"")
+    assert came(open_locked([0x80u8, 2u8, 3u8], "x")) == "(bad) $NOT_A_BOX" && came(open_locked([0xFFu8, 0xFEu8, 0x00u8], "")) == "(bad) $NOT_A_BOX"
+}

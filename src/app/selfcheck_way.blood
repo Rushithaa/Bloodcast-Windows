@@ -1,0 +1,50 @@
+/// Steps of the self-check, see selfcheck.blood: one window at a time, from the search to Settings to What's New and back.
+namespace bloodcast
+
+const WAY_STEPS: u64 = 300
+
+fn way_shown(step: u64, p: PaletteWindow, s: State) -> bool needs { Native } {
+    match step - WAY_STEPS {
+        0 | 3 | 4 | 5 => s.pane.open && !p.visible && Native.form_state() % 4u64 == 3u64
+        1 | 2 | 6 => p.visible && !s.pane.open
+        _ => true
+    }
+}
+
+fn check_way(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step - WAY_STEPS {
+        0 => {
+            expect(mut c, "the search turns into Settings", s.pane.open && !p.visible && s.pane.came)
+            s.log.show = true
+        }
+        1 => {
+            expect(mut c, "Settings turns into What's New", p.visible && !s.pane.open && is_reading(s))
+            list_way(mut s)
+            s.dirty = true
+        }
+        2 => {
+            expect(mut c, "which lists the way there", [m.label.clone() for m in s.menu.items] == ["Bloodcast", "About", "What’s New"])
+            save_palette(mut c, s, p, "way-from-news")
+            update(mut s, .CloseMenu)
+            update(mut s, .Back)
+        }
+        3 => {
+            expect(mut c, "Back leads to the page it was opened from", s.pane.open && !p.visible && s.pane.page is .About)
+            update(mut s, .Pane(.Go(.Clipboard)))
+            s.dirty = true
+        }
+        4 => {
+            expect(mut c, "the arrow in Settings lists the way", Native.form_press("way") == 1u64)
+        }
+        5 => {
+            save_window(mut c, "way-from-settings", true)
+            for key in [0xF729u64, 13u64] { Native.form_key(key, if key == 13u64 { 36u64 } else { 115u64 }, 0u64) }
+        }
+        _ => {
+            expect(mut c, "and leads right back to the search", p.visible && !s.pane.open && !is_reading(s))
+            update(mut s, .SetMode(.Files))
+            s.dirty = true
+            c.step = 50u64
+        }
+    }
+}

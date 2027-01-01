@@ -1,0 +1,143 @@
+/// What can be tried out. All of it is off, and only a line in settings.txt turns it on: `trial = letters, place, last, columns,
+/// learned`. The last one is in learned.blood.
+namespace bloodcast
+
+pub const TRIALS: [str; 5] = ["letters", "place", "last", "columns", "learned"]
+/// How long the rows of an extension are good enough to stand there while it is asked again, in seconds, and of how many places.
+priv const LAST_GOOD_S: i64 = 600
+priv const MOST_LAST: u64 = 8
+
+fn tries(s: State, what: str) -> bool { s.prefs.trial.contains(what) }
+
+/// Where in `title` the letters of `query` are, as the bytes from and to, from left to right. Each of its words counts where it
+/// begins one, or else anywhere. A single word may also be the first letters of several.
+pub fn typed_parts(query: str, title: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let words = [w.clone() for w in query.split(" ") if plain(w).len() > 0u64]
+    for w in words {
+        let found: Option<(u64, u64)> = .None
+        let first = true
+        let at: u64 = 0
+        while at < title.len() {
+            let end = met_until(w, title, at)
+            if end > at && !out.any(|p| at < p.1 && end > p.0) {
+                if first { found = .Some((at, end)); break }
+                if found is .None { found = .Some((at, end)) }
+            }
+            let next = std.text.next_grapheme(title, at)
+            first = is_gap(title.byte(at))
+            at = next
+        }
+        if found is .Some(p) { out.push(p) } else if words.len() == 1u64 { return first_letters(w, title) }
+    }
+    out.sort_by { a, b => a.0.cmp(b.0) }
+    out
+}
+
+priv fn is_gap(b: u8) -> bool { b == 32u8 || b == 45u8 || b == 95u8 || b == 46u8 || b == 47u8 || b == 40u8 }
+
+/// `vsc` in `Visual Studio Code`, or nothing when a letter is left over.
+priv fn first_letters(word: str, title: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    let first = true
+    let at: u64 = 0
+    while at < title.len() && from < word.len() {
+        let next = std.text.next_grapheme(title, at)
+        let letter = std.text.next_grapheme(word, from)
+        if first && met_until(word[from..letter].clone(), title, at) == next {
+            out.push((at, next))
+            from = letter
+        }
+        first = is_gap(title.byte(at))
+        at = next
+    }
+    if from < word.len() { [] } else { out }
+}
+
+/// The title of a row. In the trial the letters that were typed are as bright as the ink goes and the others step back. Nothing
+/// moves for it: they are drawn over themselves.
+fn draw_title(mut v: ui.View<Msg>, s: State, item: ResultItem, title: str, font: ui.Font, on: bool, bright: ui.StyleId, plain: ui.StyleId, soft: ui.Color) {
+    let trying = tries(s, "letters") && s.query.len() > 0u64 && !is_rtl(title)
+    let parts: Vec<(u64, u64)> = if trying { typed_parts(s.query, title) } else { [] }
+    // Without any it was found by something else than its name, and steps back too.
+    if parts.len() == 0u64 && !(trying && item.section == "Results") {
+        v.text("title", title, if on { bright } else { plain })
+        return
+    }
+    let quiet = if on { plain } else { v.style(ui.Style { font, color: .Some(soft) }) }
+    v.stack("title", ui.Box { w: .Hug, h: .Hug }) { mut v =>
+        v.text("all", title, quiet)
+        for i in 0..parts.len() {
+            let (from, to) = parts[i]
+            let part = title[from..to].clone()
+            v.row_ix(i, ui.Box { w: .Hug, h: .Hug }) { mut v =>
+                v.spacer("before", .Fixed { pt: v.measure_text(title[0u64..to].clone(), font) - v.measure_text(part, font) }, .Fixed { pt: 1.0 })
+                v.text("part", part, bright)
+            }
+        }
+    }
+}
+
+/// The heading that what is at the top of the list belongs to, once it is scrolled away, or `""`.
+pub fn scrolled_place(s: State) -> str {
+    if !tries(s, "place") || s.scroll <= 0.0 || previewing(s) { return "" }
+    let y: f32 = 0.0
+    let heading: f32 = 0.0
+    for i in 0..s.results.len() {
+        if starts_section(s, i) { heading = y }
+        y += section_height(s, i) + item_height(s, i)
+        if y > s.scroll { return if heading < s.scroll { said_section(s, s.results[i]) } else { "" } }
+    }
+    ""
+}
+
+/// The rows that a place of an extension had last.
+pub struct LastRows {
+    pub asked: str
+    pub at: i64
+    pub told: Told
+}
+
+/// Keep `told` for the next visit. What is typed for, handed on or secret is not kept.
+fn keep_rows(mut s: State, asked: str, told: Told) {
+    if !tries(s, "last") || handed_here(s) is .Some(_) || told.failed || told.rows.len() == 0u64 || (is_live(s) && s.query.len() > 0u64) { return }
+    s.extending.last = [LastRows { asked: l.asked.clone(), at: l.at, told: l.told.clone() } for l in s.extending.last if l.asked != asked]
+    if told.rows.any(|r| r.acts.any(|a| a.hidden)) { return }
+    if s.extending.last.len() >= MOST_LAST { s.extending.last = [LastRows { asked: l.asked.clone(), at: l.at, told: l.told.clone() } for l in s.extending.last[1u64..]] }
+    s.extending.last.push(LastRows { asked: asked.clone(), at: s.now, told: Told { say: "", again: 0, more: "", ..told.clone() } })
+}
+
+/// Put them where they stood, until the extension has answered.
+fn stand_in(mut s: State) {
+    if !tries(s, "last") || handed_here(s) is .Some(_) { return }
+    let asked = asked_of(s)
+    for l in s.extending.last { if l.asked == asked && s.now - l.at < LAST_GOOD_S { s.extending.told = l.told.clone(); return } }
+}
+
+/// How wide each part of the notes is where every row of an extension has as many, such as a price and by how much it changed.
+/// Then they stand below each other.
+fn note_columns(mut v: ui.View<Msg>, s: State, font: ui.Font) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if !tries(s, "columns") || !is_extending(s) || is_asking(s) { return out }
+    for i in 0..std.num.min(s.results.len(), 100u64) {
+        let item = s.results[i]
+        if !(item.kind is .Extended) || item.note.len() == 0u64 { continue }
+        let parts = note_parts(s, item)
+        if out.len() == 0u64 { out = [0.0f32 for _ in 0..parts.len()] }
+        if parts.len() != out.len() || parts.len() < 2u64 { return [] }
+        for k in 0..parts.len() { out[k] = std.num.max<f32>(out[k], std.f32.ceil(v.measure_text(parts[k], font))) }
+    }
+    if columns_wide(out) > WORD_ROOM { [] } else { out }
+}
+
+/// Between two of them.
+const NOTE_GAP: f32 = 18.0
+
+fn columns_wide(columns: Vec<f32>) -> f32 {
+    let wide: f32 = 0.0
+    for c in columns { wide += c + (if wide > 0.0 { NOTE_GAP } else { 0.0 }) }
+    wide
+}
+
+fn note_parts(s: State, item: ResultItem) -> Vec<str> { [p.trim().clone() for p in said_note(s, item).split(" · ")] }

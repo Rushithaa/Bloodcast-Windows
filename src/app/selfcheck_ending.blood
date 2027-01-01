@@ -1,0 +1,19 @@
+/// The steps of the self-check in which the field finishes a name, see src/search/ending.blood.
+namespace bloodcast
+
+fn check_ending(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        145 => post_text(p.sh, "no")
+        146 => {
+            expect(mut c, "the field finishes the selected name", s.query == "no" && (s.tongue.right || ending(s).len() > 0u64))
+            save_palette(mut c, s, p, "86-name-finished")
+            post_key(p.sh, ui.engine.HOST_KEY_RIGHT)
+        }
+        _ => {
+            let name = if s.results.get_view(s.sel) is .Some(item) { plain(said_title(s, item)) } else { "" }
+            expect(mut c, "and Right takes the rest of it", s.tongue.right || (s.query.len() > 2u64 && eq_ci(plain(s.query), name) && ending(s) == ""))
+            save_palette(mut c, s, p, "87-name-taken")
+            update(mut s, .Hide)
+        }
+    }
+}

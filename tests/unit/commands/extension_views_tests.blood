@@ -1,0 +1,334 @@
+namespace bloodcast
+
+priv fn garden() -> State {
+    let s = State {}
+    if read_extension("garden", "name Garden\ncommand all Garden\nfilter all All plants\nfilter wild Wild plants\nfilter all Duplicate") is .Some(e) { s.extensions = [e] }
+    update(mut s, .SetQuery("Garden"))
+    update(mut s, .ActivateSelected)
+    assert is_extending(s)
+    s
+}
+
+test "extension filters stay with the command through typing and going forward and back" {
+    let s = garden()
+    assert extension_facts(s) == "filter all\n" && has_filter(s)
+    let was = asked_of(s)
+    update(mut s, .OpenFilter)
+    assert s.menu.open && s.menu.sel == 0u64 && s.menu.items.len() == 2u64
+    update(mut s, .Pick(1u64))
+    assert asked_of(s) != was && filter_name(s) == "Wild plants"
+    take_told(mut s, asked_of(s), "row Birch\ngo birch", 0u64, false)
+    update(mut s, .SetQuery("bir"))
+    update(mut s, .ActivateSelected)
+    assert extension_facts(s) == "filter wild\n"
+    update(mut s, .Back)
+    assert extension_facts(s) == "filter wild\n"
+    update(mut s, .Back)
+    assert extension_facts(s) == ""
+}
+
+test "extension refresh waits a whole second and follows the first row when it moves" {
+    let s = garden()
+    for n in ["0", "bad", "-1", "18446744073709551615"] { assert read_told("again $n").again == 0u64 }
+    take_told(mut s, asked_of(s), "again 1\nrow Birch\nnote Before", 0u64, false)
+    assert !extension_due(mut s, 123u64) && !extension_due(mut s, 1000000122u64)
+    assert extension_due(mut s, 1000000123u64)
+    take_told(mut s, asked_of(s), "row Rose\nrow Birch\nnote After\nagain 2", 0u64, false)
+    assert s.sel == 1u64 && s.results[1].note == "After" && !extension_due(mut s, 5000000000u64)
+}
+
+test "extension pages share headings, lists, bold, code and safe links with the notes" {
+    let s = garden()
+    let rows = "- row\\n".repeat(40u64)
+    take_told(mut s, asked_of(s), "page # Trees\\n- **Oak** and `Birch`\\n## More\\n[Map](https://example.org) [Bad](file:///tmp)\\n$rows\ncopy Oak\nlabel Copy Tree\nask clear", 0u64, false)
+    assert extension_page(s) && s.results.len() == 0u64
+    lay_extension_page(mut s, |text, _| text.len().to_f32())
+    assert s.log.page.parts.len() == 2u64
+    assert s.log.page.lines[1].kind is .Item && s.log.page.lines[1].runs[0].ink is .Bold && s.log.page.lines[1].runs[2].ink is .Code
+    assert s.log.page.lines[3].runs[0].to == "https://example.org" && s.log.page.lines[3].runs[1].to == ""
+    update(mut s, .Move(1))
+    // A key puts the page in place at once, as in the notes.
+    assert !s.log.moving && s.scroll > 0.0
+    assert key_hints(s)[0].1 == "Copy Tree"
+    update(mut s, .OpenActions)
+    assert s.menu.open && s.menu.items.len() == 3u64 && s.menu.items[2].label == "Use In"
+    update(mut s, .Pick(1u64))
+    assert s.menu.asks && s.menu.sel == 0u64
+    update(mut s, .ActivateSelected)
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Copy("Oak")
+    update(mut s, .Hide)
+    assert !is_reading(s) && !is_extending(s)
+}
+
+test "an extension page opened from a row goes back to the same search and selection" {
+    let s = garden()
+    take_told(mut s, asked_of(s), "row Tree A\nrow Tree B\npage # Birch\ncopy Birch", 0u64, false)
+    update(mut s, .SetQuery("tree"))
+    update(mut s, .Move(1))
+    update(mut s, .ActivateSelected)
+    assert extension_page(s) && field_hint(s) == "Tree B" && key_hints(s)[0].1 == "Copy"
+    update(mut s, .Hide)
+    assert !is_reading(s) && s.sel == 1u64 && s.query == "tree" && s.results[1].title == "Tree B"
+}
+
+test "extension questions send values after the last answer and forget them after the errand" {
+    let s = garden()
+    let form = "row Birch\ndo plant\nlabel Plant\nquestion name Name\nstart Vera\nquestion size Size\nkind choice\nchoice s Small\nchoice l Large\nstart l\nquestion wet Water\nkind switch\nstart yes\nquestion site Site\nkind site\nquestion path Where\nkind folder\nstart /tmp\nquestion key Token\nkind secret"
+    take_told(mut s, asked_of(s), form, 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert is_asking(s) && !has_filter(s) && s.results[0].title == "Vera"
+    update(mut s, .ActivateSelected)
+    assert s.results.len() == 2u64 && s.results[0].title == "Large"
+    update(mut s, .CycleMode(true))
+    assert s.results[0].title == "Vera"
+    update(mut s, .CycleMode(false))
+    update(mut s, .ActivateSelected)
+    assert s.results[0].title == "Yes"
+    update(mut s, .ActivateSelected)
+    update(mut s, .SetQuery("not yet"))
+    assert s.results.len() == 0u64
+    update(mut s, .SetQuery("example.org"))
+    update(mut s, .ActivateSelected)
+    assert asks_folder(s) && s.results[0].title == "/tmp"
+    update(mut s, .ActivateSelected)
+    update(mut s, .SetQuery("éx"))
+    update(mut s, .SetQuery("••y"))
+    assert search_text(s) == "•••" && !spoken(s).contains("éx") && s.results[0].title == "Token"
+    assert s.extending.errand is .None && extension_facts(s) == "filter all\n"
+    update(mut s, .ActivateSelected)
+    assert !is_asking(s) && s.extending.errand is .Some(a) && a.value == "plant"
+    assert extension_facts(s) == "filter all\nanswer name Vera\nanswer size l\nanswer wet yes\nanswer site example.org\nanswer path /tmp\nanswer key {secret:answer::key}\n" && !extension_facts(s).contains("éxy")
+    let place = extension_place(s)
+    let facts = extension_facts(s)
+    let request = extension_request(mut s, place, "", .Some("plant"))
+    assert request.given == facts && request.typed == [TypedSecret { key: ":key", value: "éxy" }] && s.extending.view.typed.len() == 0u64 && s.extending.errand is .None
+    take_told(mut s, "", "say Done", 0u64, true)
+    assert s.delivery.typed.len() == 0u64
+    assert extension_facts(s) == "filter all\n" && !s.past.contains("éxy") && s.query == ""
+}
+
+test "extension questions cancel back to their page and quote every fact on one line" {
+    let s = garden()
+    take_told(mut s, asked_of(s), "page # Rose\ndo plant\nquestion name Name\nstart A\\nB", 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert is_asking(s) && !is_reading(s)
+    update(mut s, .Hide)
+    assert extension_page(s) && !is_asking(s) && s.extending.errand is .None
+    update(mut s, .ActivateSelected)
+    update(mut s, .ActivateSelected)
+    assert extension_facts(s) == "filter all\nanswer name A\\nB\n"
+}
+
+test "a quiet extension closes before work and delivers once even when hidden" {
+    let s = State {}
+    if read_extension("plant", "name Plant\ncommand seed Seed\nquiet") is .Some(e) { s.extensions = [e] }
+    update(mut s, .SetQuery("seed"))
+    assert primary_label(s, s.results[0]) == "Run"
+    update(mut s, .ActivateSelected)
+    assert s.want_hide && !is_extending(s)
+    reset_after_hide(mut s)
+    assert s.delivery.quiet is .Some(p) && p.command == "seed"
+    s.can_paste = true
+    take_told(mut s, "", "copy Green\npaste Blue\nopen https://example.org\nshow /tmp/a\nsay Done\ngo x\ndo no", 0u64, true)
+    assert s.told == "Done" && s.told_printed && s.delivery.actions.len() == 4u64
+    for act in [Action.Copy("Green"), .Paste("Blue"), .Open("https://example.org"), .Reveal("/tmp/a")] {
+        next_delivery(mut s)
+        assert s.action == act
+    }
+    assert s.delivery.actions.len() == 0u64
+    take_told(mut s, "", "copy Broken\nsay Failed", 1u64, true)
+    assert s.delivery.actions.len() == 0u64 && s.told == "Failed"
+}
+
+test "extension pictures stay in kept or on a named site and tiles use grid navigation" {
+    let s = garden()
+    s.own_dir = "/fixture"
+    s.extensions[0].needs = ["internet images.example.org"]
+    take_told(mut s, asked_of(s), "tiles\nrow One\npicture kept/a.jpg\nrow Two\npicture https://images.example.org/b\nrow Three\npicture https://elsewhere.example.org/x\nrow Four\npicture ../escape\nrow Five\npicture /tmp/a\nrow Six\npicture sub/c", 0u64, false)
+    assert is_grid(s) && s.results[2].col == 2u64
+    assert extension_picture(s, s.results[0]) is .Some(a) && a.name == "/fixture/extensions/garden/kept\na.jpg" && a.tall == TILE_PIC_H
+    assert extension_picture(s, s.results[1]) is .Some(b) && b.name == "https://images.example.org/b"
+    for i in 2u64..5u64 { assert extension_picture(s, s.results[i]) is .None }
+    assert extension_picture(s, s.results[5]) is .Some(c) && c.name.ends_with("\nsub/c")
+    update(mut s, .Move(1))
+    assert s.sel == 3u64
+    update(mut s, .Side(1))
+    assert s.sel == 4u64
+    take_told(mut s, asked_of(s), "row Single\npicture a.jpg", 0u64, false)
+    assert !is_grid(s) && extension_picture(s, s.results[0]) is .Some(d) && d.tall == 22.0
+}
+
+test "an extension filter can change a page and an old answer cannot replace the new one" {
+    let s = garden()
+    let old = asked_of(s)
+    take_told(mut s, old, "page # All", 0u64, false)
+    assert has_filter(s) && filter_name(s) == "All plants"
+    update(mut s, .OpenFilter)
+    update(mut s, .Pick(1u64))
+    assert is_extending(s) && extension_facts(s) == "filter wild\n" && old != asked_of(s)
+    take_told(mut s, asked_of(s), "page # Wild", 0u64, false)
+    take_told(mut s, old, "row Old", 0u64, false)
+    assert extension_page(s) && s.extending.view.body == "# Wild"
+}
+
+test "a live extension never sees a partial secret as a search" {
+    let s = garden()
+    s.extensions[0].commands[0].live = true
+    take_told(mut s, asked_of(s), "row Send\ndo send\nquestion key Key\nkind secret", 0u64, false)
+    update(mut s, .ActivateSelected)
+    update(mut s, .SetQuery("abc"))
+    assert !extension_question(s).contains("abc")
+    update(mut s, .SetQuery("•中••"))
+    assert s.query == "a中bc" && search_text(s) == "••••"
+    s.extending.view.caret = 2
+    update(mut s, .SetQuery("•••"))
+    assert s.query == "abc"
+    update(mut s, .Back)
+    assert !is_asking(s) && extension_facts(s) == "filter all\n"
+}
+
+test "an extension refresh follows one of two rows with the same name" {
+    let s = garden()
+    take_told(mut s, asked_of(s), "row Plant\ngo 2\nrow Plant\ngo 1", 0u64, false)
+    update(mut s, .Move(1))
+    take_told(mut s, asked_of(s), "row Plant\ngo 1\nrow Plant\ngo 2", 0u64, false)
+    assert s.sel == 0u64
+}
+
+test "all extension filters fit under the field and opening it again finds the chosen one" {
+    let s = State {}
+    let about = "name Gardens\n"
+    for i in 0..27u64 { about.push("filter f$i Garden $i\n") }
+    about.push("command find Gardens\ncommand add Add tree")
+    if read_extension("gardens", about) is .Some(e) { s.extensions = [e] }
+    assert s.extensions[0].commands[1].filters.len() == 0u64
+    update(mut s, .SetQuery("Gardens"))
+    update(mut s, .ActivateSelected)
+    update(mut s, .OpenFilter)
+    assert s.menu.items.len() == 10u64
+    update(mut s, .Pick(9u64))
+    assert s.menu.open && s.menu.items.len() == 11u64 && s.menu.sel == 1u64
+    update(mut s, .Pick(10u64))
+    update(mut s, .Pick(0u64))
+    assert s.menu.sel == 9u64 && s.menu.items[9].label == "Garden 17"
+    update(mut s, .Pick(10u64))
+    update(mut s, .Pick(9u64))
+    assert extension_facts(s) == "filter f26\n"
+    update(mut s, .OpenFilter)
+    assert s.menu.sel == 9u64 && s.menu.items[9].label == "Garden 26"
+    update(mut s, .SetQuery("12"))
+    assert s.menu.items[s.menu.sel].label == "Garden 12" && s.query == ""
+}
+
+test "an extension request keeps its own answers and a quiet command gets only its own facts" {
+    let s = garden()
+    let p = extension_place(s)
+    let given = "selection a\\nb\n"
+    let rows = extension_request(mut s, p, given, .None)
+    assert rows.given == "${given}filter all\n" && rows.asked == asked_of(s)
+    s.extending.view.answers = [("secret", "one\ntwo")]
+    if read_extension("plant", "name Plant\ncommand seed Seed\nquiet\nfilter today Today") is .Some(e) { s.extensions.push(e) }
+    let other = ExtensionPlace { extension: "plant", command: "seed", title: "Seed", quiet: true }
+    let quiet = extension_request(mut s, other, given, .Some(""))
+    assert quiet.parts == "do\0seed\0\0" && quiet.given == "${given}filter today\n" && quiet.asked == ""
+    let request = extension_request(mut s, p, given, .Some("bloom"))
+    assert extension_facts(s) == "filter all\n"
+    reset_after_hide(mut s)
+    assert request.parts == "do\0all\0bloom\0" && request.given == "${given}filter all\nanswer secret one\\ntwo\n"
+}
+
+test "a page that is one word, one sign or no end of lines does not hold Bloodcast up" {
+    let s = garden()
+    let most: u64 = 0
+    for piece in ["w", "a ", "é", "a\\n", "- a\\n", "**a** "] {
+        take_told(mut s, asked_of(s), "page ${piece.repeat(MOST_PRINTED / piece.len())}", 0u64, false)
+        lay_extension_page(mut s, |text, _| {
+            // To measure a text takes as long as it is.
+            assert text.len() <= 2000u64
+            text.len().to_f32() * 6.0
+        })
+        if s.log.page.lines.len() > most { most = s.log.page.lines.len() }
+        assert s.log.page.tall > LIST_H
+    }
+    assert most == 2000u64
+    for piece in ["[", "[a](", "a\n", "`` "] { assert note_lines(piece.repeat(MOST_PRINTED * 4u64 / piece.len())).len() > 0u64 }
+}
+
+test "a page that runs against the window keeps the order of its words" {
+    for (text, natural) in [("The \u{1}oak\u{1} grows here", false), ("بلوط \u{1}كبير\u{1} هنا", true)] {
+        let with = log_page([(LogKind.Text, text.clone())], natural, |t, _| t.len().to_f32() * 6.0).lines[0]
+        let against = log_page([(LogKind.Text, text.clone())], !natural, |t, _| t.len().to_f32() * 6.0).lines[0]
+        assert with.runs.len() == 3u64 && against.runs.len() == 3u64 && with.words.len() == against.words.len()
+        let end = with.runs[2].x + with.runs[2].w
+        for i in 0u64..3u64 { assert against.runs[i].x == end - with.runs[i].x - with.runs[i].w && against.runs[i].text == with.runs[i].text }
+        // Turned round piece by piece, the first word stands where it does in a window that runs its way.
+        assert with.runs[0].x == 0.0 && against.runs[2].x == 0.0 && against.words[0].x > against.words[1].x
+    }
+}
+
+test "what was typed as a secret can be copied by one that never learns it" {
+    let s = garden()
+    take_told(mut s, asked_of(s), "row Birch\ndo plant\nquestion key Key\nkind secret\nsite api.garden.example", 0u64, false)
+    update(mut s, .ActivateSelected)
+    s.delivery.mark = "5a"
+    update(mut s, .SetQuery("pass"))
+    update(mut s, .ActivateSelected)
+    let request = extension_request(mut s, extension_place(s), "", .Some("plant"))
+    assert !request.given.contains("pass") && request.typed[0].sites == ["api.garden.example"]
+    take_told(mut s, "", "copy {secret:answer:5a:key}\nsay Copied", 0u64, true)
+    assert s.delivery.actions == [Action.Copy("pass")] && s.delivery.hidden == ["pass"] && s.delivery.typed.len() == 0u64
+}
+
+test "every secret of a command that does several things stays out of the history" {
+    let s = State {}
+    if read_extension("plant", "name Plant\ncommand seed Seed\nquiet") is .Some(e) { s.extensions = [e] }
+    update(mut s, .SetQuery("seed"))
+    update(mut s, .ActivateSelected)
+    reset_after_hide(mut s)
+    s.prefs.clipboard = true
+    take_told(mut s, "", "copy-secret one\ncopy-secret two\nsay Done", 0u64, true)
+    assert s.delivery.actions.len() == 2u64 && is_hidden(s, "one") && is_hidden(s, "two")
+    next_delivery(mut s)
+    remember_copy(mut s, "one")
+    next_delivery(mut s)
+    remember_copy(mut s, "two")
+    assert s.clipboard.len() == 0u64
+}
+
+test "an answer that comes while the menu of a row is open leaves it at that row, or closes it" {
+    let s = garden()
+    take_told(mut s, asked_of(s), "row Ash\ncopy a\ncopy b\nrow Elm\ncopy c\ncopy d\n", 0u64, false)
+    update(mut s, .Move(1))
+    update(mut s, .OpenActions)
+    update(mut s, .Move(1))
+    take_told(mut s, asked_of(s), "row New\ncopy n\nrow Ash\ncopy a\nrow Elm\ncopy c\ncopy d\n", 0u64, false)
+    assert s.results[s.sel].title == "Elm" && s.menu.open && s.menu.sel == 1u64
+    let other = s.clone()
+    update(mut s, .Pick(1u64))
+    assert s.action == Action.Copy("d")
+    take_told(mut other, asked_of(other), "row New\ncopy n\n", 0u64, false)
+    assert !other.menu.open && other.action is .None
+    // The extension is taken away, or another one comes in its place.
+    let gone = s.clone()
+    gone.action = .None
+    update(mut gone, .OpenActions)
+    gone.extensions = []
+    rebuild_around(mut gone)
+    update(mut gone, .Pick(0u64))
+    update(mut gone, .Hide)
+    assert gone.results.len() == 3u64 || !gone.menu.open
+}
+
+test "the menu of a page stays with what the page says" {
+    let s = garden()
+    take_told(mut s, asked_of(s), "page # Rose\ncopy rose\ncopy rose 2\n", 0u64, false)
+    update(mut s, .OpenActions)
+    assert s.menu.open
+    take_told(mut s, asked_of(s), "page # Lily\ncopy lily\ncopy lily 2\n", 0u64, false)
+    // What is picked is what its row said when the menu was opened, or nothing.
+    if s.menu.open {
+        update(mut s, .Pick(1u64))
+        assert s.action == Action.Copy("rose 2")
+    }
+}

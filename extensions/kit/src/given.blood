@@ -1,0 +1,45 @@
+/// The text that a tool works on: typed before, else selected in the app in front, else copied. A program that uses this has `.Fs`
+/// among its `caps`, and `needs clipboard` and `needs selection`.
+namespace kit
+
+priv const TYPED: str = "text.txt"
+
+/// `from` is `Typed Here`, `Selected`, `Copied`, or empty when there is none.
+pub struct Given { pub text: str = "", pub from: str = "" }
+
+pub fn given(a: Ask) -> Given needs { std.sys.Fs } {
+    let typed = std.text.from_utf8_lossy((std.sys.Fs.read(TYPED) catch { _ => [] }).view_of())
+    if typed.trim().len() > 0u64 { return Given { text: typed, from: "Typed Here" } }
+    given_outside(a)
+}
+
+/// Without what was typed before: for a command that does its work at once.
+pub fn given_outside(a: Ask) -> Given {
+    let (marked, copied) = (fact(a, "selection"), fact(a, "clipboard"))
+    if marked.trim().len() > 0u64 { return Given { text: marked, from: "Selected" } }
+    if copied.trim().len() > 0u64 { Given { text: copied, from: "Copied" } } else { Given {} }
+}
+
+/// Does what `offer_text` offers, and says whether it was that.
+pub fn text_given(a: Ask) -> bool needs { std.sys.Fs } {
+    if !a.does || !(a.value is "given-text" | "given-none") { return false }
+    let text = if a.value == "given-text" { answered(a, "given") } else { "" }
+    let _ = try std.sys.Fs.write_atomic(TYPED, std.bytes.of_str(text))
+    true
+}
+
+/// What one can do with a row or a page to work on another text. `what` is its name: `SQL`.
+pub fn offer_text(mut r: Rows, g: Given, what: str) {
+    do_it(mut r, "given-text", if g.text.len() > 0u64 { "Change the Text" } else { "Type $what" })
+    question(mut r, "given", what, "long", g.text)
+    if g.from == "Typed Here" { do_it(mut r, "given-none", "Use What Is Selected or Copied") }
+}
+
+/// The row at the end that says which text it is.
+pub fn given_row(mut r: Rows, g: Given, what: str) {
+    section(mut r, "Text")
+    row(mut r, if g.text.len() > 0u64 { clipped(g.text, 80) } else { "Type $what" })
+    icon(mut r, "file-text")
+    if g.text.len() > 0u64 { note(mut r, g.from) } else { beside(mut r, "Or select it in another app, or copy it") }
+    offer_text(mut r, g, what)
+}

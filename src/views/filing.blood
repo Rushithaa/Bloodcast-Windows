@@ -1,0 +1,228 @@
+/// Renaming, moving and copying files. The palette asks for the name or the folder, a small shell script does the work,
+/// and then the search shows the file where it is now.
+namespace bloodcast
+
+@derive(Copy, Eq, Show)
+pub enum Deal {
+    Rename
+    Move
+    Copy
+    /// An app, see trash.blood.
+    Trash
+}
+
+/// The work that goes on, for when it is done.
+pub struct Filed {
+    pub run: u64 = 0
+    pub deal: Deal = .Rename
+    pub from: str = ""
+    pub to: str = ""
+}
+
+/// The longest name that a disk takes, in bytes.
+priv const MAX_FILE_NAME: u64 = 255
+
+pub fn parent_of(path: str) -> str {
+    let end = path.len() - file_name(path).len()
+    if end <= 1u64 { "/" } else { path[0u64..end - 1u64].clone() }
+}
+
+pub fn path_in(folder: str, name: str) -> str { if folder == "/" { "/$name" } else { "$folder/$name" } }
+
+/// What stands behind the last dot of a name, with the dot, or `""`.
+pub fn ending_of(name: str) -> str {
+    let at = name.len()
+    while at > 0u64 && name.byte(at - 1u64) != 46u8 { at -= 1u64 }
+    // A dot at the front hides a file, and one before a space ends a sentence.
+    if at < 2u64 || at == name.len() || name[at..].contains(" ") || name.len() - at > 12u64 { "" } else { name[at - 1u64..].clone() }
+}
+
+/// The name of a copy that stays beside `name`.
+pub fn copy_name(name: str) -> str {
+    let end = ending_of(name)
+    "${name[0u64..name.len() - end.len()]} copy$end"
+}
+
+/// Whether what is asked for is a folder, which the search can walk to.
+pub fn asks_folder(s: State) -> bool { is_asking(s) && (s.asking.what.then is .MoveTo | .CopyTo || (is_extending(s) && question(s).kind == "folder")) }
+
+/// Ask for the new name of the file at `path`, beginning with the one it has.
+pub fn ask_rename(path: str) -> Action {
+    .Ask(Asking { what: Template { name: "Rename “${head_of(file_name(path), 40u64)}”", text: path.clone(), then: .Rename }, questions: [Question { key: "name", name: "" }], start: file_name(path) })
+}
+
+/// Ask where to put the file at `path`, or with `copy` another one like it.
+pub fn ask_folder(path: str, copy: bool) -> Action {
+    .Ask(Asking { what: Template { name: "${if copy { "Copy" } else { "Move" }} “${head_of(file_name(path), 40u64)}” to", text: path.clone(), then: if copy { .CopyTo } else { .MoveTo } }, questions: [Question { key: "folder", name: "" }] })
+}
+
+/// What to do for the answer to one of these.
+pub fn filing_of(then: Then, path: str, answer: str) -> Action {
+    let name = file_name(path)
+    let folder = parent_of(path)
+    match then {
+        .Rename => if answer.trim() == name { .None } else { .File { deal: .Rename, from: path.clone(), to: path_in(folder, answer.trim()) } }
+        .MoveTo => if answer == folder { .None } else { .File { deal: .Move, from: path.clone(), to: path_in(answer, name) } }
+        .CopyTo => .File { deal: .Copy, from: path.clone(), to: path_in(answer, if answer == folder { copy_name(name) } else { name }) }
+        _ => .None
+    }
+}
+
+/// Why `typed` can't be the name of a file, or `""`.
+pub fn name_problem(s: State, typed: str) -> str {
+    let name = typed.trim()
+    if name.len() == 0u64 { "" } else if name.contains("/") { "A name can’t have a / in it" } else if s.os is .Mac && name.contains(":") { "A name can’t have a : in it" } else if name == "." || name == ".." { "That name stands for a folder" } else if name.len() > MAX_FILE_NAME { "That name is too long" } else { "" }
+}
+
+/// The row that gives the name that is typed.
+pub fn rename_rows(s: State, typed: str) -> Vec<ResultItem> {
+    let old = file_name(s.asking.what.text)
+    let name = typed.trim()
+    if name.len() == 0u64 || name == old || name_problem(s, name).len() > 0u64 { return [] }
+    let end = ending_of(old)
+    let note = if end.len() > 0u64 && !std.text.ascii_lower_str(name).ends_with(std.text.ascii_lower_str(end)) { "Without $end" } else { "" }
+    [ResultItem { kind: .Fallback, title: name.clone(), note, payload: what_symbol(s), action: .Answer(name), section: "New name" }]
+}
+
+priv fn folder_row(s: State, path: str, section: str) -> ResultItem {
+    let here = !is_extending(s) && parent_of(s.asking.what.text) == path
+    ResultItem { kind: .Fallback, title: if path == s.home { "Home Folder" } else if path == "/" { "/" } else { file_name(path) }, note: if here { "It is there now" } else if section != "Folders" || path == s.home || parent_of(path) == s.home { "" } else { in_home(parent_of(path), s.home) }, payload: "folder", action: .Answer(path.clone()), section: section.clone() }
+}
+
+/// The folders to choose from: those that everybody has, the ones with what is typed in their name, or those at the
+/// path that is typed.
+pub fn folder_rows(s: State, typed: str) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    let moved = s.asking.what.text.clone()
+    let moves = s.asking.what.then is .MoveTo
+    let paths: Vec<(str, str)> = []
+    if walked_folders(s) is .Some(found) { paths = found } else {
+        for f in s.folders { if typed.len() == 0u64 || own_score(search_for(s, typed), s, f.name, f.words) >= 400 { paths.push((f.path.clone(), "Folders")) } }
+        if typed.len() > 0u64 { for f in s.look.found { if f.kind == "d" && has_words(plain(typed), file_name(f.path)) { paths.push((f.path.clone(), "Folders")) } } }
+    }
+    for p in paths {
+        // It can't go into itself, and has no need to go where it is.
+        if (!is_extending(s) && (p.0 == moved || p.0.starts_with("$moved/") || (moves && p.0 == parent_of(moved)))) || out.any(|r| r.action == Action.Answer(p.0.clone())) { continue }
+        let row = folder_row(s, p.0, p.1)
+        row.order = out.len()
+        out.push(move row)
+    }
+    out
+}
+
+/// The folder in the selected row, while one is asked for.
+pub fn chosen_folder(s: State) -> str {
+    if asks_folder(s) { if s.results.get_view(s.sel) is .Some(r) { if r.action is .Answer(path) { return path.clone() } } }
+    ""
+}
+
+/// The script that does it. It ends with 17 when there is something of that name already, with 18 when the file is gone,
+/// with 19 or 20 when Bloodcast may not write where it goes or where it is, with 21 when the folder is gone, with 28 when
+/// the disk is full, and prints why it failed otherwise. A name that only gets other capitals is the same file on most Macs.
+///
+/// A copy has a hidden name until it is whole, also on the way to another disk, where the original goes last.
+pub fn filing_script(os: Os, deal: Deal, from: str, to: str) -> str {
+    let stat = os.pick("/usr/bin/stat -f", "stat -c")
+    // Another one from the PATH may not know the flags of a Mac.
+    let find = os.pick("/usr/bin/find", "find")
+    let moves = !(deal is .Copy)
+    // Not `-ef`: for that a link is the file it leads to, which would be written over.
+    let same = if moves { "[ \"$$($stat %d:%i \"$$from\")\" = \"$$($stat %d:%i \"$$to\")\" ]" } else { "false" }
+    let source = if moves { "[ -w ${shell_quoted(parent_of(from))} ] || ends 20" } else { ":" }
+    let out: Vec<str> = [
+        "from=${shell_quoted(from)}; to=${shell_quoted(to)}; dir=${shell_quoted(parent_of(to))}; how=-n; half=; mark="
+        "there() { [ -e \"$$1\" ] || [ -L \"$$1\" ]; }"
+        // What is locked or can't be written to would stay. For these two a link is the file it leads to.
+        "drop() { [ -z \"$$mark\" ] || rm -f -- \"$$mark\"; [ -z \"$$half\" ] || { [ -L \"$$half\" ] || { ${os.pick("/usr/bin/chflags -R nouchg \"$$half\"; /bin/chmod -RN \"$$half\"; ", "")}chmod -R u+rwX \"$$half\"; }; rm -rf -- \"$$half\"; }; }"
+        "ends() { drop; exit $$1; }"
+        "may() { [ -d \"$$dir\" ] || ends 21; [ -w \"$$dir\" ] || ends 19; $source; }"
+        "fails() { case \"$$why\" in *\"No space left on device\"*|*\"Disk quota exceeded\"*) ends 28;; esac; may; echo \"$${why##*: }\"; ends 1; }"
+        // Not every `mv -n` says that it left something alone.
+        "named() { why=$$(LC_ALL=C command mv ${os.pick("", "-T ")}$$how -- \"$$1\" \"$$to\" 2>&1); code=$$?; if [ $$how = -n ] && there \"$$1\"; then there \"$$to\" && ends 17; code=1; fi; [ $$code = 0 ] || fails; }"
+        "there \"$$from\" || exit 18"
+        "if there \"$$to\"; then $same && how=-f || exit 17; fi"
+        "[ -d \"$$dir\" ] || exit 21"
+    ]
+    if moves { out.push("if [ \"$$($stat %d \"$$from\")\" = \"$$(${os.pick("/usr/bin/stat -L -f", "stat -L -c")} %d \"$$dir\")\" ]; then named \"$$from\"; exit 0; fi") }
+    out.push("may")
+    out.push("[ -L \"$$from\" ] || { up=$$(cd -P -- \"$$dir\" && pwd -P); while [ -n \"$$up\" ]; do [ \"$$up\" -ef \"$$from\" ] && { echo \"Invalid argument\"; exit 1; }; up=$${up%/*}; done; }")
+    out.push("trap 'ends 130' INT TERM HUP; new=\"$$dir/.bloodcast-$$$$\"; while there \"$$new\"; do new=\"$$new-\"; done")
+    // What can't be taken away afterwards is not begun.
+    if moves { out.push("[ -z \"$$($find \"$$from\" \\( -type d ! -perm -200 ! -empty ${os.pick("-o -flags +uchg ", "")}\\) -print)\" ] || { why=\"Operation not permitted\"; fails; }") }
+    let changed = "$$($find \"$$from\" -newer \"$$mark\")"
+    if moves { out.push("mark=$$(mktemp) || ends 1; seen=\"$changed\"") }
+    out.push("half=$$new; why=$$(LC_ALL=C command ${os.pick("/bin/cp -Rpc", "cp -a --reflink=auto")} -- \"$$from\" \"$$half\" 2>&1) || fails")
+    // What came into the original meanwhile is not in the copy.
+    if moves { out.push("[ \"$changed\" = \"$$seen\" ] || { why=\"Resource busy\"; fails; }") }
+    // A locked file takes no other name.
+    if os is .Mac { out.push("lock=; case $$(/usr/bin/stat -f %Sf \"$$half\") in *uchg*) lock=1; /usr/bin/chflags -h nouchg \"$$half\";; esac") }
+    // Nor does a folder that can't be written to, on macOS 15.
+    if os is .Mac { out.push("shut=; [ -L \"$$half\" ] || [ ! -d \"$$half\" ] || [ -w \"$$half\" ] || { shut=1; /bin/chmod u+w \"$$half\"; }") }
+    // Nor does a copy of Documents, Desktop and the like, which macOS keeps from being deleted.
+    if os is .Mac { out.push("[ -L \"$$half\" ] || /bin/chmod -a \"group:everyone deny delete\" \"$$half\" 2>/dev/null") }
+    // A link fails where a name was taken just now. Not every disk has them, and no folder can have two names.
+    out.push("if [ -f \"$$half\" ] && [ ! -L \"$$half\" ] && ! there \"$$to\" && ln -- \"$$half\" \"$$to\"; then rm -f -- \"$$half\"; else named \"$$half\"; fi; half=")
+    if os is .Mac { out.push("[ -z \"$$shut\" ] || /bin/chmod u-w \"$$to\"; [ -z \"$$lock\" ] || /usr/bin/chflags -h uchg \"$$to\"") }
+    if moves { out.push("${os.pick("/bin/sync", "sync -f \"$$dir\"")}; why=$$(LC_ALL=C command rm -rf -- \"$$from\" 2>&1) || fails") }
+    out.push("drop")
+    std.text.join(out, "\n")
+}
+
+/// What the message says when it is done.
+priv fn done_text(f: Filed) -> str {
+    let place = if parent_of(f.to) == "/" { "/" } else { file_name(parent_of(f.to)) }
+    match f.deal {
+        .Trash => ""
+        .Rename => "Renamed to “${head_of(file_name(f.to), 60u64)}”"
+        .Move => "Moved to $place"
+        .Copy => if parent_of(f.to) == parent_of(f.from) { "Made “${head_of(file_name(f.to), 60u64)}”" } else { "Copied to $place" }
+    }
+}
+
+priv fn failed_text(s: State, f: Filed, code: u64, why: str) -> str {
+    let name = head_of(file_name(f.from), 60u64)
+    if code == 18u64 { return gone(f.from) }
+    if code == 21u64 { return gone(parent_of(f.to)) }
+    if code == 19u64 || code == 20u64 { return "Bloodcast may not write to ${in_home(parent_of(if code == 19u64 { f.to } else { f.from }), s.home)}" }
+    if code == 17u64 { return "There is a “${head_of(file_name(f.to), 40u64)}” already. ${if f.deal is .Rename { "Choose another name" } else { "Rename one of them first" }}" }
+    if code == 28u64 { return "The disk is full, so nothing was saved" }
+    let what = match f.deal { .Rename => "rename", .Move | .Trash => "move", .Copy => "copy" }
+    "Could not $what “$name”${if why.trim().len() > 0u64 { ": ${one_line(why.trim(), 80u64)}" } else { "" }}"
+}
+
+/// The work is done, or ended with `code` and `why`: the search shows the file where it is.
+pub fn filing_ended(mut s: State, run: u64, code: u64, why: str) {
+    let .Some(at) = s.filed.find_index(|f| f.run == run) else { return }
+    let f = Filed { ..s.filed[at] }
+    s.filed.retain(|x| x.run != run)
+    s.runs.retain(|r| r.run != run)
+    if f.deal is .Trash { return app_trashed(mut s, f, code, why) }
+    // What was known about both places is old.
+    s.look.folder = Folder {}
+    s.look.path = ""
+    s.look.here = ""
+    if code == 0u64 {
+        if !(f.deal is .Copy) { s.look.found.retain(|x| x.path != f.from) }
+        s.told = done_text(f)
+    } else {
+        s.notice = failed_text(s, f, code, why)
+        if s.query == typed_as(s, f.to) { update(mut s, .SetQuery(typed_as(s, f.from))) }
+        complain(mut s, failed_text(s, f, code, why))
+    }
+    s.dirty = true
+    rebuild_around(mut s)
+}
+
+/// A path as it is typed.
+pub fn typed_as(s: State, path: str) -> str { in_home(path, s.home) }
+
+fn do_filing(mut s: State, deal: Deal, from: str, to: str) needs { Native } {
+    if deal is .Trash { return trash_app(mut s, from) }
+    let run = Native.run(0u64, 1u64, filing_script(s.os, deal, from, to))
+    if run == 0u64 { return complain(mut s, "Could not start it. Try again") }
+    started(mut s, run, file_name(from), .Filing)
+    s.filed.push(Filed { run, deal, from: from.clone(), to: to.clone() })
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery(typed_as(s, to)))
+    s.dirty = true
+}

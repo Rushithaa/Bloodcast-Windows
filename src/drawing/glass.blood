@@ -1,0 +1,873 @@
+/// Liquid Glass where the system has none: Linux. `native/linux/glass.c` says how each kind of it looks, and the
+/// shaders beside it draw it. On a Mac the glass and the controls are the system's own, and nothing here is used.
+///
+/// The controls have the sizes, colors and movements of macOS. `Pane.touch` is all they remember: what the pointer
+/// holds, and the menu that is open. What is clicked or typed goes through `pane_event`, as it does on a Mac.
+namespace bloodcast
+
+/// What `ui.GlassRim.glow_spread` means to the renderer. `GlassKind` in `native/linux/glass.h` has every kind; these are the ones asked for here.
+pub const GLASS_REGULAR: f32 = 0.0
+pub const GLASS_LENS: f32 = 2.0
+/// Regular glass, as high as the pieces of it that are drawn next to it. Those that are close run together.
+pub const GLASS_FLUID: f32 = 3.0
+
+/// How the glass of the settings changes its shape: there, and back.
+const GLASS_SPRING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.3066, bounce: 0.2193 }, exit: ui.motion.Spring { duration: 0.2523, bounce: 0.0763 } }
+
+/// A piece of glass on top of everything drawn so far. `lit` is more light on all of it, as under a finger.
+pub fn glass_style(kind: f32, radius: f32, lit: f32) -> ui.Style {
+    ui.Style {
+        overlay: true
+        blocks_input: false
+        radius
+        corners: .Squircle
+        frost: 1.0
+        bg: .Some(ui.Color.clear())
+        glass: .Pill
+        glass_rim: .Some(ui.GlassRim { width: 1.0, glow_spread: kind, glow: 0.0, prism: 0.0, sheen: lit, corner: 0.0, wash: 0.0 })
+    }
+}
+
+/// The colors of the settings window and of the controls in it. Most are white or black laid over the glass, as they
+/// come out on a Mac.
+pub struct Tones {
+    pub light: bool
+    /// The color that the user chose for the desktop, or else Bloodcast's, and words on it.
+    pub accent: ui.Color
+    pub on_accent: ui.Color
+    /// The full part of the rail of a slider, and the rail of a switch that is on.
+    pub fill: ui.Color
+    pub on: ui.Color
+    /// The same color for signs and words.
+    pub lit: ui.Color
+    pub ink: ui.Color
+    pub ink_soft: ui.Color
+    pub ink_quiet: ui.Color
+    pub bad: ui.Color
+    /// The pane of the sidebar, a card of rows, the hairline around both, and the line between two rows.
+    pub pane: ui.Color
+    pub card: ui.Color
+    pub edge: ui.Color
+    pub line: ui.Color
+    /// Laid on the page that is shown, in the sidebar.
+    pub chosen: ui.Color
+    /// The same while the keyboard is there, and on the lit row of a menu.
+    pub chosen_here: ui.Color
+    pub button: ui.Color
+    pub button_down: ui.Color
+    /// Under the knob of a switch that is off, and of a slider.
+    pub track: ui.Color
+    pub knob: ui.Color
+    /// The window is turned round, see `turn.blood`.
+    pub right: bool = false
+    /// What the cross in a field is cut out with.
+    pub cut: ui.Color
+    /// A button of the window that has no color.
+    pub off: ui.Color
+}
+
+fn grey(n: u32) -> ui.Color { ui.Color.from_rgb(n * 0x010101u32, 1.0) }
+
+/// White on a dark window and black on a light one.
+fn faint(light: bool, a: f32) -> ui.Color { ui.Color.from_rgb(if light { 0u32 } else { 0xFFFFFFu32 }, a) }
+
+/// Whether the settings window is light: as the user chose, or else as the desktop is.
+pub fn pane_light(s: State) -> bool { if s.prefs.appearance == "auto" { s.pane.light } else { s.prefs.appearance == "light" } }
+
+pub fn tones(s: State) -> Tones {
+    let light = pane_light(s)
+    let more = s.more_contrast
+    let (accent, behind) = (ui.Color.from_rgb(accent_of(s), 1.0), s.pane.behind)
+    let both = Tones {
+        light
+        right: s.tongue.right
+        accent: if behind { grey(if light { 216u32 } else { 61u32 }) } else { accent }
+        // Without the keyboard they let what is under them through, like everything else.
+        fill: if behind { faint(light, if light { 0.21 } else { 0.226 }) } else { accent }
+        on: if behind { ui.Color.from_rgb(if light { 0x0D0D0Du32 } else { 0xB1B1B1u32 }, 0.213) } else { accent }
+        lit: if behind { grey(if light { 125u32 } else { 165u32 }) } else { accent }
+        on_accent: if is_bright(accent_of(s)) { grey(20u32) } else { grey(255u32) }
+        ink: faint(light, if more { 1.0 } else { 0.85 })
+        ink_soft: faint(light, if more { 0.75 } else { 0.55 })
+        ink_quiet: faint(light, if more { 0.6 } else { 0.25 })
+        bad: ui.Color.from_rgb(if more { 0xFF6165u32 } else { 0xFF4245u32 }, 1.0)
+        pane: faint(light, 0.052)
+        card: faint(light, 0.077)
+        edge: faint(light, 0.105)
+        line: faint(light, if more { 0.5 } else { 0.15 })
+        chosen: faint(light, if more { 0.25 } else { 0.13 })
+        chosen_here: faint(light, if more { 0.35 } else { 0.217 })
+        button: faint(light, if more { 0.2 } else { 0.075 })
+        button_down: faint(light, if more { 0.32 } else { 0.2 })
+        track: faint(light, if more { 0.3 } else { 0.10 })
+        knob: grey(255u32)
+        cut: grey(40u32)
+        off: faint(light, 0.2)
+    }
+    if !light { return both }
+    Tones {
+        ink_soft: faint(light, if more { 0.75 } else { 0.5 })
+        bad: ui.Color.from_rgb(if more { 0xE9152Du32 } else { 0xFF383Cu32 }, 1.0)
+        pane: ui.Color.srgb(255u8, 255u8, 255u8, 0.35)
+        card: ui.Color.srgb(255u8, 255u8, 255u8, 0.55)
+        edge: faint(light, 0.06)
+        line: faint(light, if more { 0.5 } else { 0.088 })
+        chosen: faint(light, if more { 0.25 } else { 0.115 })
+        chosen_here: faint(light, if more { 0.35 } else { 0.17 })
+        button: faint(light, if more { 0.2 } else { 0.08 })
+        button_down: faint(light, if more { 0.32 } else { 0.15 })
+        track: faint(light, if more { 0.3 } else { 0.095 })
+        cut: grey(240u32)
+        off: faint(light, 0.04)
+        ..both
+    }
+}
+
+/// What the pointer holds.
+pub struct Held {
+    /// The control, as in `pane_event`.
+    pub key: str = ""
+    /// Where its knob is, from 0 to 1.
+    pub at: f32 = 0.0
+    /// It was dragged, so letting go does not count as a click.
+    pub moved: bool = false
+}
+
+/// The open menu of a pop-up button.
+@derive(Eq)
+pub struct Popup {
+    pub key: str = ""
+    pub choices: Vec<(str, str)> = []
+    /// The choice that holds now, and the one that is lit. None does when it is one too many.
+    pub now: u64 = 0
+    pub sel: u64 = 0
+    /// How many choices stand above a line.
+    pub split: u64 = 0
+    /// The first row in sight.
+    pub first: u64 = 0
+    /// Where the button is, and how wide.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 0.0
+    /// How wide the menu is, or 0 for one that no button turns into.
+    pub wide: f32 = 0.0
+    /// The pointer went over the menu since it opened.
+    pub went: bool = false
+    /// Where in the window the press was that opened it, or its corner for one that a key opened.
+    pub from_x: f32 = 0.0
+    pub from_y: f32 = 0.0
+}
+
+pub struct Touch {
+    pub held: Held = Held {}
+    pub popup: Popup = Popup {}
+    /// The same menu once it closed, for as long as it takes to go back into its button. `now` is what was chosen.
+    pub left: Popup = Popup {}
+    /// The target whose alias is being typed, and what it is so far.
+    pub alias_of: str = ""
+    pub alias: str = ""
+    /// What should get the keyboard, and how far the page should scroll. `follow_keyboard` sees to both.
+    pub seek: ui.Id = ui.Id.none()
+    pub tries: u64 = 0
+    pub roll: f32 = 0.0
+}
+
+@derive(Eq)
+pub enum TouchMsg {
+    Hold { key: str, at: f32, moved: bool }
+    /// Open the menu of a pop-up button.
+    Unfold(Popup)
+    /// Light a row of the menu, another one, or the next that starts with a letter.
+    Point(u64)
+    Step(i64)
+    Jump(str)
+    /// Scroll the menu by some rows.
+    Roll(i64)
+    TypeAlias { target: str, text: str }
+    EndAlias
+    /// Leave the alias as it was.
+    DropAlias
+    /// Take the keyboard to a control.
+    Seek(ui.Id)
+    /// Scroll the page by some points.
+    Scroll(f32)
+}
+
+/// Scroll an open menu to its lit row.
+priv fn show_row(mut p: Popup) {
+    let n = popup_rows(p)
+    if p.sel >= p.choices.len() { return }
+    if p.sel < p.first { p.first = p.sel }
+    if p.sel >= p.first + n { p.first = p.sel + 1u64 - n }
+}
+
+/// Follow the pointer. Nothing of this is a change yet.
+pub fn touch(mut t: Touch, move msg: TouchMsg) {
+    match move msg {
+        .Hold { key, at, moved } => t.held = Held { key, at, moved },
+        .Unfold(p) => {
+            t.popup = p
+            show_row(mut t.popup)
+        }
+        .Point(i) => {
+            t.popup.sel = i
+            t.popup.went = true
+        }
+        .Step(by) => {
+            let n = t.popup.choices.len().to_i64()
+            // From no row at all, the way down leads to the first one.
+            let from = if t.popup.sel.to_i64() < n { t.popup.sel.to_i64() } else if by > 0 { -1 } else { n }
+            t.popup.sel = std.num.min<i64>(std.num.max<i64>(from + by, 0), n - 1).to_u64()
+            show_row(mut t.popup)
+        }
+        .Jump(letter) => {
+            let n = t.popup.choices.len()
+            let small = std.text.ascii_lower_str(letter)
+            for i in 1u64..n + 1u64 {
+                let at = (std.num.min<u64>(t.popup.sel, n - 1u64) + i) % n
+                if !std.text.ascii_lower_str(t.popup.choices[at].1).starts_with(small) { continue }
+                t.popup.sel = at
+                show_row(mut t.popup)
+                break
+            }
+        }
+        .Roll(by) => t.popup.first = std.num.min<i64>(std.num.max<i64>(t.popup.first.to_i64() + by, 0), (t.popup.choices.len() - popup_rows(t.popup)).to_i64()).to_u64(),
+        .TypeAlias { target, text } => {
+            t.alias_of = target
+            t.alias = text
+        }
+        .EndAlias | .DropAlias => {
+            t.alias_of = ""
+            t.alias = ""
+            t.seek = table_id()
+        }
+        .Seek(id) => t.seek = id,
+        .Scroll(by) => t.roll += by,
+    }
+}
+
+pub const SWITCH_W: f32 = 44.0
+pub const SWITCH_H: f32 = 20.0
+const KNOB_W: f32 = 26.0
+const KNOB_H: f32 = 16.0
+pub const SLIDER_H: f32 = 24.0
+const SLIDER_KNOB: f32 = 20.0
+pub const BUTTON_H: f32 = 24.0
+/// The round + at the end of a heading.
+const PLUS_W: f32 = 20.0
+/// How large the knob of a switch and of a slider is while it is a drop of glass, as measured on a Mac.
+const SWITCH_LENS: ui.Size = ui.Size { w: 44.0, h: 28.0 }
+const SLIDER_LENS: ui.Size = ui.Size { w: 27.0, h: 26.0 }
+/// How much longer that of a slider is when it moves fast, and how far behind the pointer it is then.
+const LENS_PULL: f32 = 4.0
+const PULLED: f32 = 10.0
+/// It takes its time, so that a short click leaves the knob white.
+const LENS_SPRING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.34, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.28, bounce: 0.0 } }
+/// The cross that empties a search.
+const CROSS_W: f32 = 14.0
+const MENU_ROW: f32 = 28.0
+const MENU_EDGE: f32 = 6.0
+const MENU_RADIUS: f32 = 20.0
+/// Where the words start on a pop-up button and in a menu, where the check mark is before them.
+const BUTTON_PAD: f32 = 12.0
+const MENU_TEXT_X: f32 = 32.0
+/// How far a menu goes over the corner of its button that it opens from.
+const MENU_OVER: f32 = 4.0
+/// How wide a menu of things to add is.
+const MENU_WIDE: f32 = 230.0
+/// A menu that has closed further than this is its button again.
+const TURNED: f32 = 0.01
+/// How high a place to type in is: one to search in, and one for an alias.
+pub const FIELD_H: f32 = 30.0
+pub const ALIAS_H: f32 = 26.0
+
+fn control_font() -> ui.Font { ui.Font.sized(13.0, TYPE_TEXT) }
+
+fn clamped(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+/// From 0 to 1 while `at` goes from one number to the other, slowly at both ends.
+fn ramp(at: f32, from: f32, to: f32) -> f32 {
+    let t = clamped((at - from) / (to - from))
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Nothing to see, but it takes clicks and is read aloud.
+fn unseen_face() -> ui.Style {
+    let clear = ui.Color.clear()
+    ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), color: .Some(clear), pad: ui.Insets.zero() }
+}
+
+/// A knob at `x`, `w` points wide, which turns into a drop of glass as `lens` goes from 0 to 1. That is `large` then, and
+/// `pull` points longer and lower while it is drawn along.
+priv fn knob(mut v: ui.View<Msg>, t: Tones, x: f32, y: f32, w: f32, lens: f32, large: ui.Size, pull: f32) {
+    let grown = ramp(lens, 0.2, 1.0)
+    if grown < 0.99 { knob_shape(mut v, "body", x, y, w, KNOB_H, ui.Style { corners: .Capsule, bg: .Some(t.knob), opacity: 1.0 - ramp(grown, 0.05, 0.9), scale: 1.0 + 0.15 * grown, shadow_blur: 3.0, shadow_dy: 0.5, shadow_alpha: 0.18 }) }
+    if grown <= 0.01 { return }
+    let wide = w + (large.w - w) * grown + pull
+    let high = KNOB_H + (large.h - KNOB_H) * grown - pull
+    // It goes over the edges of the control, where only scaling takes it.
+    let scale = high / KNOB_H
+    knob_shape(mut v, "drop", std.num.max<f32>(x + (w - wide / scale) / 2.0, 0.0), y, wide / scale, KNOB_H, ui.Style { scale, opacity: ramp(grown, 0.05, 0.6), ..glass_style(GLASS_LENS, KNOB_H / 2.0, 0.0) })
+}
+
+/// What is under a knob, a little whiter while it is held, or darker on a light window, as measured on a Mac.
+fn held_rail(t: Tones, rail: ui.Color, lens: f32) -> ui.Color { ui.Color.mix_srgb(rail, faint(t.light, 1.0), lens * if t.light { 0.09 } else { 0.10 }) }
+
+/// A shape at a place of what it is in.
+priv fn knob_shape(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: f32, h: f32, st: ui.Style) {
+    v.col(key, ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: x, top: y } }) }) { mut v =>
+        v.decorative()
+        v.rect("shape", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: v.style(st) })
+    }
+}
+
+/// A switch. Clicked, its knob travels; held, it is a drop of glass that can be dragged across.
+fn switch_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, on: bool) {
+    let held = s.pane.touch.held.key == key
+    let rest: f32 = if on { 1.0 } else { 0.0 }
+    let goal = if held && s.pane.touch.held.moved { s.pane.touch.held.at } else { rest }
+    v.stack(key, ui.Box { w: .Fixed { pt: SWITCH_W }, h: .Fixed { pt: SWITCH_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let at = v.spring("at", goal, ui.motion.MORPH)
+        // The color changes on its own as soon as the knob is on its way to the other side.
+        let lit = v.spring("lit", if goal > 0.5 { 1.0 } else { 0.0 }, ui.motion.LEAD)
+        let lens = clamped(v.spring("lens", if held { 1.0 } else { 0.0 }, LENS_SPRING))
+        let track = v.style(ui.Style { corners: .Capsule, bg: .Some(held_rail(t, ui.Color.mix_srgb(t.track, t.on, clamped(lit)), lens)), focus_for: owner })
+        v.rect("track", ui.Box { w: .Fill, h: .Fill, style: track })
+        knob(mut v, t, 2.0 + clamped(at) * (SWITCH_W - 4.0 - KNOB_W), 2.0, KNOB_W, lens, SWITCH_LENS, 0.0)
+        let clear = v.style(ui.Style { corners: .Capsule, pressed_bg: .Some(faint(t.light, 0.075)), ..unseen_face() })
+        let flipped = pane_event(s, key, if on { "0" } else { "1" }) ?? .StopRecording
+        v.button_box("action", label, .Fill, .Fill, clear, .Pane(flipped.clone()))
+        v.describe_switch(on)
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+            let to = clamped(rest + e.dx / (SWITCH_W - 4.0 - KNOB_W))
+            let moved = s.pane.touch.held.moved || e.dx > 3.0 || e.dx < -3.0
+            match e.kind {
+                .Start | .Move => .Some(.Pane(.Touch(.Hold { key: key.clone(), at: to, moved })))
+                // A press that leaves is taken back. A drag counts by where the knob is, also past the end.
+                .End => if if moved { (to > 0.5) != on } else { e.rect.contains(e.x, e.y) } { .Some(.Pane(flipped.clone())) } else { .Some(.Pane(.Touch(.Hold { key: "", at: 0.0, moved: false }))) }
+                .Cancel => .Some(.Pane(.Touch(.Hold { key: "", at: 0.0, moved: false })))
+            }
+        })
+    }
+}
+
+/// A slider over the whole numbers from 0 to 100. What it stands for follows while it is dragged, see `slid`.
+fn slider_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, value: i64, w: f32) {
+    let held = s.pane.touch.held.key == key
+    let goal = slid(s, key, value).to_f32() / 100.0
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SLIDER_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let at = clamped(v.spring("at", goal, ui.motion.LEAD))
+        let lens = clamped(v.spring("lens", if held { 1.0 } else { 0.0 }, LENS_SPRING))
+        let run = w - SLIDER_KNOB
+        let behind = (goal - at) * run
+        let pull = clamped(v.spring("pull", clamped((if behind < 0.0 { -behind } else { behind }) / PULLED), ui.motion.SNAP)) * LENS_PULL * lens
+        v.row("rail_row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+            v.decorative()
+            let rail = v.style(ui.Style { corners: .Capsule, bg: .Some(t.track) })
+            v.row("rail", ui.Box { w: .Fill, h: .Fixed { pt: 6.0 }, style: rail }) { mut v =>
+                let full = v.style(ui.Style { corners: .Capsule, bg: .Some(held_rail(t, t.fill, lens)) })
+                v.rect("full", ui.Box { w: .Fixed { pt: at * run + SLIDER_KNOB / 2.0 }, h: .Fill, style: full })
+            }
+        }
+        // The ring of the keyboard focus goes around the knob, as it does on a Mac.
+        v.col("ring", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { pad: ui.Insets { left: at * run, top: (SLIDER_H - KNOB_H) / 2.0 } }) }) { mut v =>
+            let shape = v.style(ui.Style { corners: .Capsule, bg: .Some(ui.Color.clear()), focus_for: owner })
+            v.rect("shape", ui.Box { w: .Fixed { pt: SLIDER_KNOB }, h: .Fixed { pt: KNOB_H }, style: shape })
+        }
+        knob(mut v, t, at * run, (SLIDER_H - KNOB_H) / 2.0, SLIDER_KNOB, lens, SLIDER_LENS, pull)
+        v.button_box("action", label, .Fill, .Fill, v.style(unseen_face()), slide_to(s, key, value + 1))
+        v.describe_u64(0u8, value.to_u64())
+        v.on_drag(|e: ui.DragEvent| -> Option<Msg> {
+            let x = clamped((e.x - e.rect.x - SLIDER_KNOB / 2.0) / run)
+            match e.kind {
+                .Start | .Move => .Some(.Pane(.Touch(.Hold { key: key.clone(), at: x, moved: true })))
+                .End => .Some(slide_to(s, key, std.f32.round(x * 100.0).to_i64()))
+                .Cancel => .Some(.Pane(.Touch(.Hold { key: "", at: 0.0, moved: false })))
+            }
+        })
+        for k in [(ui.KeyIn.Left, -5 * onward(s)), (ui.KeyIn.Down, -5), (ui.KeyIn.Right, 5 * onward(s)), (ui.KeyIn.Up, 5), (ui.KeyIn.PageDown, -20), (ui.KeyIn.PageUp, 20), (ui.KeyIn.Home, -100), (ui.KeyIn.End, 100)] {
+            v.on_key(k.0, ui.Mods {}, slide_to(s, key, value + k.1))
+        }
+    }
+}
+
+priv fn slide_to(s: State, key: str, n: i64) -> Msg { .Pane(pane_event(s, key, "${if n < 0 { 0 } else if n > 100 { 100 } else { n }}") ?? .StopRecording) }
+
+/// What a slider says now: where it is held, or else `value`.
+pub fn slid(s: State, key: str, value: i64) -> i64 {
+    if s.pane.touch.held.key == key { std.f32.round(s.pane.touch.held.at * 100.0).to_i64() } else { value }
+}
+
+/// What the cross at the end of a field takes of it.
+const CROSS_ROOM: f32 = CROSS_W + 5.0
+
+/// How a push button looks.
+@derive(Copy, Eq)
+pub enum Face {
+    Plain
+    /// It waits for something, or is what matters most here.
+    Accent
+    /// It destroys something.
+    Danger
+    /// There is nothing on it yet.
+    Empty
+}
+
+/// A push button as wide as its words need, or `w` points. The keyboard puts a ring around it: that is no press, though
+/// Blood takes it for one.
+fn push_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, asked: Face, w: f32, move msg: Msg) {
+    // Without the keyboard no button has a color of its own.
+    let face: Face = if s.pane.behind && asked is .Accent { .Plain } else { asked }
+    let font = ui.Font.aligned(13.0, if asked is .Accent { TYPE_TITLE } else { TYPE_TEXT }, ui.TextAlign.Center)
+    let wide = if w > 0.0 { w } else { std.f32.ceil(v.measure_text(label, font)) + 24.0 }
+    let back = match face {
+        .Accent => t.accent
+        _ => t.button
+    }
+    let ink = match face {
+        .Accent => t.on_accent
+        .Danger => t.bad
+        .Empty => t.ink_soft
+        .Plain => t.ink
+    }
+    let down = if face is .Accent { ui.Color.mix_srgb(back, grey(if t.light { 0u32 } else { 255u32 }), 0.18) } else { t.button_down }
+    v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        let st = v.style(ui.Style { font, radius: 6.0, corners: .Squircle, bg: .Some(back), hover_bg: .Some(back), pressed_bg: .Some(if s.pane.focus == owner { back } else { down }), color: .Some(ink), pad: ui.Insets.zero(), focus_for: owner })
+        v.button_box("action", label, .Fill, .Fill, st, move msg)
+    }
+}
+
+priv fn widest(mut v: ui.View<Msg>, choices: Vec<(str, str)>) -> f32 {
+    let most: f32 = 0.0
+    for c in choices { most = std.num.max<f32>(most, std.f32.ceil(v.measure_text(c.1, control_font()))) }
+    most
+}
+
+/// How wide a button is that shows any of `choices`.
+fn popup_wide(mut v: ui.View<Msg>, choices: Vec<(str, str)>) -> f32 { widest(mut v, choices) + 50.0 }
+
+/// A button that shows one of several choices and opens a menu of them.
+fn popup_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, value: str, choices: Vec<(str, str)>, w: f32) {
+    let font = control_font()
+    let now = choices.find_index(|c| c.0 == value) ?? 0u64
+    let word = if now < choices.len() { choices[now].1.clone() } else { "" }
+    let most = widest(mut v, choices)
+    let wide = if w > 0.0 { w } else { most + 50.0 }
+    v.stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        // It turns into its menu, so that there is only ever one of the two: `popup_menu` moves along.
+        let open = s.pane.touch.popup.key == key
+        let gone = open || v.spring("turned", if open { 1.0 } else { 0.0 }, ui.motion.MORPH) >= TURNED
+        let owner = v.scope_id().child("action")
+        let face = v.style(ui.Style { radius: 6.0, corners: .Squircle, bg: .Some(t.button), opacity: if gone { 0.0 } else { 1.0 }, focus_for: owner })
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: BUTTON_PAD, right: 8.0 }, style: face }) { mut v =>
+            v.decorative()
+            if gone { return }
+            let st = v.style(ui.Style { font, color: .Some(t.ink) })
+            v.text("word", word, st)
+            v.space()
+            sign(mut v, "ways", .Ways, 11.0, t.ink, 1.4, false)
+        }
+        let clear = v.style(unseen_face())
+        v.button_box("action", "$label, $word", .Fill, .Fill, clear, .Miss)
+        let from = Popup { key: key.clone(), choices: choices.clone(), now, sel: now, wide: std.num.max<f32>(wide + 8.0, most + 60.0) }
+        opens_menu(mut v, s, from)
+    }
+}
+
+/// A round + that opens a menu of things to add. Those before `split` stand above a line.
+fn menu_control(mut v: ui.View<Msg>, s: State, t: Tones, key: str, label: str, choices: Vec<(str, str)>, split: u64) {
+    v.stack(key, ui.Box { w: .Fixed { pt: BUTTON_H }, h: .Fixed { pt: BUTTON_H } }) { mut v =>
+        let owner = v.scope_id().child("action")
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            let face = v.style(ui.Style { corners: .Circle, bg: .Some(if s.pane.touch.popup.key == key { t.button_down } else { t.button }), focus_for: owner })
+            v.row("round", ui.Box { w: .Fixed { pt: PLUS_W }, h: .Fixed { pt: PLUS_W }, align: .Center, justify: .Center, style: face }) { mut v => sign(mut v, "plus", .Plus, 12.0, t.ink, 1.6, false) }
+        }
+        v.button_box("action", label, .Fill, .Fill, v.style(unseen_face()), .Miss)
+        let n = choices.len()
+        if n > 0u64 { opens_menu(mut v, s, Popup { key: key.clone(), choices: choices.clone(), now: n, sel: n, split }) }
+    }
+}
+
+/// Has the button just drawn open `p`. One press can open the menu and choose, as the button keeps the pointer.
+priv fn opens_menu(mut v: ui.View<Msg>, s: State, move p: Popup) {
+    let now = s.pane.touch.popup
+    let open = now.key == p.key
+    v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+        match e.kind {
+            .Down { button, clicks: _ } => if button is .Left { .Send(unfold(Popup { from_x: e.rect.x + e.x, from_y: e.rect.y + e.y, ..p.clone() }, e.rect)) } else { .Pass }
+            .Move => if !open { .Pass } else if now.went || dragged(now, e.rect.x + e.x, e.rect.y + e.y) { point_popup(now, e.rect.x + e.x, e.rect.y + e.y) } else { .Take }
+            .Up { button: _ } => if open && now.went { .Send(let_go(s, e.rect.x + e.x, e.rect.y + e.y)) } else { .Take }
+            .Key { key: k, repeat } => if !repeat && !open && (k is .Space | .Enter | .Down | .Up) { .Send(unfold(p, e.rect)) } else { .Pass }
+            .Text { text } => if open { .Send(.Pane(.Touch(.Jump(text.clone())))) } else { .Pass }
+            _ => .Pass
+        }
+    })
+}
+
+/// Whether the pointer went on from where it opened the menu. A hand is never quite still during a click, and the menu may
+/// open with another choice right below it.
+priv fn dragged(p: Popup, x: f32, y: f32) -> bool {
+    let (dx, dy) = (x - p.from_x, y - p.from_y)
+    dx * dx + dy * dy > 25.0
+}
+
+priv fn unfold(p: Popup, at: ui.Rect) -> Msg {
+    .Pane(.Touch(.Unfold(Popup { x: at.x, y: at.y, w: at.w, ..p.clone() })))
+}
+
+/// How many rows of the menu are in sight.
+fn popup_rows(p: Popup) -> u64 { std.num.min<u64>(p.choices.len(), 18u64) }
+
+/// The room above and below the rows. A menu that scrolls has arrows there.
+priv fn popup_edge(p: Popup) -> f32 { if popup_rows(p) < p.choices.len() { 18.0 } else { MENU_EDGE } }
+
+pub fn popup_height(p: Popup) -> f32 { popup_rows(p).to_f32() * MENU_ROW + 2.0 * popup_edge(p) }
+
+/// Where the open menu is. One of its corners lies a little over that of the button, and it opens away from there: down
+/// and to the left where there is room. All of it is in the window.
+pub fn popup_place(p: Popup, wide: f32, win_w: f32, win_h: f32) -> (f32, f32) {
+    let high = popup_height(p)
+    let left = p.x + p.w + MENU_OVER - wide
+    let up = p.y - MENU_OVER + high > win_h - 8.0
+    let y = if up { p.y + BUTTON_H + MENU_OVER - high } else { p.y - MENU_OVER }
+    let x = std.num.max<f32>(if left < 8.0 { p.x - MENU_OVER } else { left }, 8.0)
+    (std.num.min<f32>(x, win_w - wide - 8.0), std.num.min<f32>(std.num.max<f32>(y, 8.0), win_h - high - 8.0))
+}
+
+priv fn popup_rect(p: Popup) -> ui.Rect {
+    let wide = popup_width(p)
+    let (x, y) = popup_place(p, wide, SETTINGS_W, SETTINGS_H)
+    ui.Rect { x, y, w: wide, h: popup_height(p) }
+}
+
+/// How wide the open menu is.
+fn popup_width(p: Popup) -> f32 { if p.wide > 0.0 { p.wide } else { MENU_WIDE } }
+
+/// The row of the open menu under a point of the window.
+pub fn popup_row(p: Popup, x: f32, y: f32) -> Option<u64> {
+    let wide = popup_width(p)
+    let (left, top) = popup_place(p, wide, SETTINGS_W, SETTINGS_H)
+    let down = y - top - popup_edge(p)
+    if x < left || x >= left + wide || down < 0.0 { return .None }
+    let i = (down / MENU_ROW).to_u64()
+    if i < popup_rows(p) { .Some(p.first + i) } else { .None }
+}
+
+priv fn point_popup(p: Popup, x: f32, y: f32) -> ui.Reply<Msg> {
+    match popup_row(p, x, y) {
+        .Some(i) => if i != p.sel || !p.went { .Send(.Pane(.Touch(.Point(i)))) } else { .Take }
+        .None => .Take
+    }
+}
+
+/// Take the lit row of the open menu.
+priv fn take_row(s: State) -> Msg {
+    let p = s.pane.touch.popup
+    if p.sel >= p.choices.len() { return .Pane(.StopRecording) }
+    .Pane(pane_event(s, p.key, p.choices[p.sel].0) ?? .StopRecording)
+}
+
+/// A press that opened the menu ends at a point of the window: on a row it chooses, beside the menu it only closes it.
+priv fn let_go(s: State, x: f32, y: f32) -> Msg { if popup_row(s.pane.touch.popup, x, y) is .Some(_) { take_row(s) } else { .Pane(.StopRecording) } }
+
+/// The open menu of a pop-up button, over everything else. The button itself turns into it: its shape stretches into the
+/// menu's glass while the choice it shows goes to its place among the others, and all that goes back again.
+fn popup_menu(mut v: ui.View<Msg>, s: State, t: Tones) {
+    let open = s.pane.touch.popup.key.len() > 0u64
+    let p = if open { s.pane.touch.popup } else { s.pane.touch.left }
+    let grown = v.spring("popup_grown", if open { 1.0 } else { 0.0 }, GLASS_SPRING)
+    if p.key.len() == 0u64 || !open && grown < TURNED { return }
+    if open { popup_keys(mut v, s, p) }
+    let holds = p.now < p.choices.len()
+    let round = if holds { BUTTON_H } else { PLUS_W }
+    let from = ui.Rect { x: p.x + p.w - (if holds { p.w } else { (BUTTON_H + PLUS_W) / 2.0 }), y: p.y + (BUTTON_H - round) / 2.0, w: if holds { p.w } else { round }, h: round }
+    let to = popup_rect(p)
+    let at = ui.Rect { x: from.x + (to.x - from.x) * grown, y: from.y + (to.y - from.y) * grown, w: from.w + (to.w - from.w) * grown, h: from.h + (to.h - from.h) * grown }
+    let way = clamped(grown)
+    // How far the face of the button has turned into glass, and what is only in the menu has come.
+    let (turned, rest) = (clamped(way / 0.35), clamped((way - 0.25) / 0.5))
+    let bend = clamped(way * 1.6)
+    let radius = std.num.min<f32>((if holds { 6.0 } else { PLUS_W / 2.0 }) * (1.0 - bend) + MENU_RADIUS * bend, std.num.min<f32>(at.w, at.h) / 2.0)
+    v.col("popup_skin", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: at.x, top: at.y } }) }) { mut v =>
+        v.stack("shape", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: at.h } }) { mut v =>
+            v.rect("glass", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: turned, ..glass_style(GLASS_REGULAR, radius, 0.0) }) })
+            if turned < 1.0 { v.rect("face", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { opacity: 1.0 - turned, radius, corners: .Squircle, bg: .Some(t.button), overlay: true, blocks_input: false }) }) }
+        }
+    }
+    // The rows go along with the chosen one, which starts where the button has its word.
+    let (edge, n) = (popup_edge(p), popup_rows(p))
+    let back = 1.0 - way
+    let chosen = p.now.to_f32() - p.first.to_f32()
+    let x = to.x + (if holds { (p.x + BUTTON_PAD - MENU_EDGE - MENU_TEXT_X - to.x) * back } else { 0.0 })
+    let y = to.y + (if holds { (p.y + BUTTON_H / 2.0 - (chosen + 0.5) * MENU_ROW - edge - to.y) * back } else { 0.0 })
+    // Those above the window are left out while it opens.
+    let above = if y + edge < 0.0 { (-(y + edge) / MENU_ROW).to_u64() + 1u64 } else { 0u64 }
+    v.col("popup_place", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, pad: ui.Insets { left: x, top: if above > 0u64 { y + edge + above.to_f32() * MENU_ROW } else { y } } }) }) { mut v =>
+        v.col("popup", ui.Box { w: .Fixed { pt: to.w }, h: .Fixed { pt: to.h }, gap: 0.0, style: v.style(ui.Style { pad: ui.Insets.xy(MENU_EDGE, 0.0), overlay: true, blocks_input: false }) }) { mut v =>
+            if above == 0u64 { menu_end(mut v, s, t, "above", edge, .Up, open && p.first > 0u64, -(n.to_i64() - 1)) }
+            for i in p.first + above..p.first + n {
+                let on = i == p.sel
+                // What does not fit on the glass yet is not there yet.
+                let middle = y + edge + ((i - p.first).to_f32() + 0.5) * MENU_ROW
+                let room = (std.num.min<f32>(middle - at.y, at.y + at.h - middle) - 2.0) / 10.0
+                let seen = if i == p.now { 1.0 } else { rest * clamped(room) }
+                v.stack_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: MENU_ROW }, style: v.style(ui.Style { bg: .Some(ui.Color.clear()), pressed_bg: .Some(t.button_down), corners: .Capsule, overlay: true, blocks_input: false }) }) { mut v =>
+                    if open { v.on_click(.Pane(pane_event(s, p.key, p.choices[i].0) ?? .StopRecording)) }
+                    if i == p.now { v.describe(ui.SELECTED, "") }
+                    if on {
+                        // On its way the row is further left than the glass.
+                        let cut = std.num.max<f32>(at.x - x - MENU_EDGE, 0.0)
+                        v.row("lit_place", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: cut } }) { mut v =>
+                            v.rect("lit", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, corners: .Capsule, bg: .Some(t.chosen_here.with_alpha(t.chosen_here.a * rest)) }) })
+                        }
+                    }
+                    v.row("words", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 0.0, pad: ui.Insets { left: if holds { 11.5 } else { BUTTON_PAD } } }) { mut v =>
+                        if holds {
+                            if i == p.now { sign(mut v, "check", if t.right { .CheckTurned } else { .Check }, 11.0, t.ink.with_alpha(t.ink.a * rest), 1.7, true) } else { v.spacer("check", .Fixed { pt: 11.0 }, .Fixed { pt: 11.0 }) }
+                            v.spacer("gap", .Fixed { pt: MENU_TEXT_X - 22.5 }, .Fixed { pt: 1.0 })
+                        }
+                        v.text("word", fit(mut v, p.choices[i].1, control_font(), to.w - 2.0 * MENU_EDGE - 20.0), v.style(ui.Style { font: control_font(), color: .Some(t.ink), overlay: true, opacity: seen }))
+                    }
+                }
+                if i + 1u64 == p.split && i + 1u64 < p.first + n { menu_line(mut v, t) }
+            }
+            menu_end(mut v, s, t, "below", edge, .Down, open && p.first + n < p.choices.len(), n.to_i64() - 1)
+        }
+        if open { v.on_input(|move e: ui.InputEvent| -> ui.Reply<Msg> {
+            match e.kind {
+                .Move => point_popup(p, e.rect.x + e.x, e.rect.y + e.y)
+                .Wheel { dx: _, dy, precise: _ } => .Send(.Pane(.Touch(.Roll(if dy > 0.0 { 1 } else if dy < 0.0 { -1 } else { 0 }))))
+                _ => .Pass
+            }
+        }) }
+    }
+    if holds && turned < 1.0 {
+        v.col("popup_ways", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { overlay: true, blocks_input: false, opacity: 1.0 - turned, pad: ui.Insets { left: p.x + p.w - 19.0, top: p.y + (BUTTON_H - 11.0) / 2.0 } }) }) { mut v => sign(mut v, "ways", .Ways, 11.0, t.ink, 1.4, true) }
+    }
+}
+
+/// What the keys do while a menu is open. A click beside it only closes it.
+priv fn popup_keys(mut v: ui.View<Msg>, s: State, p: Popup) {
+    v.key(ui.KeyIn.Up, ui.Mods {}, .Pane(.Touch(.Step(-1))))
+    v.key(ui.KeyIn.Down, ui.Mods {}, .Pane(.Touch(.Step(1))))
+    let page = popup_rows(p).to_i64() - 1
+    v.key(ui.KeyIn.PageUp, ui.Mods {}, .Pane(.Touch(.Step(-page))))
+    v.key(ui.KeyIn.PageDown, ui.Mods {}, .Pane(.Touch(.Step(page))))
+    v.key(ui.KeyIn.Home, ui.Mods {}, .Pane(.Touch(.Step(-1000))))
+    v.key(ui.KeyIn.End, ui.Mods {}, .Pane(.Touch(.Step(1000))))
+    v.key(ui.KeyIn.Enter, ui.Mods {}, take_row(s))
+    v.key(ui.KeyIn.Space, ui.Mods {}, take_row(s))
+    v.key(ui.KeyIn.Escape, ui.Mods {}, .Pane(.StopRecording))
+    v.button_box("popup_away", s.tongue.say("Close Menu"), .Fill, .Fill, v.style(ui.Style { overlay: true, ..unseen_face() }), .Pane(.StopRecording))
+}
+
+/// The room at one end of a menu. When there is more that way, an arrow says so, and a click on it goes there.
+priv fn menu_end(mut v: ui.View<Msg>, s: State, t: Tones, key: str, h: f32, what: Sign, more: bool, by: i64) {
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: h } }) { mut v =>
+        if !more { return }
+        v.row("face", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            sign(mut v, "arrow", what, 11.0, t.ink_soft, 1.6, true)
+        }
+        v.button_box("action", s.tongue.say(if by < 0 { "Scroll Up" } else { "Scroll Down" }), .Fill, .Fill, v.style(ui.Style { overlay: true, corners: .Capsule, pressed_bg: .Some(t.button_down), ..unseen_face() }), .Pane(.Touch(.Roll(by))))
+    }
+}
+
+/// A line between two rows of a menu. It takes no room, so that all rows are as far apart.
+priv fn menu_line(mut v: ui.View<Msg>, t: Tones) {
+    let ink = if t.light { ui.Color.srgb(0u8, 0u8, 0u8, 0.12) } else { ui.Color.srgb(255u8, 255u8, 255u8, 0.14) }
+    v.stack("split", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 } }) { mut v =>
+        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: v.style(ui.Style { bg: .Some(ink), overlay: true, blocks_input: false }) })
+    }
+}
+
+/// A place to type in, with `keys` of its own: a capsule, `high` points high. With `lens` it is to search in, with a lens
+/// before the words, and a cross once something is in it.
+fn field_control(mut v: ui.View<Msg>, t: Tones, key: str, hint: str, value: str, marked: Marked, w: f32, lens: bool, send: |move str| -> Msg, keys: |mut ui.View<Msg>| -> ()) {
+    let high = if lens { FIELD_H } else { ALIAS_H }
+    let owner = v.scope_id().child(key).child("words").child("field")
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: high }, align: .Center, gap: 4.0, pad: ui.Insets { left: if lens { 10.0 } else { 11.0 }, right: if lens { 9.0 } else { 7.0 } }, style: v.style(ui.Style { focus_for: owner, ..glass_style(GLASS_REGULAR, high / 2.0, 0.0) }) }) { mut v =>
+        if lens { sign(mut v, "lens", if t.right { .LensTurned } else { .Lens }, 13.0, t.ink_soft, 1.4, true) }
+        let clear = ui.Color.clear()
+        let font = control_font()
+        let crossed = lens && value.len() > 0u64
+        let aside: f32 = if crossed { CROSS_ROOM } else { 0.0 }
+        let words = v.style(ui.Style { bg: .Some(clear), hover_bg: .Some(clear), pressed_bg: .Some(clear), pad: ui.Insets { right: aside }, color: .Some(if value.len() == 0u64 { t.ink_soft } else { t.ink }), caret_ink: .Some(t.lit), font, overlay: true })
+        v.stack("words", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 } }) { mut v =>
+            v.field("field", hint, value, ui.FieldSpec { w: .Fill, h: .Fill, font: .Some(font), style: words }, |move text| send(move text))
+            // The cross is a part of the field, so that it is no stop for Tab: Esc does the same.
+            mind_letters(mut v, key, value, font, marked, |move how| .Mark { field: key.clone(), text: value.clone(), how }, aside, if crossed { .Some(send("")) } else { .None })
+            keys(mut v)
+            if !crossed { return }
+            v.row("cross_place", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End }) { mut v =>
+                v.decorative()
+                v.stack("cross", ui.Box { w: .Fixed { pt: CROSS_W }, h: .Fixed { pt: CROSS_W } }) { mut v =>
+                    v.rect("round", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { corners: .Circle, bg: .Some(t.ink_soft), overlay: true, blocks_input: false }) })
+                    sign(mut v, "cross", .Cross, CROSS_W, t.cut, 1.3, true)
+                }
+            }
+        }
+    }
+}
+
+/// Small drawings, made of lines so that they are sharp at every size and take any color.
+@derive(Copy, Eq)
+pub enum Sign {
+    /// Up and down, at the end of a pop-up button.
+    Ways
+    Check
+    Cross
+    Plus
+    Minus
+    Back
+    Forward
+    Up
+    Down
+    Lens
+    /// The two that never face the other way, for a window that is turned round.
+    CheckTurned
+    LensTurned
+}
+
+priv fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(x, y) }
+
+/// A path through `at`, given as x and y in turn on a grid of 16.
+priv fn path(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, at: [f32]) {
+    let i: u64 = 0
+    while i + 3u64 < at.len() {
+        c.line(pt(at[i] * k, at[i + 1u64] * k), pt(at[i + 2u64] * k, at[i + 3u64] * k), st)
+        i += 2u64
+    }
+}
+
+/// A rectangle with round corners on the same grid.
+priv fn round_box(mut c: ui.canvas.Ctx, k: f32, st: ui.canvas.StrokeStyle, x: f32, y: f32, w: f32, h: f32, r: f32) {
+    let q = std.f32.PI / 2.0
+    path(mut c, k, st, [x + r, y, x + w - r, y])
+    path(mut c, k, st, [x + r, y + h, x + w - r, y + h])
+    path(mut c, k, st, [x, y + r, x, y + h - r])
+    path(mut c, k, st, [x + w, y + r, x + w, y + h - r])
+    c.arc(pt((x + r) * k, (y + r) * k), r * k, 2.0 * q, 3.0 * q, st)
+    c.arc(pt((x + w - r) * k, (y + r) * k), r * k, 3.0 * q, 4.0 * q, st)
+    c.arc(pt((x + w - r) * k, (y + h - r) * k), r * k, 0.0, q, st)
+    c.arc(pt((x + r) * k, (y + h - r) * k), r * k, q, 2.0 * q, st)
+}
+
+/// `what` in a square of `size` points, in lines `wide` points wide. `over` puts it on glass.
+fn sign(mut v: ui.View<Msg>, key: str, what: Sign, size: f32, ink: ui.Color, wide: f32, over: bool) {
+    v.canvas_static_styled(key, ui.Size { w: size, h: size }, v.style(ui.Style { overlay: over, blocks_input: false }), |mut c| {
+        let line = ui.canvas.StrokeStyle { width: wide, ink, caps: ui.CAP_ROUND }
+        let k = size / 16.0
+        let turn = 2.0 * std.f32.PI
+        match what {
+            .Ways => {
+                path(mut c, k, line, [4.0, 6.0, 8.0, 2.0, 12.0, 6.0])
+                path(mut c, k, line, [4.0, 10.0, 8.0, 14.0, 12.0, 10.0])
+            }
+            .Check => path(mut c, k, line, [2.5, 9.0, 6.5, 13.0, 13.5, 3.0])
+            .CheckTurned => path(mut c, k, line, [13.5, 9.0, 9.5, 13.0, 2.5, 3.0])
+            .LensTurned => {
+                c.arc(pt(9.4 * k, 6.6 * k), 4.9 * k, 0.0, turn, line)
+                path(mut c, k, line, [5.8, 10.2, 1.6, 14.4])
+            }
+            .Cross => {
+                path(mut c, k, line, [5.0, 5.0, 11.0, 11.0])
+                path(mut c, k, line, [11.0, 5.0, 5.0, 11.0])
+            }
+            .Plus => {
+                path(mut c, k, line, [8.0, 2.0, 8.0, 14.0])
+                path(mut c, k, line, [2.0, 8.0, 14.0, 8.0])
+            }
+            .Minus => path(mut c, k, line, [4.0, 8.0, 12.0, 8.0])
+            .Back => path(mut c, k, line, [10.5, 2.0, 4.5, 8.0, 10.5, 14.0])
+            .Forward => path(mut c, k, line, [5.5, 2.0, 11.5, 8.0, 5.5, 14.0])
+            .Up => path(mut c, k, line, [2.0, 10.5, 8.0, 5.0, 14.0, 10.5])
+            .Down => path(mut c, k, line, [2.0, 5.5, 8.0, 11.0, 14.0, 5.5])
+            .Lens => {
+                c.arc(pt(6.6 * k, 6.6 * k), 4.9 * k, 0.0, turn, line)
+                path(mut c, k, line, [10.2, 10.2, 14.4, 14.4])
+            }
+        }
+    })
+}
+
+/// The side of the tile in front of a page's name in the sidebar.
+pub const PAGE_TILE: f32 = 22.0
+/// As those of an app's icon on a Mac.
+pub const PAGE_TILE_RADIUS: f32 = 0.26 * PAGE_TILE
+
+/// A sign on a tile in the shape of an app's icon. It is clear, and the one of the page that is `on` has the user's color.
+fn page_tile(mut v: ui.View<Msg>, s: State, t: Tones, p: Page, on: bool) {
+    let lit = on && !s.pane.behind
+    let (from, to) = if lit { (ui.Color.mix_srgb(t.accent, grey(255u32), 0.22), t.accent) } else if t.light { (faint(true, 0.07), faint(true, 0.1)) } else { (faint(false, 0.17), faint(false, 0.09)) }
+    let ink = if lit { t.on_accent } else if t.light { grey(98u32) } else { grey(208u32) }
+    // What is cut out of the sign has the color of the tile, on what is mostly behind that.
+    let back = if lit { t.accent } else if t.light { grey(218u32) } else { grey(54u32) }
+    let edge = if lit { ui.Color.clear() } else { faint(t.light, if s.more_contrast { 0.8 } else if t.light { 0.05 } else { 0.1 }) }
+    let face = v.style(ui.Style { radius: PAGE_TILE_RADIUS, corners: .Squircle, gradient: .Some(ui.Gradient { from, to, vertical: true }), border: .Some(edge), border_w: if s.more_contrast { 1.0 } else { 0.5 } })
+    v.row("tile", ui.Box { w: .Fixed { pt: PAGE_TILE }, h: .Fixed { pt: PAGE_TILE }, align: .Center, justify: .Center, style: face }) { mut v =>
+        // A drawing is kept under its name, so each of its looks has one.
+        v.canvas_static_styled("sign_${t.right}_${t.light}_${if lit { accent_of(s) } else { 0u32 }}", ui.Size { w: 13.0, h: 13.0 }, v.style(ui.Style {})) { mut c => page_sign(mut c, p, 13.0 / 16.0, ink, back, t.right) }
+    }
+}
+
+/// `x` on the grid of 16, seen from the other side when the window is turned round.
+priv fn facing(right: bool, x: f32) -> f32 { if right { 16.0 - x } else { x } }
+
+/// The sign of a page on a grid of 16. What is cut out of it has the color of the tile.
+priv fn page_sign(mut c: ui.canvas.Ctx, p: Page, k: f32, ink: ui.Color, back: ui.Color, right: bool) {
+    let turn = 2.0 * std.f32.PI
+    match p {
+        .General => {
+            c.arc(pt(8.0 * k, 8.0 * k), 3.9 * k, 0.0, turn, pen(3.2 * k, ink))
+            for i in 0..8u64 {
+                let a = turn * i.to_f32() / 8.0
+                let (x, y) = (std.f32.cos(a), std.f32.sin(a))
+                path(mut c, k, pen(2.0 * k, ink), [8.0 + 5.4 * x, 8.0 + 5.4 * y, 8.0 + 6.6 * x, 8.0 + 6.6 * y])
+            }
+        }
+        // A round one that is half light and half dark.
+        .Appearance => {
+            c.arc(pt(8.0 * k, 8.0 * k), 6.0 * k, 0.0, turn, pen(1.6 * k, ink))
+            c.arc(pt(8.0 * k, 8.0 * k), 2.6 * k, turn / 4.0, 0.75 * turn, pen(5.2 * k, ink))
+        }
+        .Clipboard => {
+            solid_box(mut c, k, 2.8, 2.4, 10.4, 12.8, pen(2.4 * k, ink))
+            round_box(mut c, k, pen(3.4 * k, back), 6.2, 1.8, 3.6, 1.4, 0.7)
+            round_box(mut c, k, pen(1.4 * k, ink), 6.2, 1.8, 3.6, 1.4, 0.7)
+        }
+        .Files => {
+            path(mut c, k, pen(2.4 * k, ink), [2.4, 4.0, 5.6, 4.0, 7.0, 5.4])
+            solid_box(mut c, k, 1.2, 4.2, 13.6, 9.4, pen(2.4 * k, ink))
+            path(mut c, k, pen(1.0 * k, back), [1.6, 7.2, 14.4, 7.2])
+        }
+        .Search => {
+            c.arc(pt(facing(right, 6.8) * k, 6.8 * k), 4.6 * k, 0.0, turn, pen(2.0 * k, ink))
+            path(mut c, k, pen(2.2 * k, ink), [facing(right, 10.4), 10.4, facing(right, 14.0), 14.0])
+        }
+        .Shortcuts => {
+            solid_box(mut c, k, 0.8, 3.2, 14.4, 9.6, pen(2.4 * k, ink))
+            for x in [4.0f32, 6.7, 9.4, 12.1] { path(mut c, k, pen(1.4 * k, back), [x, 6.4, x + 0.1, 6.4]) }
+            path(mut c, k, pen(1.4 * k, back), [5.0, 9.7, 11.0, 9.7])
+        }
+        .About => {
+            for a in [(9.4f32, 1.6f32, 3.6f32, 9.0f32, 8.2f32, 7.0f32), (3.6, 9.0, 7.6, 9.0, 8.2, 7.0), (7.6, 9.0, 6.6, 14.4, 12.4, 7.0), (7.6, 9.0, 12.4, 7.0, 8.2, 7.0)] {
+                c.tri_solid(pt(facing(right, a.0) * k, a.1 * k), pt(facing(right, a.2) * k, a.3 * k), pt(facing(right, a.4) * k, a.5 * k), ink, 0u32)
+            }
+            path(mut c, k, pen(1.0 * k, ink), [facing(right, 9.4), 1.6, facing(right, 3.6), 9.0, facing(right, 7.6), 9.0, facing(right, 6.6), 14.4, facing(right, 12.4), 7.0, facing(right, 8.2), 7.0, facing(right, 9.4), 1.6])
+        }
+    }
+}
+
+priv fn pen(width: f32, ink: ui.Color) -> ui.canvas.StrokeStyle { ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND } }
+
+/// A filled rectangle, whose corners are as round as the pen.
+priv fn solid_box(mut c: ui.canvas.Ctx, k: f32, x: f32, y: f32, w: f32, h: f32, st: ui.canvas.StrokeStyle) {
+    let r = st.width / k / 2.0
+    path(mut c, k, st, [x + r, y + r, x + w - r, y + r, x + w - r, y + h - r, x + r, y + h - r, x + r, y + r])
+    path(mut c, k, ui.canvas.StrokeStyle { width: (h - 2.0 * r) * k, caps: 0u32, ..st }, [x + r, y + h / 2.0, x + w - r, y + h / 2.0])
+}

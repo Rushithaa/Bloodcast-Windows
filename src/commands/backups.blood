@@ -1,0 +1,192 @@
+/// Reading exports that hold a whole setup, with more than one kind of thing in them. What Bloodcast has no place for, such as
+/// shortcuts, is left out, and nothing in the file is ever run or written anywhere from here.
+namespace bloodcast
+
+/// A backup made of many small files, which macOS unpacks: `Native.backup_files` gives those that are looked at.
+pub const BACKUP_ENDING: str = ".tinycast"
+/// How long all of them may be together, and what is said of a file that can't be unpacked.
+const MAX_BACKUP: u64 = 32000000
+priv const TOO_MANY: str = "There are more than $MAX_ITEMS entries in this file"
+priv const TURNED_OFF: str = "It was turned off there"
+
+priv fn list_or_none(c: std.json.Cursor) -> Option<std.json.Cursor> {
+    let fits: bool = try { c.kind()? is .Array } catch { std.json.Bad { .. } => false }
+    if fits { .Some(c) } else { .None }
+}
+
+/// The list called `inner` in what is called `outer`, or `outer` itself when that is the list.
+priv fn list_in(all: std.json.Cursor, outer: str, inner: str) -> Option<std.json.Cursor> {
+    let .Some(at) = field_in(all, outer) else { return .None }
+    if list_or_none(at) is .Some(list) { return .Some(list) }
+    let .Some(inside) = field_in(at, inner) else { return .None }
+    list_or_none(inside)
+}
+
+/// Every object in `list`, read by `read`. What is none is left out with a word.
+priv fn each_in(list: std.json.Cursor, read: |std.json.Cursor| -> Exported) -> Vec<Exported> {
+    let out: Vec<Exported> = []
+    let at = list
+    let whole: bool = try {
+        while at.next_elem()? is .Some(item) { out.push(if item.kind()? is .Object { read(item) } else { Exported { name: "", bad: "It can’t be read" } }) }
+        true
+    } catch { std.json.Bad { .. } => false }
+    if !whole { out.push(Exported { name: "", bad: "It can’t be read" }) }
+    out
+}
+
+priv fn says_no(item: std.json.Cursor, key: str) -> bool { (try item.opt_bool(key)).ok() == .Some(.Some(false)) }
+priv fn says_yes(item: std.json.Cursor, key: str) -> bool { (try item.opt_bool(key)).ok() == .Some(.Some(true)) }
+
+/// Another launcher's older words for what is filled in.
+priv fn as_ours(text: str) -> str { text.replace("{selectedText}", "{selection}") }
+
+priv fn item_name(item: std.json.Cursor) -> str { (text_field(item, "name") ?? text_field(item, "title") ?? "").trim() }
+
+/// The first thing that keeps an entry from being used.
+priv fn lacks(name: str, body: str, nothing: str) -> str { if name.len() == 0u64 { "It has no name" } else if body.trim().len() == 0u64 { nothing.clone() } else { "" } }
+
+priv fn told_snippet(item: std.json.Cursor) -> Exported {
+    let name = item_name(item)
+    let body = as_ours(text_field(item, "text") ?? "")
+    Exported { name, extra: (text_field(item, "keyword") ?? "").trim(), bad: lacks(name, body, "It has no text"), body }
+}
+
+/// The app that a link opens with, in a word. Some exports give its place, and some a number that says nothing.
+priv fn opener_of(item: std.json.Cursor) -> str {
+    let app = text_field(item, "openWith") ?? ""
+    if app.ends_with(".app") { open_name(app).replace(".app", "") } else if app.contains(".") || app.len() > 24u64 { "" } else { app.trim() }
+}
+
+priv fn told_link(item: std.json.Cursor) -> Exported {
+    let name = item_name(item)
+    let body = as_ours(text_field(item, "link") ?? text_field(item, "url") ?? "")
+    let off = says_no(item, "isEnabled")
+    Exported { name, extra: opener_of(item), bad: lacks(name, body, "It has no link"), body, off, why: if off { TURNED_OFF } else { "" } }
+}
+
+/// What was found, without the kinds that there is nothing of.
+priv fn found_all(move found: Vec<Pile>) -> Export {
+    found.retain(|f| f.items.len() > 0u64)
+    if found.len() == 0u64 { return .Bad("There is nothing in this file") }
+    if found.any(|f| f.items.len() > MAX_ITEMS) { return .Bad(TOO_MANY) }
+    .Read { found: move found, unused: [], whole: true }
+}
+
+/// A whole setup as one object.
+pub fn read_setup(all: std.json.Cursor) -> Export {
+    let found: Vec<Pile> = []
+    // The older ones say it in more words.
+    for lead in ["", "builtin_package_"] {
+        if list_in(all, "${lead}snippets", "snippets") is .Some(list) { found.push(Pile { kind: .Snippets, items: each_in(list, |c| told_snippet(c)) }) }
+        if list_in(all, "${lead}quicklinks", "quicklinks") is .Some(list) { found.push(Pile { kind: .Links, items: each_in(list, |c| told_link(c)) }) }
+    }
+    found_all(move found)
+}
+
+// A backup made of files
+
+/// The files in what `Native.backup_files` wrote: a line with the name and the length of each, and its text behind that.
+priv fn files_in(told: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    while at < told.len() {
+        let end = told.find_from("\n", at) ?? told.len()
+        let head = told[at..end].clone().split("\t")
+        if head.len() != 2u64 { break }
+        let .Some(size) = (try std.num.parse_u64(head[1])).ok() else { break }
+        let start = end + 1u64
+        if end >= told.len() || size > told.len() - start || !told.is_char_boundary(start + size) { break }
+        out.push((head[0].clone(), told[start..start + size].clone()))
+        at = start + size
+    }
+    out
+}
+
+/// The facts at the top of a file between two lines of dashes, and the text below them.
+priv fn with_facts(text: str) -> (Vec<(str, str)>, str) {
+    let all = text.replace("\r\n", "\n")
+    if !all.starts_with("---\n") { return ([], text.clone()) }
+    let end = all.find_from("\n---\n", 3u64) ?? all.len()
+    if end == all.len() { return ([], text.clone()) }
+    let facts: Vec<(str, str)> = []
+    for line in all[4u64..std.num.max(end, 4u64)].lines() {
+        let colon = line.find(":") ?? 0u64
+        if colon == 0u64 { continue }
+        let value = line[colon + 1u64..].trim()
+        if value.starts_with("\"") { value = (try std.json.decode<str>(value)).ok() ?? value }
+        facts.push((line[0u64..colon].trim(), value))
+    }
+    let body = all[end + 5u64..].clone()
+    (facts, std.text.strip_prefix(body, "\n") ?? body)
+}
+
+priv fn fact(facts: Vec<(str, str)>, key: str) -> str { if facts.find_index(|f| f.0 == key) is .Some(i) { facts[i].1.clone() } else { "" } }
+
+priv fn backup_snippet(file: str, text: str) -> Exported {
+    let (facts, body) = with_facts(text)
+    let named = fact(facts, "name").trim()
+    let off = fact(facts, "enabled") == "false"
+    Exported { name: if named.len() > 0u64 { named } else { snippet_name(file) }, extra: fact(facts, "keyword").trim(), body: as_ours(body), bad: if body.trim().len() == 0u64 { "It has no text" } else { "" }, off, why: if off { TURNED_OFF } else { "" } }
+}
+
+/// One line of a script's heading. A line break in `value` would begin something else.
+priv fn told_line(key: str, value: str) -> str { "# @bloodcast.$key ${one_line(value, 400u64)}\n" }
+
+priv fn ask_line(name: str, optional: bool) -> str { "{ \"type\": \"text\", \"placeholder\": ${std.json.encode(name)}${if optional { ", \"optional\": true" } else { "" }} }" }
+
+/// A command for the shell as a script that does the same: in `zsh`, in its folder, with what it asks for as `$1` and so on.
+pub fn script_from(item: std.json.Cursor) -> Exported {
+    let name = item_name(item)
+    let command = text_field(item, "command") ?? ""
+    let off = says_no(item, "isEnabled")
+    let bad = lacks(name, command, "It has no text")
+    if bad.len() > 0u64 { return Exported { name, body: command, bad } }
+    // One that names what it is written in keeps that line.
+    let own = command.starts_with("#!")
+    let cut = if own { command.find("\n") ?? command.len() } else { 0u64 }
+    let out = if own { "${command[0u64..cut]}\n" } else if says_yes(item, "loadsShellEnvironment") { "#!/bin/zsh -il\n" } else { "#!/bin/zsh -l\n" }
+    out.push(told_line("title", name))
+    out.push(told_line("mode", if says_yes(item, "showsOutput") { "fullOutput" } else { "silent" }))
+    if says_yes(item, "requiresConfirmation") { out.push(told_line("needsConfirmation", "true")) }
+    let place = (text_field(item, "workingDirectory") ?? "").trim()
+    out.push(told_line("currentDirectoryPath", if place.len() > 0u64 { place } else { "~" }))
+    let asks = 0u64
+    if list_in(item, "arguments", "arguments") is .Some(list) {
+        for a in each_in(list, |c| Exported { name: item_name(c), extra: if says_yes(c, "isOptional") { "optional" } else { "" } }) {
+            asks += 1u64
+            out.push(told_line("argument$asks", ask_line(if a.name.len() > 0u64 { one_line(a.name, 60u64) } else { "argument $asks" }, a.extra.len() > 0u64)))
+        }
+    }
+    let rest = if own { command[std.num.min(cut + 1u64, command.len())..].clone() } else { command.clone() }
+    out.push("\n$rest${if rest.ends_with("\n") { "" } else { "\n" }}")
+    Exported { name, body: out, bad: if asks > 3u64 { "It can’t be read" } else { "" }, off: true, why: if off { TURNED_OFF } else { "" } }
+}
+
+/// What a script does, without the heading that it gets here. A `#!` line of its own can hold a command.
+pub fn script_shown(body: str) -> str {
+    let lines: Vec<str> = []
+    for l in body.lines() { if l != "#!/bin/zsh -l" && l != "#!/bin/zsh -il" && !l.starts_with("# @bloodcast.") && l.trim().len() > 0u64 { lines.push(l.trim()) } }
+    one_line(std.text.join(lines, " ⏎ "), 2000u64)
+}
+
+/// A backup from what `Native.backup_files` found in it.
+pub fn read_backup(told: str) -> Export {
+    if told == "elsewhere" { return .Bad("Only a Mac can open this kind of backup. Import it on one, then export it there") }
+    if told == "large" { return .Bad(TOO_MANY) }
+    let files = files_in(told)
+    if !files.any(|f| f.0 == "manifest.json") { return .Bad(NOT_A_BOX) }
+    let snippets = Pile { kind: .Snippets, items: [] }
+    let links = Pile { kind: .Links, items: [] }
+    let notes = Pile { kind: .Notes, items: [] }
+    let scripts = Pile { kind: .Scripts, items: [] }
+    for (path, text) in files {
+        if (try std.text.strip_prefix(path, "snippets/")) is .Ok(file) { snippets.items.push(backup_snippet(file_name(file), text)) }
+        if (try std.text.strip_prefix(path, "notes/")) is .Ok(file) { notes.items.push(Exported { name: snippet_name(file_name(file)), body: text.clone(), bad: if text.trim().len() == 0u64 { "It has no text" } else { "" } }) }
+        if path != "quicklinks.json" && path != "custom-commands.json" { continue }
+        let plain = without_mark(text)
+        let .Some(all) = object_in(plain) else { return .Bad(NOT_A_BOX) }
+        if list_in(all, "quicklinks", "quicklinks") is .Some(list) { links.items = each_in(list, |c| told_link(c)) }
+        if list_in(all, "customCommands", "customCommands") is .Some(list) { scripts.items = each_in(list, |c| script_from(c)) }
+    }
+    found_all([snippets, links, notes, scripts])
+}

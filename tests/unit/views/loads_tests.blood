@@ -1,0 +1,101 @@
+namespace bloodcast
+
+priv fn picked_up(s: State) -> ui.Scene<Msg> {
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    w.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+priv fn load_with(clip: Clip) -> Option<Load> {
+    let s = State { os: .Mac, clipboard: [clip.clone()] }
+    update(mut s, .SetMode(.Clipboard))
+    load_of(s, s.results[0])
+}
+
+test "a copy is dragged as what it is" {
+    assert load_with(Clip { text: "two\nlines" }) == .Some(Load { kind: .Text, what: "two\nlines", name: "two lines" })
+    assert load_with(Clip { text: " https://example.com " }) == .Some(Load { kind: .Link, what: "https://example.com", name: "https://example.com" })
+    assert load_with(Clip { text: "/a/b.txt\n/a/c.txt", files: true }) == .Some(Load { what: "/a/b.txt\n/a/c.txt", name: "2 files: b.txt, c.txt" })
+    let picture = load_with(Clip { text: "Image 12 × 8", image: Picture { id: 7, w: 12, h: 8 } }) ?? Load {}
+    assert picture.kind is .Picture && picture.image == 7u64 && picture.name == "Image 12 × 8"
+}
+
+test "a file and an app are dragged, a command and an answer are not" {
+    let s = State { os: .Mac }
+    let file = ResultItem { kind: .File, title: "a.txt", payload: "/a/a.txt" }
+    assert load_of(s, file) == .Some(Load { what: "/a/a.txt", name: "a.txt" })
+    let app = load_of(s, ResultItem { kind: .App, title: "Notes", payload: "/System/Applications/Notes.app" }) ?? Load {}
+    assert app.kind is .App
+    // A line of the files view that stands for no file has the name of a symbol.
+    assert load_of(s, ResultItem { kind: .File, title: "More", payload: "folder" }) is .None
+    for kind in [Kind.Command, .Calculator, .Setting, .Emoji, .Snippet, .Window] { assert load_of(s, ResultItem { kind, title: "x", payload: "/x" }) is .None }
+    // A copy that is gone meanwhile.
+    assert load_of(s, ResultItem { kind: .Clipboard, title: "x", payload: "x", source: 9 }) is .None
+}
+
+test "a project on another computer stays there" {
+    let s = State { os: .Mac }
+    s.projects.all = [Project { name: "app", place: "~/app", path: "/Users/you/app", editor: "", app: "" }, Project { name: "app", place: "server · /srv/app", path: "/srv/app", host: "server", editor: "", app: "" }]
+    assert load_of(s, ResultItem { kind: .Project, title: "app", payload: "", source: 0 }) is .Some(_)
+    assert load_of(s, ResultItem { kind: .Project, title: "app", payload: "", source: 1 }) is .None
+}
+
+test "nothing is dragged while something else is asked, nor on Linux" {
+    let file = ResultItem { kind: .File, title: "a.txt", payload: "/a/a.txt" }
+    let s = State { os: .Mac }
+    s.menu.open = true
+    assert load_of(s, file) is .None
+    s.menu.open = false
+    s.setup.on = true
+    assert load_of(s, file) is .None
+    assert load_of(State { os: .Linux }, file) is .None
+}
+
+test "a hand that shakes still clicks" {
+    assert !pulled(7.9, 0.0) && !pulled(5.0, 5.0) && !pulled(0.0, 0.0)
+    assert pulled(8.0, 0.0) && pulled(-8.0, 0.0) && pulled(6.0, -6.0)
+}
+
+test "once it is dropped the search goes, and Up brings it back" {
+    let s = State { os: .Mac }
+    update(mut s, .SetQuery("report"))
+    carried_off(mut s)
+    assert s.want_hide && s.past[0] == "report"
+}
+
+test "keys that are pressed during a drag do nothing in the search" {
+    let key = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 0u32, a: 27, b: 53, t_ns: 0u64 }
+    let h = Hand {}
+    let drags = Hand { carries: true }
+    assert drags.heard(.Mac, key).kind == 0u32 && h.heard(.Mac, key).kind == ui.engine.EV_KEY
+    // Esc ended it and is down still, and then it is pressed anew.
+    h.held = true
+    let again = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: ui.engine.MOD_REPEAT, a: 27, b: 53, t_ns: 0u64 }
+    assert h.heard(.Mac, again).kind == 0u32 && h.held
+    assert h.heard(.Mac, key).kind == ui.engine.EV_KEY && !h.held && h.heard(.Mac, again).kind == ui.engine.EV_KEY
+    let up = ui.engine.HostEvent { kind: ui.engine.EV_UP, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    assert drags.heard(.Mac, up).kind == ui.engine.EV_UP
+}
+
+/// Whether what is dragged from row `i` starts at its icon, inside of the row.
+priv fn starts_inside(s: State, i: u64, row: ui.Id) -> bool {
+    let w = picked_up(s)
+    let r = w.rect_of(row) ?? ui.Rect.zero()
+    let b = drag_box(s, w, i)
+    b.w > 0.0 && b.x >= r.x && b.y >= r.y && b.x + b.w <= r.x + r.w && b.y + b.h <= r.y + r.h
+}
+
+test "what is dragged starts where it is, in a list and among screenshots" {
+    let s = State { os: .Mac, apps: [AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }, AppEntry { name: "Mail", path: "/System/Applications/Mail.app" }] }
+    update(mut s, .SetQuery("mail"))
+    assert s.results[0].kind is .App && starts_inside(s, 0u64, list_id().index(0u64))
+    update(mut s, .SetQuery(""))
+    update(mut s, .SetMode(.Screenshots))
+    let lines = s.look.asked.replace("\n", "\t")
+    for i in 0..5u64 { lines.push("\n/Users/you/Desktop/$i.png\ti\t1000\t1200\t9:41\tToday") }
+    take_found(mut s, lines)
+    assert s.results.len() == 5u64
+    for i in [0u64, 2, 4] { assert starts_inside(s, i, list_id().index(200000u64 + i - s.results[i].col).index(i)) }
+}

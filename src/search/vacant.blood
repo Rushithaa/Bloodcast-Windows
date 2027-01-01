@@ -1,0 +1,173 @@
+/// What the search and its views say while they have nothing to show: because something is still to come, because there is
+/// nothing, or because it failed.
+namespace bloodcast
+
+/// How long something may take before a word tells that it is on its way. What comes sooner would only make it flash.
+priv const PATIENCE_NS: u64 = 300000000
+/// The same while there is still something to look at.
+priv const PATIENCE_FULL_NS: u64 = 800000000
+
+/// How long the web has kept what is on screen waiting.
+@derive(Copy)
+pub struct Waits {
+    pub since: u64 = 0
+    pub slow: bool = false
+    pub numbers: Numbers = Numbers {}
+    /// The glass is to give way once: Return found nothing to do, or the setup is done.
+    pub nudge: bool = false
+}
+
+/// Nothing is there, and something may still come in a moment. Files are looked for even while only another kind is shown.
+fn coming(s: State) -> bool { s.results.len() == 0u64 && ((s.look.waiting && !(s.mode is .All && s.only.len() > 0u64 && s.only != "file")) || s.windows.waiting || menus_pending(s) || bookmarks_pending(s) || events_pending(s) || sounds_pending(s) || projects_pending(s) || notes_pending(s) || extension_pending(s) || market_pending(s)) }
+
+/// Whether what is on screen waits for an extension, or for the list of the marketplace.
+priv fn awaits(s: State) -> bool { market_pending(s) || extension_works(s) || s.thinking.further || (looks_inside(s) && s.look.waiting) }
+
+fn looks_inside(s: State) -> bool { s.mode is .Files && s.only == BY_TEXT }
+
+/// Note whether that takes long by now, on the clock that never goes back.
+pub fn mind_waiting(mut s: State, visible: bool, now: u64) {
+    if !visible || !awaits(s) {
+        if s.waits.slow { s.dirty = true }
+        s.waits = Waits { since: 0, slow: false, ..s.waits }
+        return
+    }
+    if s.waits.since == 0u64 { s.waits.since = now }
+    if s.waits.slow || now - s.waits.since < (if s.results.len() > 0u64 { PATIENCE_FULL_NS } else { PATIENCE_NS }) { return }
+    s.waits.slow = true
+    s.dirty = true
+}
+
+/// A list that is older than this says so.
+priv const OLD_LIST_S: i64 = 30 * 86400
+
+/// That the marketplace shows an old list, when no newer one could be had, or `""`. What is in there still works, so it is only a word.
+pub fn old_list(s: State) -> str {
+    let age = s.now - s.market.catalog.made
+    if !(s.mode is .Market) || !(s.market.work is .Idle) || !s.market.place.starts_with("https://") || !s.market.failed || s.market.catalog.made <= 0 || age <= OLD_LIST_S { return "" }
+    let days = age / 86400
+    "The list is $days days old"
+}
+
+/// What Return does where nothing is selected, or `""`.
+pub fn empty_does(s: State) -> str {
+    if s.results.len() > 0u64 || is_busy(s) || coming(s) { return "" }
+    if s.mode is .Market && market_failed(s) || is_extending(s) && s.extending.told.failed { return "Try Again" }
+    // No file is called that, but one may say it.
+    if s.mode is .Files && s.only.len() == 0u64 && s.query.trim().len() > 1u64 && !is_walking(s) { return "Look Inside Files" }
+    if s.mode is .Snippets && s.snippets.len() == 0u64 && s.query.trim().len() == 0u64 { "New Snippet" } else { "" }
+}
+
+/// Do that. Returns false when there is nothing to do.
+fn press_empty(mut s: State) -> bool {
+    match empty_does(s) {
+        "" => {
+            if s.results.len() == 0u64 && !is_reading(s) && !coming(s) { s.waits.nudge = true }
+            return false
+        }
+        "New Snippet" => run_item(mut s, "", ask_snippet())
+        "Look Inside Files" => choose_filter(mut s, BY_TEXT)
+        _ => if s.mode is .Market { market_again(mut s) } else { extension_again(mut s) }
+    }
+    s.dirty = true
+    true
+}
+
+/// Whether what is searched for may be in a screenshot that is not read yet.
+fn still_reading(s: State) -> bool { s.mode is .Screenshots && s.look.unread > 0u64 && s.query.trim().len() > 0u64 }
+
+/// Whether the view has nothing at all, so that it makes no difference what is typed.
+priv fn has_none(s: State) -> bool {
+    match s.mode {
+        .Clipboard => s.clipboard.len() == 0u64
+        .Snippets => s.snippets.len() == 0u64
+        .Bookmarks => s.bookmarks.all.len() == 0u64
+        .Events => s.events.all.len() == 0u64
+        .Projects => s.projects.all.len() == 0u64
+        .SoundOutput | .SoundInput => !s.sounds.all.any(|d| d.input == (s.mode is .SoundInput))
+        _ => false
+    }
+}
+
+fn empty_title(s: State) -> str {
+    if is_extending(s) && is_asking(s) { return s.asking.what.name.clone() }
+    if is_extending(s) { return extension_empty(s).0 }
+    if still_reading(s) { return "Still reading your screenshots" }
+    if s.mode is .Notes && s.notes.shut { return "The notes folder can’t be read" }
+    if s.mode is .Menus && s.app_menus.items.len() == 0u64 { return no_menus(s).0 }
+    if is_typing_line(s) { return "Run a Command" }
+    if looks_inside(s) && s.query.trim().len() < 2u64 { return "Look Inside Files" }
+    if s.query.trim().len() > 0u64 && !has_none(s) { return if asking_problem(s).len() > 0u64 { if s.asking.what.then is .Rename { "Not a name" } else { "Not an address yet" } } else if is_asking(s) && s.asking.what.then is .Rename { "Rename" } else { "No results" } }
+    match s.mode {
+        .Clipboard => if !s.prefs.clipboard { "Clipboard history is off" } else if s.paused { "Clipboard history is paused" } else if s.clipboard.len() > 0u64 { "No results" } else if s.pane.denied { "macOS keeps the clipboard from Bloodcast" } else { "Nothing copied yet" }
+        .Files => "No recent files"
+        .Screenshots => "No screenshots yet"
+        .Snippets => "No snippets yet"
+        .Emoji => "No font for emoji"
+        .Apps => "No apps"
+        .Windows => "No open windows"
+        .Bookmarks => "No bookmarks found"
+        .Events => if s.events.may is .Missing { "No Calendar Found" } else { "Nothing in the Next 7 Days" }
+        .Projects => "No projects yet"
+        .Notes => "No notes yet"
+        .Processes => if s.only == "port" { "Nothing listens on a port" } else { "Nothing is running" }
+        .SoundOutput | .SoundInput => no_sounds(s).0
+        .Market => market_empty(s)
+        .Menus | .Examples | .Extension | .Use => ""
+        .All => if is_asking(s) { s.asking.what.name.clone() } else if is_showing(s) { s.showing.shell.name.clone() } else { "Nothing to show" }
+    }
+}
+
+pub fn empty_subtitle(s: State) -> str {
+    if is_extending(s) && is_asking(s) { return asking_help(s) }
+    if is_extending(s) { return extension_empty(s).1 }
+    if s.mode is .Notes && s.notes.shut { return in_home("${s.own_dir}/notes", s.home) }
+    if s.mode is .Files | .Screenshots && s.look.why.len() > 0u64 && !still_reading(s) && !(looks_inside(s) && s.query.trim().len() < 2u64) {
+        return if s.look.why == "long" { "No file has “${head_of(s.query.trim(), 30u64)}” in it. Texts of more than 1 MB were not read to the end" } else if s.look.why == "spotlight" { "Spotlight knows no files right now. Settings, Files can look without it" } else { "macOS keeps Bloodcast out of ${in_home(s.look.why, s.home)}. Allow it in System Settings, Privacy & Security" }
+    }
+    if s.emoji.no_font && s.query.trim().len() == 0u64 { return "Install one, such as Noto Color Emoji" }
+    if s.mode is .Menus && s.app_menus.items.len() == 0u64 { return no_menus(s).1 }
+    if looks_inside(s) { return if s.query.trim().len() < 2u64 { "Type a word that is in a document or another text" } else { "No file has “${head_of(s.query.trim(), 30u64)}” in it. Press ${s.os.press("⌘P")} to look by name" } }
+    // An empty history has nothing to narrow down. What helps then is why it is empty.
+    if s.only.len() > 0u64 && !(s.mode is .Processes || (s.mode is .Clipboard && s.clipboard.len() == 0u64)) { return "Showing ${filter_name(s)} only. Press ${s.os.press("⌘P")} to change that" }
+    let q = if has_none(s) { "" } else { s.query.trim() }
+    if still_reading(s) && s.look.slow { return "${s.os.pick("macOS", "Tesseract")} is getting ready to read them. The first time takes about a minute" }
+    if still_reading(s) { return "No match for “${head_of(q, 30u64)}” so far, ${s.look.unread} left. New ones appear here" }
+    if asking_problem(s).len() > 0u64 && q.len() > 0u64 { return asking_problem(s) }
+    if is_asking(s) && (s.asking.what.then is .Rename || asks_folder(s)) { return asking_help(s) }
+    if s.mode is .Screenshots && q.len() > 0u64 && s.look.no_reader && s.prefs.read_screenshots { return "Install Tesseract to find them by what they say, too" }
+    if s.mode is .Menus { return "Nothing you can choose in ${menus_owner(s)} now matches “${head_of(q, 30u64)}”" }
+    if is_typing_line(s) { return "Type it after the >, such as > ${s.os.pick("df -h", "free -h")}. What it prints appears here" }
+    if s.mode is .Processes { if asked_port(q) is .Some(port) { return "No program of yours listens on ${if port.len() == 0u64 { "a port" } else { "port $port" }}" } }
+    if s.mode is .Files && q.len() > 0u64 && (s.prefs.files_in != "mac" || s.prefs.leave_out.len() > 0u64) { return "Nothing matches “${head_of(q, 30u64)}” where Bloodcast looks. Settings, Files says where" }
+    if q.len() > 0u64 { return "Nothing here matches “${head_of(q, 30u64)}”" }
+    match s.mode {
+        .Clipboard => if !s.prefs.clipboard || (s.paused && !s.prefs.menu_bar) { "Press ${s.os.press("⌘,")} to turn it on in Settings" } else if s.paused { s.os.pick("Resume it from the icon in the menu bar", "Resume it from the icon in the system tray") } else if s.pane.denied { "Allow it in System Settings, Privacy & Security, Paste from Other Apps" } else if s.prefs.keep_copies == "no" { "What you copy appears here. It is never saved to disk" } else { "What you copy appears here" }
+        .Files => "Type a name to look for older ones"
+        .Screenshots => s.os.pick("Press ⇧⌘4 to take one", "Take one with Print Screen")
+        .Emoji => "Install one, such as Noto Color Emoji"
+        .Snippets => "Make one with New Snippet, or add .md or .txt files to ${own_folder(s)}/snippets"
+        .Windows => "Windows of other apps on this desktop appear here"
+        .Events => if s.events.may is .Missing { "This needs the calendar of GNOME" } else { "What you add to your calendar appears here" }
+        .Bookmarks => "Bookmarks from Chrome, Firefox and the like appear here"
+        .Notes => "Type one here, or note and some words in the search"
+        .Projects => "What you open in VS Code, Cursor, IntelliJ and the like appears here"
+        .Processes => "Programs that you started appear here"
+        .SoundOutput | .SoundInput => no_sounds(s).1
+        .Market => if market_failed(s) { "The list of extensions could not be loaded" } else { "" }
+        .Menus | .Examples | .Apps | .Extension | .Use => ""
+        .All => if is_asking(s) { asking_help(s) } else if is_showing(s) { printed_help(s) } else { "Try an app name, 20% of 150, or 500 km to mi" }
+    }
+}
+
+/// Both in the user's language. What an extension says, and what the user called a command, stays as it is: a text of ours
+/// that begins the same would turn half of it.
+pub fn said_empty_title(s: State) -> str {
+    let title = empty_title(s)
+    if is_extending(s) && !is_asking(s) && title == extension_place(s).title || is_showing(s) && title == s.showing.shell.name { title } else { s.tongue.say(title) }
+}
+
+pub fn said_empty_subtitle(s: State) -> str {
+    let words = empty_subtitle(s)
+    if is_extending(s) && !is_asking(s) && !s.extending.told.failed && s.extending.told.nothing.len() > 0u64 { words } else { s.tongue.say(words) }
+}

@@ -1,0 +1,280 @@
+/// How many days, weeks or Mondays a month or a year has, quarters, and Friday the 13th.
+namespace bloodcast
+
+priv fn leap_answer(y: i64) -> Answer {
+    let leap = month_length(y, 2) == 29
+    Answer { text: if leap { "Yes" } else { "No" }, note: if leap { "$y has 366 days" } else { "$y has 365 days" } }
+}
+
+/// `days in february 2028`, `days in 2028`
+priv fn days_in(mut r: Reader, m: Moment) -> Option<Answer> {
+    if r.phrase("leap year") {
+        let .Some(y) = r.said_year() else { return .None }
+        if !r.done() { return .None }
+        return .Some(leap_answer(y))
+    }
+    if r.phrase("is") {
+        let .Some(y) = r.said_year() else { return .None }
+        if !r.phrase("a leap year") || !r.done() { return .None }
+        return .Some(leap_answer(y))
+    }
+    if !r.any("how many days are in|how many days are there in|how many days in|how many days does|number of days in|days in") { return .None }
+    let named = r.one_of(MONTHS)
+    let year = r.said_year()
+    let _ = r.phrase("have")
+    if !r.done() || (named is .None && year is .None) { return .None }
+    let y = year ?? civil(local_day(m)).year
+    if named is .Some(n) { return .Some(Answer { text: counted(month_length(y, n.to_i64() + 1), "day"), note: "${nth_word(MONTH_NAMES, n.to_i64())} $y" }) }
+    .Some(Answer { text: counted(if month_length(y, 2) == 29 { 366 } else { 365 }, "day"), note: if month_length(y, 2) == 29 { "$y is a leap year" } else { "" } })
+}
+
+/// The year in `1 mar 27`.
+pub fn Reader.short_year(mut r: Reader) -> Option<i64> {
+    if r.year == 0 || r.left() != 1u64 || r.peek(0u64).len() != 2u64 || r.at < 2u64 || !(r.tokens[r.at - 1u64].sort is .Word) { return .None }
+    let year = r.digits(0u64)?
+    r.at += 1
+    .Some(if year < 70 { 2000 + year } else { 1900 + year })
+}
+
+/// Months without a year are those to come, or this one.
+priv fn year_ahead(month: i64, m: Moment) -> i64 {
+    let c = civil(local_day(m))
+    if month < c.month { c.year + 1 } else { c.year }
+}
+
+/// `working days in march 2027`, `weeks in 2026`, `how many mondays in march`
+priv fn counted_in(mut r: Reader, m: Moment) -> Option<Answer> {
+    let _ = r.any("how many|number of")
+    let unit = r.unit()
+    let named: Option<u64> = if unit is .None { r.one_of("mondays tuesdays wednesdays thursdays fridays saturdays sundays") } else { .None }
+    if named is .None && unit != .Some(2u64) && unit != .Some(7u64) { return .None }
+    let _ = r.any("are there|are")
+    if !r.phrase("in") { return .None }
+    let month = r.one_of(MONTHS)
+    let said = r.said_year()
+    if !r.done() || (month is .None && said is .None) { return .None }
+    let year = said ?? year_ahead((month ?? 0u64).to_i64() + 1, m)
+    let first = day_of(year, if month is .Some(n) { n.to_i64() + 1 } else { 1 }, 1)?
+    let last = if month is .Some(n) { first + month_length(year, n.to_i64() + 1) - 1 } else { day_of(year, 12, 31)? }
+    let note = if month is .Some(n) { "${nth_word(MONTH_NAMES, n.to_i64())} $year" } else { "$year" }
+    if named is .Some(d) {
+        let start = first + floor_mod(d.to_i64() - weekday(first), 7)
+        return .Some(Answer { text: "${(last - start) / 7 + 1}", note })
+    }
+    if unit == .Some(7u64) { return .Some(Answer { text: counted(work_between(first - 1, last), "weekday"), note }) }
+    if month is .Some(_) { return .None }
+    .Some(Answer { text: counted(week_number(last - 3), "week"), note })
+}
+
+/// `nights between 10 july and 17 july`
+priv fn nights(mut r: Reader, m: Moment) -> Option<Answer> {
+    let _ = r.phrase("how many")
+    if !r.any("nights between|nights from|nights are there between") { return .None }
+    let a = r.day(m, .Ahead, local_day(m))?
+    if !r.any("and|to|until|till|-") { return .None }
+    let b = r.day(m, .Ahead, a.day)?
+    if !r.done() || b.day < a.day { return .None }
+    .Some(Answer { text: "${b.day - a.day}", note: "${date_text(a.day, m)} to ${date_text(b.day, m)}" })
+}
+
+/// `q1 2027`, `end of q1`, `what quarter is it`
+priv fn quarter(mut r: Reader, m: Moment) -> Option<Answer> {
+    let today = local_day(m)
+    let now = (civil(today).month + 2) / 3
+    if r.any("what quarter is it|which quarter is it|what quarter are we in|current quarter") {
+        if !r.done() { return .None }
+        let from = day_of(civil(today).year, now * 3 - 2, 1)?
+        return .Some(Answer { text: "Q$now", note: "${short_day(from, m)} to ${short_day(add_months(from, 3)? - 1, m)}" })
+    }
+    let edge: i64 = if r.any("first day of|start of|beginning of") { 0 } else if r.any("last day of|end of") { 1 } else { -1 }
+    if !r.phrase("q") { return .None }
+    let n = r.digits(0u64)?
+    if n < 1 || n > 4 || !r.is_tight(0u64) { return .None }
+    r.at += 1
+    let _ = r.any("of|in")
+    let said = r.said_year()
+    if !r.done() || (said is .None && edge < 0) { return .None }
+    let year = said ?? civil(today).year + if n < now { 1 } else { 0 }
+    let from = day_of(year, n * 3 - 2, 1)?
+    let to = add_months(from, 3)? - 1
+    if edge >= 0 {
+        let day = if edge == 0 { from } else { to }
+        return .Some(Answer { text: day_text(day, m), note: from_today(day, m) })
+    }
+    .Some(Answer { text: "${short_day(from, m)} to ${short_day(to, m)}", note: "$year · ${from_today(from, m)}" })
+}
+
+/// `day 100 of 2027`
+priv fn day_by_number(mut r: Reader, m: Moment) -> Option<Answer> {
+    if !r.phrase("day") { return .None }
+    let n = r.digits(0u64)?
+    r.at += 1
+    let _ = r.any("of|in")
+    let year = r.said_year()?
+    let first = day_of(year, 1, 1)?
+    if !r.done() || n < 1 || first + n - 1 > day_of(year, 12, 31)? { return .None }
+    .Some(Answer { text: day_text(first + n - 1, m), note: from_today(first + n - 1, m) })
+}
+
+/// Alone, it is a film.
+priv fn friday_13(mut r: Reader, m: Moment, sure: bool) -> Option<Answer> {
+    if !r.any("when is the next|when is|next") && sure { return .None }
+    if !r.phrase("friday the") || r.digits(0u64) != .Some(13) || r.peek(1u64) != "th" || r.left() != 2u64 { return .None }
+    let day = local_day(m)
+    while weekday(day) != 4 || civil(day).day != 13 { day += 1 }
+    .Some(Answer { text: day_text(day, m), note: from_today(day, m) })
+}
+
+pub fn count_days(mut r: Reader, m: Moment) -> Option<Answer> {
+    for i in 0..5i64 {
+        r.at = 0
+        let a = match i {
+            0 => counted_in(mut r, m)
+            1 => nights(mut r, m)
+            2 => quarter(mut r, m)
+            3 => day_by_number(mut r, m)
+            _ => friday_13(mut r, m, true)
+        }
+        if a is .Some(_) { return a }
+    }
+    .None
+}
+
+pub fn Reader.ordinal(mut r: Reader) -> Option<i64> {
+    if r.one_of("first second third fourth fifth") is .Some(n) { return .Some(n.to_i64() + 1) }
+    if r.phrase("last") { return .Some(5) }
+    if r.digits(0u64) is .Some(n) {
+        if n >= 1 && n <= 5 && r.is_tight(1u64) && (r.peek(1u64) == "st" || r.peek(1u64) == "nd" || r.peek(1u64) == "rd" || r.peek(1u64) == "th") {
+            r.at += 2
+            return .Some(n)
+        }
+    }
+    .None
+}
+
+/// Read the `1st` of `on the 1st`: the next one, or the last one.
+pub fn Reader.day_of_month(mut r: Reader, near: i64, lean: Lean) -> Option<Day> {
+    if r.at == 0u64 || !among(r.tokens[r.at - 1u64].text, "the|on") || !r.is_tight(1u64) || !among(r.peek(1u64), "st|nd|rd|th") { return .None }
+    let n = r.digits(0u64)?
+    if n < 1 || n > 31 { return .None }
+    r.at += 2
+    let c = civil(near)
+    for i in 0i64..4i64 {
+        let months = c.year * 12 + c.month - 1 + (if lean is .Behind { -i } else { i })
+        let .Some(day) = day_of(months / 12, months % 12 + 1, n) else { continue }
+        if day == near || (day < near) == (lean is .Behind) { return .Some(Day { day }) }
+    }
+    .None
+}
+
+/// Read `first` or `twenty-first` where a month is named beside it: `first of may`, `may first`.
+pub fn Reader.day_in_words(mut r: Reader) -> Option<i64> {
+    let start = r.at
+    let named = start > 0u64 && is_month(r.tokens[start - 1u64].text)
+    let n: i64 = 0
+    if r.one_of("twenty thirty") is .Some(tens) {
+        n = 20 + tens.to_i64() * 10
+        let _ = r.phrase("-")
+        if r.one_of("first second third fourth fifth sixth seventh eighth ninth") is .Some(i) { n += i.to_i64() + 1 }
+    } else if r.one_of("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth thirtieth") is .Some(i) { n = if i == 20u64 { 30 } else { i.to_i64() + 1 } }
+    let round = r.at > start && among(r.tokens[r.at - 1u64].text, "twenty|thirty")
+    if n > 0 && n < 32 && !round && (named || is_month(r.peek(if r.peek(0u64) == "of" { 1u64 } else { 0u64 }))) { return .Some(n) }
+    r.at = start
+    .None
+}
+
+priv fn is_month(word: str) -> bool {
+    let r = read(word)
+    r.one_of(MONTHS) is .Some(_) && r.done()
+}
+
+/// How long something takes as programs write it: `PT1H30M`, `P1DT2H`.
+pub fn duration_text(typed: str) -> Option<str> {
+    let text = std.text.ascii_upper_str(typed.trim())
+    if text.len() < 3u64 || !text.starts_with("P") || text.ends_with("T") { return .None }
+    let signs = "YMWDTHMS"
+    let counts: Vec<i64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    let from: u64 = 0
+    let at: u64 = 1
+    while at < text.len() {
+        let end = at
+        while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+        if end == text.len() || end - at > 9u64 || text.byte(end) >= 128u8 { return .None }
+        let place = from + (signs[from..].find(text[end..end + 1u64]) ?? return .None)
+        if (end == at) != (place == 4u64) || (from < 5u64 && place > 4u64) { return .None }
+        if end > at { counts[place] = std.num.parse_i64(text[at..end].clone()) ?? 0 }
+        from = place + 1u64
+        at = end + 1u64
+    }
+    let months = counts[0] * 12 + counts[1]
+    let secs = counts[5] * 3600 + counts[6] * 60 + counts[7]
+    let said = joined([(months / 12, "year"), (months % 12, "month"), (counts[2] * 7 + counts[3], "day"), (secs / 3600, "hour"), (secs / 60 % 60, "minute"), (secs % 60, "second")], 6u64)
+    .Some(if said.len() == 0u64 { "0 minutes" } else { said })
+}
+
+/// A moment as programs write it: `2026-12-30T14:00:00Z`, `2026-12-30T14:00:00.123+02:00`.
+fn written_moment(mut r: Reader, m: Moment) -> Option<Answer> {
+    if r.peek(0u64).len() != 4u64 || r.peek(1u64) != "-" { return .None }
+    let d = r.day(m, .Near, local_day(m))?
+    if !r.is_tight(0u64) || !r.phrase("t") || !r.is_tight(0u64) { return .None }
+    let secs = r.clock()?
+    if r.peek(0u64) == "." && r.is_tight(1u64) && r.digits(1u64) is .Some(_) { r.at += 2 }
+    let at = d.day * 86400 + secs
+    if r.done() { at = here(m).zone.utc(d.day, secs) } else if !r.phrase("z") {
+        let way: i64 = if r.phrase("+") { -1 } else if r.phrase("-") { 1 } else { return .None }
+        let ahead = r.digits(0u64)?
+        let short = r.peek(0u64).len() == 2u64
+        if !short && r.peek(0u64).len() != 4u64 { return .None }
+        r.at += 1
+        let minutes = if short { ahead * 60 } else { ahead / 100 * 60 + ahead % 100 }
+        if short && r.phrase(":") {
+            minutes += r.digits(0u64)?
+            r.at += 1
+        }
+        at += way * minutes * 60
+    }
+    if r.done() { .Some(Answer { text: moment_text(at, m), note: from_today(day_at(at, m), m) }) } else { .None }
+}
+
+/// Hours and minutes from a time sheet: `8:30 + 7:45`, or with seconds: `0:03:25 + 0:04:10`
+fn hours_sum(mut r: Reader) -> Option<Answer> {
+    let sum: i64 = 0
+    let n: u64 = 0
+    let exact = false
+    while !r.done() {
+        if n > 0u64 && !r.phrase("+") { return .None }
+        let .Some(hours) = r.digits(0u64) else { return .None }
+        let .Some(minutes) = r.digits(2u64) else { return .None }
+        if r.peek(1u64) != ":" || !r.is_tight(1u64) || !r.is_tight(2u64) || r.peek(2u64).len() != 2u64 || minutes > 59 || r.peek(0u64).len() > 5u64 { return .None }
+        sum += hours * 3600 + minutes * 60
+        r.at += 3
+        let seconds = r.digits(1u64) ?? 60
+        let ends = r.peek(0u64) == ":" && r.is_tight(0u64) && r.is_tight(1u64) && r.peek(1u64).len() == 2u64 && seconds < 60
+        if n > 0u64 && ends != exact { return .None }
+        exact = ends
+        if exact {
+            sum += seconds
+            r.at += 2
+        }
+        n += 1
+    }
+    if n < 2u64 { return .None }
+    .Some(Answer { text: "${sum / 3600}:${two(sum / 60 % 60)}${if exact { ":${two(sum % 60)}" } else { "" }}", note: length_text(sum) })
+}
+
+priv const DATE_WORDS: str = "today|tonight|tomorrow|tmrw|yesterday|night|nights|now|time|times|clock|clocks|date|dates|day|days|week|weeks|weekday|weekdays|month|months|year|years|hour|hours|minute|minutes|second|seconds|quarter|old|age|born|unix|epoch|timestamp|working|workdays|business|work|leap|holiday|holidays|first|fourth|twenty|thirtieth|past|oclock|half|spring|springtime|summer|summertime|autumn|fall|winter|wintertime|season|seasons"
+
+/// A cheap look at whether `r` can be about a day, a time or a length at all.
+pub fn may_be_date(r: Reader) -> bool {
+    let digits = r.tokens.any(|t| t.sort is .Digits)
+    for t in r.tokens {
+        if t.sort is .Word {
+            if t.text == "to" && r.tokens.len() <= 4u64 { return true }
+            if t.text.len() >= 3u64 && [DATE_WORDS, MONTHS, WEEKDAYS, LENGTHS, HOLIDAYS, MOON_DAYS].any(|list| list.contains(t.text)) { return true }
+            if digits && find_ci(t.text, "|am|pm|a|p|h|m|s|d|w|y|kw|cw|hr|hrs|min|mins|sec|secs|", 0u64) is .Some(_) { return true }
+        } else if t.sort is .Digits {
+            if t.text.len() >= 4u64 { return true }
+        } else if t.text == "/" || t.text == "-" || t.text == "." || t.text == ":" { return true }
+    }
+    false
+}

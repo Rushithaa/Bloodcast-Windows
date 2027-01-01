@@ -1,0 +1,157 @@
+/// What an extension does by itself: every so often, or once a day. It is off until the user turns it on in the menu of the extension.
+/// Nothing runs meanwhile. The loop that watches the clipboard compares one number each time, and only then is a program started, which
+/// ends once it answered. All that it can do is to say something.
+namespace bloodcast
+
+priv const DO_EVERY: str = "\0every "
+/// The line that keeps it, beside what else was allowed (permits.blood).
+const RUNS_ITSELF: str = "@every"
+priv const DAY_MINUTES: i64 = 1440
+
+/// How often, in minutes, and at which minute of the day: `every 15`, or `every 09:00` for once a day.
+@derive(Copy, Eq)
+pub struct Every {
+    pub minutes: i64 = 0
+    pub at: i64 = 0
+}
+
+pub fn read_every(said: str) -> Every {
+    let p = said.split(":")
+    if p.len() == 2u64 {
+        let (hour, minute) = (std.num.parse_u64(p[0]) ?? 99u64, std.num.parse_u64(p[1]) ?? 99u64)
+        return if hour < 24u64 && minute < 60u64 { Every { minutes: DAY_MINUTES, at: (hour * 60u64 + minute).to_i64() } } else { Every {} }
+    }
+    let n = std.num.parse_u64(said) ?? 0u64
+    if n >= 5u64 && n <= 10080u64 { Every { minutes: n.to_i64() } } else { Every {} }
+}
+
+/// Whether its time came between the two minutes, counted where the user is.
+pub fn Every.came(e: Every, was: i64, now: i64) -> bool { e.minutes > 0 && now > was && (now - e.at) / e.minutes != (was - e.at) / e.minutes }
+
+/// Whether the user wants that. Noted when it was read, since this is asked at every turn.
+pub fn runs_itself(e: Extension) -> bool { e.alone }
+
+/// What somebody says yes to who lets `e` run by itself: which of its commands do, and all that it may use then.
+pub fn alone_with(e: Extension) -> str {
+    let all = [for_line(c) for c in e.commands if c.every.minutes > 0]
+    for n in e.needs { all.push(n.clone()) }
+    std.text.join(all, "\n")
+}
+
+priv fn for_line(c: ExtensionCommand) -> str { "every ${c.id}" }
+
+/// Whether `agreed` covers `e` as it is now. An update can add a command or a site, and then it waits until the user says yes to that too.
+/// `yes` is from before that was noted, and is about whatever was there at the time (bounds.blood).
+pub fn is_agreed(e: Extension, agreed: str) -> bool {
+    if agreed.len() == 0u64 || agreed == "yes" { return agreed.len() > 0u64 }
+    let all = agreed.split("\n")
+    alone_with(e).split("\n").all(|x| all.contains(x))
+}
+
+/// Whether `new` would run by itself with more than the user let `old` do.
+pub fn adds_alone(old: Extension, new: Extension) -> bool { runs_itself(old) && !is_agreed(new, alone_with(old)) }
+
+/// Take what was allowed from the lines that are kept with the secrets.
+fn take_allowed(mut e: Extension, hidden: Vec<(str, str)>) {
+    e.allowed = allowed_in(hidden)
+    e.alone = is_agreed(e, one_of(hidden, RUNS_ITSELF))
+}
+
+/// For the menu of an extension.
+fn add_every(mut items: Vec<MenuItem>, s: State, id: str) {
+    let .Some(e) = extension_of(s, id) else { return }
+    if e.commands.any(|c| c.every.minutes > 0) { items.push(MenuItem { label: if runs_itself(e) { "Stop Running in the Background" } else { "Run in the Background" }, act: .Run(.Answer("$DO_EVERY$id")) }) }
+}
+
+/// Take that wish. Returns false for every other answer.
+fn takes_every(mut s: State, answer: str) -> bool {
+    if !answer.starts_with(DO_EVERY) { return false }
+    s.delivery.turns = answer[DO_EVERY.len()..].clone()
+    true
+}
+
+/// Turn it on or off, once that was chosen.
+fn poll_turning(mut s: State) needs { Native, std.sys.Fs } {
+    if s.delivery.turns.len() == 0u64 { return }
+    let id = std.mem.replace(mut s.delivery.turns, "")
+    let .Some(e) = extension_of(s, id) else { return }
+    let on = !runs_itself(e)
+    if keep_allowed(mut s, id, RUNS_ITSELF, if on { alone_with(e) } else { "" }) { say(mut s, if on { "It runs in the background now" } else { "It runs only when you open it" }) } else { errand_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}")) }
+    s.dirty = true
+}
+
+/// Note what is due by the minute `now`. Returns whether something is.
+pub fn note_due(mut s: State, now: i64) -> bool {
+    let was = s.delivery.minute
+    if now == was { return s.delivery.due.len() > 0u64 }
+    s.delivery.minute = now
+    // Bloodcast has just started. What was due before that is over.
+    if was == 0 { return false }
+    for e in s.extensions {
+        if !runs_itself(e) || missing_settings(e).len() > 0u64 { continue }
+        for c in e.commands {
+            if !c.every.came(was, now) || s.delivery.due.any(|p| p.extension == e.id && p.command == c.id) { continue }
+            s.delivery.due.push(ExtensionPlace { extension: e.id.clone(), command: c.id.clone(), title: c.name.clone(), quiet: true })
+        }
+    }
+    s.delivery.due.len() > 0u64
+}
+
+/// Whether a minute could begin unseen while Bloodcast starts anew: only in the middle of one nothing is missed.
+pub fn misses_minute(s: State, now: i64) -> bool { s.extensions.any(|e| runs_itself(e)) && !(now % 60 >= 5 && now % 60 < 50) }
+
+/// The same, now.
+fn is_due(mut s: State) -> bool needs { Native, std.sys.Clock } {
+    if only_shows(s) || !s.extensions.any(|e| runs_itself(e)) { return false }
+    note_due(mut s, (wall_seconds() + Native.utc_offset()) / 60)
+}
+
+/// What is asked of the first that is due. It is told nothing of what was copied or is selected.
+fn next_due(mut s: State) -> Option<Thinking> {
+    if s.delivery.due.len() == 0u64 { return .None }
+    let p = s.delivery.due.remove(0u64) ?? return .None
+    .Some(Thinking { extension: p.extension.clone(), parts: "do\0${p.command}\0\0", given: "every yes\n", rests: true })
+}
+
+/// What it says is told, with its name: nobody opened it, and it could speak for someone else. A new background, if it may do that,
+/// comes without a word. What went wrong is not said: nobody asked for it, and the next time it may work.
+fn heard_resting(mut s: State, id: str, text: str, code: u64) {
+    let told = read_told(text)
+    if code != 0u64 { return }
+    for a in told.actions { if a.kind is .Wallpaper && onto_desktop(s, id, a.value) is .Wallpaper(name) && name.len() > 0u64 {
+        count_use(mut s, id, "wallpaper", false, false)
+        s.delivery.backdrop = name
+        return
+    } }
+    if told.say.len() == 0u64 { return }
+    s.told = "${if extension_of(s, id) is .Some(e) { e.name } else { id }}: ${told.say}"
+    s.told_printed = true
+}
+
+/// Whether an extension is at work while Bloodcast rests.
+fn works_resting(s: State) -> bool { s.thinking.run > 0u64 || s.thinking.waits || s.delivery.renewing is .Some(_) }
+
+/// Go on with what is due while Bloodcast rests. Returns whether it is at work.
+fn poll_resting(mut s: State) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
+    if !is_due(mut s) && !works_resting(s) { return false }
+    // Nothing else looks at the clock while it rests.
+    s.now = wall_seconds()
+    if s.thinking.run > 0u64 {
+        let over = Native.run_over()
+        let run = over / 256u64
+        if over > 0u64 && run == s.thinking.run {
+            let text = printed_by(run).0
+            s.thinking.run = 0u64
+            extension_ended(mut s, text, over % 256u64)
+        }
+        if over > 0u64 { Native.run_drop(run) }
+    }
+    poll_renewal(mut s)
+    poll_extension(mut s, false)
+    if s.told.len() > 0u64 { Native.tell(s.told) }
+    if s.delivery.backdrop.len() > 0u64 { let _ = Native.wallpaper(s.delivery.backdrop, "${s.own_dir}/wallpapers") }
+    s.delivery.backdrop = ""
+    s.told = ""
+    s.told_printed = false
+    works_resting(s)
+}

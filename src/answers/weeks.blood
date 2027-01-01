@@ -1,0 +1,73 @@
+/// Weeks by their number: "week number", and "week 12 2027" the other way round.
+namespace bloodcast
+
+/// The number of the week as in ISO 8601: weeks start on Monday, and the first one has the first Thursday.
+priv fn week_number(day: i64) -> i64 {
+    let thursday = day - weekday(day) + 3
+    (thursday - (day_of(civil(thursday).year, 1, 1) ?? thursday)) / 7 + 1
+}
+
+priv fn which_week(mut r: Reader, m: Moment) -> Option<Answer> {
+    let day = local_day(m)
+    if r.any("what day of the year is it|what day of the year is|day of the year|day of year") {
+        if r.day(m, .Ahead, day) is .Some(d) { day = d.day }
+        let c = civil(day)
+        let first = day_of(c.year, 1, 1) ?? day
+        let left = (day_of(c.year, 12, 31) ?? day) - day
+        return if r.done() { .Some(Answer { text: "Day ${day - first + 1}", note: "${day_text(day, m)} · ${counted(left, "day")} left in ${c.year}" }) } else { .None }
+    }
+    if named_week(mut r, m, true) is .Some(a) { return .Some(a) }
+    r.at = 0
+    if r.phrase("week of") { if r.day(m, .Ahead, day) is .None { return .None } }
+    r.at = 0
+    if !r.any("which week is it|which week is|week of|what week number is it|what week is it|what week is|what is the week number|whats the week number|current week number|current week|week number|calendar week") { return .None }
+    let _ = r.any("of|for|on|today")
+    if r.day(m, .Ahead, day) is .Some(d) { day = d.day }
+    if !r.done() { return .None }
+    let monday = day - weekday(day)
+    .Some(Answer { text: "Week ${week_number(day)}", note: "${short_day(monday, m)} to ${short_day(monday + 6, m)}" })
+}
+
+/// `week 12 2027`, `week 12 of 2027`, `start of week 12`. With `sure`, only what can be nothing else: `week 12` alone may be
+/// the name of a file.
+priv fn named_week(mut r: Reader, m: Moment, sure: bool) -> Option<Answer> {
+    let asked = r.any("what dates are|what days are|which days are|when is|dates of|days of")
+    let edge: i64 = if r.any("first day of|start of|beginning of") { 0 } else if r.any("last day of|end of") { 6 } else { -1 }
+    let _ = r.phrase("the")
+    // 2027-W12
+    let first = r.said_year()
+    if first is .Some(_) { let _ = r.phrase("-") }
+    if !r.any("calendar week|week number|week|kw|cw") && !(r.is_tight(1u64) && r.phrase("w")) { return .None }
+    let n = r.digits(0u64)?
+    if n < 1 || n > 53 || r.peek(0u64).len() > 2u64 { return .None }
+    r.at += 1
+    let _ = r.any("of|in")
+    let day: i64 = -1
+    if r.phrase("-") {
+        let .Some(d) = r.digits(0u64) else { return .None }
+        if d < 1 || d > 7 || r.peek(0u64).len() != 1u64 { return .None }
+        r.at += 1
+        day = d - 1
+    }
+    let year = if first is .Some(_) { first } else { r.said_year() }
+    if !r.done() || (sure && !asked && edge < 0 && day < 0 && year is .None) { return .None }
+    let today = local_day(m)
+    let y = year ?? civil(today - weekday(today) + 3).year
+    let monday = week_start(y, n)
+    // Without a year it is the next one.
+    if year is .None { if (monday ?? today) + 6 < today || monday is .None { monday = week_start(y + 1, n); y = y + 1 } }
+    let from = monday?
+    if day >= 0 {
+        if edge >= 0 { return .None }
+        return .Some(Answer { text: day_text(from + day, m), note: from_today(from + day, m) })
+    }
+    if edge >= 0 { return .Some(Answer { text: day_text(from + edge, m), note: from_today(from + edge, m) }) }
+    .Some(Answer { text: "${short_day(from, m)} to ${short_day(from + 6, m)}", note: "$y · ${if from <= today && today <= from + 6 { "This week" } else { from_today(from, m) }}" })
+}
+
+/// The Monday of week `n`, or `None` when the year has no such week.
+priv fn week_start(year: i64, n: i64) -> Option<i64> {
+    let fourth = day_of(year, 1, 4)?
+    let monday = fourth - weekday(fourth) + (n - 1) * 7
+    if week_number(monday) == n { .Some(monday) } else { .None }
+}

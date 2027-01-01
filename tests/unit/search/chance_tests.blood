@@ -1,0 +1,38 @@
+/// Questions put together by chance, since a person types a sentence from its beginning and in any order.
+namespace bloodcast
+
+const CHANCE: str = "in to into from at on for of and the a is what when how translate german french english timer alarm remind me every tomorrow today monday week days until since between 5 10 12:30 7am 3% 20c 2027 100 eur usd km miles + - * ( ) % / : , \" ' é 🙂 cat câți curs calculează mâine alarmă la din în pe luni combien quand dans demain euros à le la les cuánto cuándo mañana en de el los wie viel wann morgen um uhr und der die das open quit volume up down color red hex base64 define maps youtube wiki search . ? = #ff8800 est pst london tokyo time"
+
+test "words in any order never stop the search" (seed: u64) {
+    let words = CHANCE.split(" ")
+    let state = seed * 104729u64 + 3u64
+    for code in ["", "de", "es", "fr", "ro"] {
+        let s = with_rates()
+        s.tongue.code = code.clone()
+        for _ in 0..120u64 {
+            let q = ""
+            state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+            for _ in 0..state / 65536u64 % 5u64 + 1u64 {
+                state = (state * 1103515245u64 + 12345u64) % 2147483648u64
+                q.push("${if q.len() > 0u64 { " " } else { "" }}${words[state / 65536u64 % words.len()]}")
+            }
+            update(mut s, .SetQuery(q.clone()))
+            assert s.query == q
+        }
+    }
+}
+
+test "letters beyond English after any key never stop the search" {
+    let s = with_rates()
+    for key in 32u32..127u32 {
+        for start in ["", "1", "P1", "a ", "1 "] {
+            for rest in ["á", "日本", "🙂", "١٢", "e\u{301}"] {
+                let q = start.clone()
+                std.text.push_scalar(mut q, key)
+                q.push(rest)
+                update(mut s, .SetQuery(q.clone()))
+                assert s.query == q
+            }
+        }
+    }
+}

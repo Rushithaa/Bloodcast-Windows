@@ -1,0 +1,12 @@
+name Real Days
+version 0.1.0
+needs internet http://127.0.0.1:PORT
+setting account Example Account
+kind account
+sign-in http://127.0.0.1:PORT/auth
+tokens http://127.0.0.1:PORT/token
+who http://127.0.0.1:PORT/me user.email
+scopes days
+client abc
+must
+command days Real Days

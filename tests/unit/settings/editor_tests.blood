@@ -1,0 +1,318 @@
+namespace bloodcast
+
+priv const FILE: str = "/home/tester/own/commands.tsv"
+priv const DRAFT: str = "/home/tester/own/.commands.tsv.draft"
+
+/// An editor with `text` in it, and the cursor at `at`.
+priv fn with_text(text: str, at: u64) -> Editor {
+    let e = Editor { path: FILE, base: .Some(text.clone()) }
+    e.fill(text)
+    e.anchor = at
+    e.caret = at
+    e
+}
+
+priv fn does(mut e: Editor, move msg: EditorMsg) { e.take(move msg, 0.0) }
+
+priv fn pressed_on(clicks: u32, more: bool, at: u64) -> EditorMsg { .Press { at, clicks, more, x: 40.0, y: 20.0 } }
+priv fn moves_by(unit: ui.CaretUnit, right: bool, more: bool) -> EditorMsg { .Step { unit, right, more } }
+
+test "typing, marking and taking back change the text as they should" {
+    let e = with_text("GitHub\turl\nMaps", 6u64)
+    does(mut e, .Type("s"))
+    does(mut e, .Type("é"))
+    assert e.text == "GitHubsé\turl\nMaps" && e.caret == 9u64 && e.dirty && e.lines == [0u64, 14u64]
+    does(mut e, .Undo)
+    assert e.text == "GitHub\turl\nMaps" && e.caret == 6u64 && !e.dirty
+    does(mut e, .Redo)
+    assert e.text == "GitHubsé\turl\nMaps" && e.dirty
+    does(mut e, .Erase { unit: .Grapheme, right: false })
+    does(mut e, .Erase { unit: .Word, right: false })
+    assert e.text == "\turl\nMaps" && e.caret == 0u64
+    does(mut e, .All)
+    does(mut e, .Cut)
+    assert e.text == "" && e.copy == "\turl\nMaps" && e.lines.len() == 1u64
+    does(mut e, .Pasted("a\r\nb"))
+    assert e.text == "a\nb" && e.caret == 3u64
+    does(mut e, .Undo)
+    does(mut e, .Undo)
+    assert e.text == "\turl\nMaps" && e.marked() == (0u64, 9u64)
+}
+
+test "words are taken back one after the other" {
+    let e = with_text("", 0u64)
+    for c in ["o", "n", "e", " ", "t", "w", "o"] { does(mut e, .Type(c.clone())) }
+    does(mut e, .Undo)
+    assert e.text == "one "
+    does(mut e, .Undo)
+    assert e.text == "" && !e.dirty
+}
+
+test "the cursor goes along the lines and up and down in its column" {
+    let e = with_text("Wikipedia\turl\nab\nGitHub\turl", 7u64)
+    does(mut e, .Rows { by: 1, more: false })
+    assert e.caret == 16u64
+    does(mut e, .Rows { by: 1, more: false })
+    // The short line did not make it forget where it was: after the Tab the next one starts at 88 points.
+    assert e.caret == 23u64
+    does(mut e, .Rows { by: 1, more: true })
+    assert e.marked() == (23u64, 27u64)
+    does(mut e, moves_by(.Grapheme, false, false))
+    assert e.caret == 23u64 && e.anchor == 23u64
+    does(mut e, moves_by(.Line, false, false))
+    assert e.caret == 17u64
+    does(mut e, .Rows { by: -9, more: false })
+    assert e.caret == 0u64
+    does(mut e, moves_by(.Line, true, true))
+    assert e.marked() == (0u64, 13u64)
+    does(mut e, .Ends { right: true, more: false })
+    assert e.caret == 27u64
+}
+
+test "a press puts the cursor somewhere, two take a word and three a line" {
+    let e = with_text("Free disk\turl\nMaps\turl\n", 0u64)
+    does(mut e, pressed_on(1u32, false, 7u64))
+    assert e.caret == 7u64 && e.anchor == 7u64 && e.held
+    does(mut e, .Pull { at: 2u64, x: 30.0, y: 20.0 })
+    assert e.marked() == (2u64, 7u64)
+    does(mut e, .Let)
+    does(mut e, .Pull { at: 0u64, x: 30.0, y: 20.0 })
+    assert e.marked() == (2u64, 7u64)
+    does(mut e, pressed_on(2u32, false, 7u64))
+    assert e.marked() == (5u64, 9u64)
+    does(mut e, .Pull { at: 2u64, x: 30.0, y: 20.0 })
+    assert e.marked() == (0u64, 9u64)
+    does(mut e, .Let)
+    does(mut e, pressed_on(3u32, false, 15u64))
+    assert e.marked() == (14u64, 23u64)
+    does(mut e, .Let)
+    does(mut e, pressed_on(1u32, false, 3u64))
+    does(mut e, .Let)
+    does(mut e, pressed_on(1u32, true, 8u64))
+    assert e.marked() == (3u64, 8u64)
+}
+
+test "it scrolls as far as the cursor needs, and no further than there is something" {
+    let lines = std.text.join(["Name $i\turl\thttps://example.com/a/longer/place/with/a/name/for/line/$i/and/more" for i in 0..60u64], "\n")
+    let e = with_text(lines, 0u64)
+    assert e.lines.len() == 60u64 && e.most_top() == 60.0 * TEXT_LINE + 2.0 * TEXT_Y - TEXT_H && e.most_left() > 0.0
+    does(mut e, .Rows { by: 30, more: false })
+    assert e.top == 31.0 * TEXT_LINE + 2.0 * TEXT_Y - TEXT_H && e.left == 0.0 && e.soft
+    does(mut e, moves_by(.Line, true, false))
+    assert e.left > 0.0 && e.left <= e.most_left()
+    does(mut e, .Roll { dx: 0.0, dy: 99999.0, soft: false })
+    assert e.top == e.most_top() && !e.soft
+    does(mut e, .Roll { dx: -99999.0, dy: -99999.0, soft: false })
+    assert e.top == 0.0 && e.left == 0.0
+    let (from, long, room) = e.bar(false)
+    assert from == 0.0 && long < room && long > BAR_W
+    does(mut e, .Slide { across: false, at: 1.0, pressed: true })
+    does(mut e, .Slide { across: false, at: room, pressed: false })
+    assert e.top == e.most_top()
+    does(mut e, .Let)
+    // Pulled below the last line that is in sight, it goes on by itself.
+    does(mut e, .Roll { dx: 0.0, dy: -99999.0, soft: false })
+    does(mut e, .Press { at: 0u64, clicks: 1u32, more: false, x: 20.0, y: 20.0 })
+    does(mut e, .Pull { at: 0u64, x: 20.0, y: TEXT_H + 40.0 })
+    assert e.drags()
+    e.drag_on()
+    assert e.top == 10.0 && e.line_of(e.caret) == 20u64
+}
+
+test "a file is saved, and one that changed meanwhile is never written over unasked" {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.Fs.make_dir_all("/home/tester/own")
+        let _ = try std.sys.write_text(FILE, "\u{FEFF}Maps\turl\tx")
+        let e = Editor {}
+        does(mut e, .Open(FILE))
+        assert !e.run(1000u64) && e.text == "Maps\turl\tx" && !e.dirty
+        does(mut e, .Ends { right: true, more: false })
+        does(mut e, .Type("y"))
+        assert !e.run(2000u64) && !(std.sys.Fs.exists(DRAFT) ?? true)
+        assert !e.run(900000000u64) && (std.sys.Fs.read_text(DRAFT) ?? "") == "Maps\turl\txy"
+        does(mut e, .Save)
+        assert e.run(900000001u64) && !e.dirty && e.foot([]).say == "Saved"
+        assert (std.sys.Fs.read_text(FILE) ?? "") == "\u{FEFF}Maps\turl\txy" && !(std.sys.Fs.exists(DRAFT) ?? true)
+        // Another app writes it now.
+        does(mut e, .Type("z"))
+        let _ = try std.sys.write_text(FILE, "Other")
+        does(mut e, .Save)
+        assert !e.run(900000002u64) && e.asks is .Theirs && (std.sys.Fs.read_text(FILE) ?? "") == "Other"
+        does(mut e, .Agree)
+        assert e.run(900000003u64) && (std.sys.Fs.read_text(FILE) ?? "").ends_with("xyz")
+        let _ = try std.sys.write_text(FILE, "Other")
+        does(mut e, .Type("!"))
+        e.errands.push(.Look)
+        assert !e.run(900000004u64) && e.asks is .Theirs
+        does(mut e, .Refuse)
+        assert !e.run(900000005u64) && e.text == "Other" && !e.dirty && e.asks is .Nothing
+    }
+}
+
+test "closing asks first, and a draft that was left comes back" {
+    provide { std.sys.MemFs } {
+        let e = Editor {}
+        does(mut e, .Open(FILE))
+        let _ = e.run(1000u64)
+        assert e.text == "" && !e.locked
+        does(mut e, .Type("a"))
+        does(mut e, .Leave { window: false })
+        assert e.open() && e.asks is .Leave && !e.takes()
+        does(mut e, .Leave { window: false })
+        assert e.open() && e.asks is .Nothing
+        // The window went away without a word.
+        e.keep()
+        let again = Editor {}
+        does(mut again, .Open(FILE))
+        let _ = again.run(1000u64)
+        assert again.text == "a" && again.dirty && again.foot([]).say == "What you had not saved is back"
+        does(mut again, .Leave { window: true })
+        does(mut again, .Agree)
+        assert again.run(2000u64) && !again.open() && again.shuts && (std.sys.Fs.read_text(FILE) ?? "") == "a"
+        let last = Editor {}
+        does(mut last, .Open(FILE))
+        let _ = last.run(1000u64)
+        does(mut last, .Type("b"))
+        does(mut last, .Leave { window: false })
+        does(mut last, .Refuse)
+        assert !last.run(2000u64) && !last.open() && (std.sys.Fs.read_text(FILE) ?? "") == "a" && !(std.sys.Fs.exists(DRAFT) ?? true)
+    }
+}
+
+test "a file that is no text is left alone" {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.Fs.make_dir_all("/home/tester/own")
+        let _ = try std.sys.Fs.write(FILE, [0xFFu8, 0xFEu8, 0u8])
+        let e = Editor {}
+        does(mut e, .Open(FILE))
+        let _ = e.run(1000u64)
+        does(mut e, .Type("a"))
+        does(mut e, .Save)
+        assert !e.run(2000u64) && e.locked && !e.dirty && e.foot([]).bad
+        does(mut e, .Leave { window: false })
+        assert !e.open()
+    }
+}
+
+test "the line that Bloodcast could not use is marked and scrolled to" {
+    let e = with_text(std.text.join(["Line $i" for i in 0..60u64], "\n"), 0u64)
+    let found: Vec<str> = ["settings.txt: line 2 is odd", "commands.tsv: line 40 is not name, tab, kind, tab, value"]
+    assert e.bad_line(found) == .Some(39u64) && e.foot(found).say == "Line 40 is not name, tab, kind, tab, value" && e.foot(found).bad
+    e.show_bad(found)
+    let top = e.top
+    assert top > 0.0
+    does(mut e, .Roll { dx: 0.0, dy: -9999.0, soft: false })
+    e.show_bad(found)
+    assert e.top == 0.0
+    does(mut e, .Type("x"))
+    assert e.bad_line(found) is .None && e.foot(found).say == "Not saved yet"
+}
+
+/// The Search page of the settings window on Linux, with the editor open.
+priv fn editing() -> (State, ui.Scene<Msg>) {
+    let s = State { os: .Linux, own_dir: "/own" }
+    s.pane.open = true
+    s.pane.page = .Search
+    let w = ui.Scene.open<Msg>(2048u64, SETTINGS_W, SETTINGS_H)
+    w.prefer(.Instant)
+    redrawn(mut s, mut w)
+    let .Some(at) = w.rect_of(control_id(s, EDIT_BUTTON)) else { return (s, w) }
+    s.pane.editor.button = at
+    w.input_with(mut s, .Down { x: at.x + 5.0, y: at.y + 5.0 }, draw_settings, on_msg)
+    w.input_with(mut s, .Up { x: at.x + 5.0, y: at.y + 5.0 }, draw_settings, on_msg)
+    s.pane.editor.fill("Maps\turl\tx\nGitHub\turl\ty\n")
+    redrawn(mut s, mut w)
+    (s, w)
+}
+
+priv fn redrawn(mut s: State, mut w: ui.Scene<Msg>) {
+    let sh = ui.FakeShell {}
+    for _i in 0..3u64 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_settings)
+        follow_keyboard(mut s, mut w, false)
+    }
+}
+
+priv fn hit_key(mut s: State, mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) {
+    w.input_with(mut s, .Key { key, mods }, draw_settings, on_msg)
+    redrawn(mut s, mut w)
+}
+
+test "the button opens the editor, which has the keyboard until it closes" {
+    let (s, w) = editing()
+    assert s.pane.editor.open() && s.pane.editor.path == "/own/commands.tsv" && w.focused() == editor_id()
+    w.input_with(mut s, .Commit { text: "a" }, draw_settings, on_msg)
+    hit_key(mut s, mut w, .Tab, ui.Mods {})
+    hit_key(mut s, mut w, .Down, ui.Mods { shift: true })
+    assert s.pane.editor.text.starts_with("a\tMaps") && s.pane.editor.marked().1 > s.pane.editor.marked().0 && w.focused() == editor_id()
+    // The keys of the window are those of the editor now.
+    hit_key(mut s, mut w, .Char { ch: 49u32 }, ui.Mods { cmd: true })
+    assert s.pane.page is .Search
+    hit_key(mut s, mut w, .Escape, ui.Mods {})
+    assert s.pane.editor.asks is .Leave && !s.pane.leave && !s.pane.close
+    hit_key(mut s, mut w, .Escape, ui.Mods {})
+    assert s.pane.editor.asks is .Nothing
+    s.pane.editor.dirty = false
+    update(mut s, .Pane(.Close))
+    assert !s.pane.close && s.pane.editor.closing && s.pane.editor.shuts
+    redrawn(mut s, mut w)
+    assert w.focused() == control_id(s, EDIT_BUTTON)
+}
+
+test "a press in the lines finds its letter, in every direction of the window" {
+    for right in [false, true] {
+        let (s, w) = editing()
+        s.tongue.right = right
+        redrawn(mut s, mut w)
+        let e = s.pane.editor
+        // The second letter of the second line. A turned window tells where the pointer is in the layout, as in a mirror.
+        let x = TEXT_X + 1.1 * e.cell
+        let at = SHEET_X + 16.0 + (if right { TEXT_W - x } else { x })
+        w.input_with(mut s, .Down { x: at, y: SHEET_Y + 60.0 + TEXT_Y + 1.5 * TEXT_LINE }, draw_settings, on_msg)
+        w.input_with(mut s, .Up { x: at, y: SHEET_Y + 60.0 + TEXT_Y + 1.5 * TEXT_LINE }, draw_settings, on_msg)
+        assert s.pane.editor.caret == 12u64 && !s.pane.editor.held
+        assert over_text(s.pane.editor, at, SHEET_Y + 100.0) && !over_text(s.pane.editor, SHEET_X - 4.0, SHEET_Y + 100.0)
+        // The bar that scrolls it is none of its lines, once there is one.
+        let low = SHEET_Y + SHEET_TEXT.y + TEXT_H - BAR_W
+        s.pane.editor.wide = 0.0
+        assert over_text(s.pane.editor, at, low)
+        s.pane.editor.wide = 2.0 * TEXT_W
+        assert !over_text(s.pane.editor, at, low)
+    }
+}
+
+test "a press beside the editor closes it" {
+    let (s, w) = editing()
+    w.input_with(mut s, .Down { x: 60.0, y: 300.0 }, draw_settings, on_msg)
+    assert s.pane.editor.closing && s.pane.page is .Search
+}
+
+test "the cursor is never between the two bytes that end a line" {
+    let e = with_text("a\rx\n", 3u64)
+    does(mut e, .Erase { unit: .Grapheme, right: false })
+    assert e.text == "a\r\n" && e.caret <= e.line(0u64).1 && e.anchor == e.caret
+}
+
+test "a draft that cannot be written is told and what was typed stays" {
+    provide { std.sys.MemFs } {
+        let _ = try std.sys.Fs.make_dir_all("/home/tester/own")
+        let _ = try std.sys.write_text(FILE, "Maps\turl\tx")
+        let e = Editor {}
+        does(mut e, .Open(FILE))
+        let _ = e.run(1000u64)
+        does(mut e, .Ends { right: true, more: false })
+        does(mut e, .Type("z"))
+        let _ = e.run(2000u64)
+        let left = std.sync.Shared.new_atomic<i64>(0i64)
+        provide { Failing(left, false, false) } { let _ = e.run(900000000u64) }
+        std.sync.Shared.release_atomic(move left)
+        assert e.dirty && e.lost && e.text == "Maps\turl\txz" && e.foot([]).say == "Could not be saved. What you typed is still here" && e.foot([]).bad
+        let _ = e.run(900000001u64)
+        assert e.lost && e.foot([]).say == "Could not be saved. What you typed is still here"
+        does(mut e, .Type("!"))
+        let _ = e.run(900000002u64)
+        let _ = e.run(1600000000u64)
+        assert !e.lost && e.text == "Maps\turl\txz!" && e.foot([]).say == "Not saved yet"
+    }
+}

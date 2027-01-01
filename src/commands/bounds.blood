@@ -1,0 +1,232 @@
+/// What an extension is never given, whatever it says that it needs, which site each of its secrets belongs to, and what an update
+/// may keep. Nothing here asks anybody or does anything.
+namespace bloodcast
+
+// --- Folders, tools and apps
+
+/// `path` in small letters, without what is said twice. `/System/Volumes/Data` is another way to `/`, as the name of the disk is.
+priv fn plain_path(path: str) -> str {
+    let out: Vec<str> = []
+    for p in path.lower().split("/") { if p.len() > 0u64 && p != "." { out.push(p.clone()) } }
+    if out.len() > 2u64 && out[0] == "system" && out[1] == "volumes" && out[2] == "data" { out = [p.clone() for p in out[3u64..]] }
+    if out.len() > 2u64 && out[0] == "volumes" && (out[2] is "users" | "home") { out = [p.clone() for p in out[2u64..]] }
+    "/${std.text.join(out, "/")}"
+}
+
+/// Whether the folder at `path` is the whole home folder or lies around it. In there is what macOS starts by itself, and what others
+/// keep in secret. In a list nobody knows yet whose `home` it is, and it is empty.
+pub fn is_all_files(path: str, home: str) -> bool {
+    let p = plain_path(path)
+    if p is "/~" | "/" | "/users" | "/home" | "/root" { return true }
+    if home.len() > 0u64 { return "${plain_path(home)}/".starts_with("$p/") }
+    let parts = p.split("/")
+    parts.len() == 3u64 && (parts[1] is "users" | "home") && parts[2] != "shared"
+}
+
+/// Places in the home folder's `Library` that hold what people make, and no program.
+priv const HOLDS_WORK: [str; 5] = ["mobile documents", "cloudstorage", "application support", "containers", "group containers"]
+/// Where disks, other people's files and what is for a moment are.
+priv const HOLDS_FILES: [str; 8] = ["users", "home", "volumes", "tmp", "media", "mnt", "srv", "run"]
+
+/// Whether what is written at `path` could be started by the system, a terminal or another app without anybody asking for it:
+/// `LaunchAgents`, `.zshrc`, `~/.config/autostart`, programs. The native half looks at where a link leads as well.
+pub fn starts_things(path: str, home: str) -> bool {
+    let p = plain_path(path)
+    let h = plain_path(if home.len() > 0u64 { home } else { "~" })
+    if !p.starts_with("$h/") { return !HOLDS_FILES.any(|n| p == "/$n" || p.starts_with("/$n/")) && !p.starts_with("/private/tmp/") && !p.starts_with("/~") }
+    let rest = p[h.len() + 1u64..].clone()
+    let parts = rest.split("/")
+    if parts[0u64].starts_with(".") || parts[0u64] is "applications" | "bin" { return true }
+    if parts[0u64] != "library" { return false }
+    // Below it only a folder of one app or of one cloud.
+    parts.len() < 3u64 || !HOLDS_WORK.any(|n| n == parts[1u64]) || parts[2u64].starts_with("com.apple.background")
+}
+
+/// Tools that do whatever they are told, or start any other.
+priv const RUNS_ANYTHING: [str; 57] = [
+    "sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "pwsh", "python", "pythonw", "pypy", "perl", "ruby", "irb", "node", "nodejs", "deno", "bun", "bunx"
+    "npx", "uvx", "php", "lua", "luajit", "tclsh", "wish", "expect", "osascript", "osacompile", "env", "xargs", "ssh", "awk", "gawk", "mawk", "nawk", "find", "parallel"
+    "sudo", "su", "doas", "nohup", "nice", "time", "timeout", "caffeinate", "script", "screen", "tmux", "open", "launchctl", "make", "vi", "vim", "ed", "busybox"
+]
+/// Those that would be nothing without one: the extension runs what the user writes in that language.
+priv const MAY_RUN: [(str, str); 1] = [("node-js-evaluate", "node")]
+
+/// Whether the extension `id` of the marketplace can't have the tool `name`, as in `python3.12`.
+pub fn runs_anything(id: str, name: str) -> bool {
+    if MAY_RUN.any(|m| m.0 == id && m.1 == name) { return false }
+    let bare = name.lower()
+    while bare.len() > 0u64 && ((bare.byte(bare.len() - 1u64) >= 48u8 && bare.byte(bare.len() - 1u64) <= 57u8) || bare.ends_with(".") || bare.ends_with("-")) { bare = bare[0u64..bare.len() - 1u64].clone() }
+    RUNS_ANYTHING.any(|t| t == bare)
+}
+
+/// Apps that start a program for a script, or press keys and choose menu items in every other.
+priv const START_OTHERS: [str; 20] = ["ghostty", "kitty", "warp", "alacritty", "wezterm", "hyper", "rio", "tabby", "wave", "terminal", "iterm", "iterm2", "finder", "system events", "script editor", "automator", "shortcuts", "shortcuts events", "keyboard maestro", "keyboard maestro engine"]
+
+/// Behind the name of a tool: it runs in the lock of the extension and can do no more than its own program.
+const LOCKED: str = " locked"
+
+/// Whether the tool `name` runs in the lock for `e`.
+pub fn is_tool_locked(e: Extension, name: str) -> bool { e.needs.contains("tool $name$LOCKED") }
+
+/// Whether `e` may start the tool `name`, in the lock or outside. `cat locked` is the name of none.
+pub fn has_tool(e: Extension, name: str) -> bool { !name.ends_with(LOCKED) && (e.needs.contains("tool $name") || is_tool_locked(e, name)) }
+
+/// Whether `need` lets an extension do all that the user can: a tool is not in the lock, nor are these apps.
+pub fn can_do_all(need: str) -> bool {
+    let (kind, what) = word_and_text(need)
+    if kind == "tool" { return !what.ends_with(LOCKED) }
+    kind == "app" && starts_others(what)
+}
+
+/// Whether `app`, a name or a path, is one of these.
+pub fn starts_others(app: str) -> bool {
+    let name = file_name(app).lower()
+    START_OTHERS.any(|a| a == (std.text.strip_suffix(name, ".app") ?? name))
+}
+
+/// Whether an offer of the marketplace called `id` is left out for `need`.
+pub fn never_offered(id: str, need: str) -> bool {
+    let (kind, what) = word_and_text(need)
+    if kind == "tool" { return !what.ends_with(LOCKED) && runs_anything(id, what) }
+    let bare = std.text.strip_suffix(what, " write") ?? (std.text.strip_suffix(what, SAVES) ?? what)
+    kind == "folder" && !what.starts_with("{") && (is_all_files(bare, "") || (bare != what && starts_things(bare, "")))
+}
+
+// --- Secrets
+
+/// The sites that the secret or the account in `x` belongs to: those that it names, or the only one that `e` needs.
+pub fn sites_of(e: Extension, x: ExtensionSetting) -> Vec<str> {
+    if x.sites.len() > 0u64 { return x.sites.clone() }
+    let all = [word_and_text(n).1.clone() for n in e.needs if n.starts_with("internet ") || n.starts_with("talk ")]
+    if all.len() == 1u64 { all } else { [] }
+}
+
+/// Whether what is kept for the setting `id` of `e` may go to `url`.
+pub fn may_tell(e: Extension, id: str, url: str) -> bool {
+    let .Some(at) = e.settings.find_index(|x| x.id == id) else { return false }
+    let .Some(host) = host_to_ask(url) else { return false }
+    may_ask(e, url) && sites_of(e, e.settings[at]).any(|site| site_fits(e, site, host))
+}
+
+/// Whether it may be told to who is at `address`, on a line that stays open (lines.blood).
+pub fn may_say(e: Extension, id: str, address: str) -> bool {
+    let .Some(at) = e.settings.find_index(|x| x.id == id) else { return false }
+    let .Some(to) = line_to(address) else { return false }
+    may_talk(e, address) && sites_of(e, e.settings[at]).any(|site| named_line(e, site) is .Some(whom) && whom.0 == to.0 && whom.1 == to.1)
+}
+
+/// Whether `{secret:ID}` stands in `w`. It may be deep within something that is worked out.
+pub fn names_secret(w: Want, id: str) -> bool {
+    let sign = "{secret:$id}"
+    w.kind is .Fetch | .Line && (w.what.contains(sign) || w.body.contains(sign) || w.with.any(|h| h.contains(sign)) || w.parts.any(|p| p.text.contains(sign)))
+}
+
+/// `w` with its `secrets`, pairs of a name and a value, or `None` when one would go to a site that it does not belong to. Only what
+/// is a setting now is filled in: an older version may have left more.
+pub fn filled_want(e: Extension, w: Want, secrets: Vec<(str, str)>) -> Option<Want> {
+    // What was typed just now goes to a tool that needs it. The program does not see it on the way.
+    if w.kind is .Tool { return .Some(Want { body: with_secrets(w.body, [p.clone() for p in secrets if p.0.starts_with(ANSWERED)]), ..w.clone() }) }
+    if !(w.kind is .Fetch | .Line) { return .Some(w.clone()) }
+    let known = [p.clone() for p in secrets if !is_inner(p.0) && e.settings.any(|x| x.id == p.0 && (x.kind is "secret" | "account"))]
+    let out = Want { what: with_secrets(w.what, known), with: [with_secrets(h, known) for h in w.with], body: with_secrets(w.body, if is_json_body(w.body) { [(p.0.clone(), if p.0.starts_with(ANSWERED) { json_letters(p.1) } else { p.1.clone() }) for p in known] } else { known }), parts: [Part { text: with_secrets(p.text, known), ..p.clone() } for p in w.parts], ..w.clone() }
+    if known.any(|p| names_secret(w, p.0) && !(if w.kind is .Line { may_say(e, p.0, out.what) } else { may_tell(e, p.0, out.what) })) { .None } else { .Some(out) }
+}
+
+/// What the name of an answer begins with that is a secret. No setting can be called so.
+const ANSWERED: str = "answer:"
+
+/// What an extension is told in place of the secret that was typed for a question. `key` is a mark and the name of the question.
+pub fn answer_sign(key: str) -> str { "{secret:$ANSWERED$key}" }
+
+/// `e` with the secrets that were answered to its questions, as if they were settings of it.
+pub fn with_answered(e: Extension, answered: Vec<TypedSecret>) -> Extension {
+    let out = e.clone()
+    for a in answered { out.settings.push(ExtensionSetting { id: "$ANSWERED${a.key}", name: "", kind: "secret", sites: a.sites.clone() }) }
+    out
+}
+
+/// A secret that was typed for a question, and the sites that it is for.
+@derive(Eq)
+pub struct TypedSecret {
+    pub key: str
+    pub value: str
+    pub sites: Vec<str> = []
+}
+
+pub fn pairs_answered(answered: Vec<TypedSecret>) -> Vec<(str, str)> { [("$ANSWERED${a.key}", a.value.clone()) for a in answered] }
+
+priv fn is_json_body(body: str) -> bool {
+    let t = body.trim()
+    if t.starts_with("[") { return true }
+    let inner = (std.text.strip_prefix(t, "{") ?? "").trim()
+    inner.starts_with("\"") || inner.starts_with("}")
+}
+
+/// `text` as it stands between the quotation marks of JSON.
+priv fn json_letters(text: str) -> str { text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\t", "\\t") }
+
+// --- Updates
+
+priv fn setting_like(e: Extension, x: ExtensionSetting) -> Option<ExtensionSetting> {
+    let at = e.settings.find_index(|o| o.id == x.id && o.kind == x.kind)?
+    e.settings.get_cloned(at)
+}
+
+/// Whether `new` signs in elsewhere than `old`, or tells a secret to another site, or needs more. The user is asked again then.
+pub fn asks_anew(old: Extension, new: Extension) -> bool {
+    if new.needs.any(|n| !old.needs.contains(n)) { return true }
+    for x in new.settings {
+        if !(x.kind is "secret" | "account") { continue }
+        let .Some(o) = setting_like(old, x) else {
+            if x.kind == "account" { return true }
+            continue
+        }
+        if o.account.sign_in != x.account.sign_in || o.account.tokens != x.account.tokens { return true }
+        let before = sites_of(old, o)
+        if sites_of(new, x).any(|n| !before.contains(n)) { return true }
+    }
+    false
+}
+
+/// The sites of a secret with what the user set for them.
+priv fn told_sites(e: Extension, x: ExtensionSetting) -> Vec<str> {
+    [if site.contains("://{") { if named_line(e, site) is .Some(whom) { "$site ${whom.1}" } else { site.clone() } } else if site.starts_with("{") { "$site ${account_address(e, "$site/")}" } else { site.clone() } for site in sites_of(e, x)]
+}
+
+/// `open` without what is a secret of `e`. It was typed there when it still was a text.
+pub fn without_typed(e: Extension, open: str) -> str {
+    let out = open.clone()
+    for x in e.settings { if x.kind is "secret" | "account" && pairs_in(out).any(|p| p.0 == x.id) { out = with_pair(out, x.id, .None) } }
+    out
+}
+
+/// Whether what was typed as a text in `old` may be the secret `x` of `new`: no site gets it that could not get it before.
+priv fn becomes_secret(old: Extension, new: Extension, x: ExtensionSetting) -> bool {
+    let sites = sites_of(new, x)
+    x.kind == "secret" && old.settings.any(|o| o.id == x.id) && sites.len() > 0u64 && sites.all(|n| !n.contains("{") && old.needs.contains("internet $n"))
+}
+
+/// The two files of settings, the open one and the one of secrets, after an update from `old` to `new`. Both know what the user set.
+/// What was typed as a text does not become a file, a folder, a site or an app, and a secret for one site is none for another.
+pub fn after_update(old: Extension, new: Extension, open: str, hidden: str) -> (str, str) {
+    let out = open.clone()
+    let kept = hidden.clone()
+    // What runs by itself was agreed to as it was.
+    if one_of(pairs_in(hidden), RUNS_ITSELF) == "yes" { kept = with_pair(kept, RUNS_ITSELF, .Some(alone_with(old))) }
+    for x in new.settings {
+        let before = setting_like(old, x)
+        if x.kind is "file" | "folder" | "site" | "app" | "browser" { if before is .None { out = with_pair(out, x.id, .None) } }
+        if !(x.kind is "secret" | "account") { continue }
+        let same = if before is .Some(o) {
+            let sites = told_sites(old, o)
+            let (a, b) = (o.account.clone(), x.account.clone())
+            told_sites(new, x).all(|n| sites.contains(n)) && a.client == b.client && account_address(old, a.sign_in) == account_address(new, b.sign_in) && account_address(old, a.tokens) == account_address(new, b.tokens)
+        } else { false }
+        if same { continue }
+        kept = with_tokens(kept, x.id, .None)
+        if x.kind == "account" { kept = with_pair(kept, "${x.id}.secret", .None) }
+        let typed = one_of(pairs_in(open), x.id)
+        if before is .None && typed.len() > 0u64 && becomes_secret(old, new, x) { kept = with_pair(kept, x.id, .Some(typed)) }
+    }
+    (without_typed(new, out), kept)
+}

@@ -1,0 +1,108 @@
+/// Holidays that the moon decides, or the country.
+namespace bloodcast
+
+/// Their days in every year that is known, from the calendars that count them. Ramadan and the two Eids are those of Saudi Arabia.
+priv const MOON_DAYS: str = "chinese new year|lunar new year:20240210 20250129 20260217 20270206 20280126 20290213 20300203 20310123 20320211 20330131 20340219 20350208 20360128;passover|pesach:20240423 20250413 20260402 20270422 20280411 20290331 20300418 20310408 20320327 20330414 20340404 20350424 20360412;hanukkah|chanukah:20241226 20251215 20261205 20271225 20281213 20291202 20301221 20311210 20321128 20331217 20341207 20351226 20361214;rosh hashanah:20241003 20250923 20260912 20271002 20280921 20290910 20300928 20310918 20320906 20330924 20340914 20351004 20360922;yom kippur:20241012 20251002 20260921 20271011 20280930 20290919 20301007 20310927 20320915 20331003 20340923 20351013 20361001;diwali|deepavali:20241101 20251020 20261108 20271029 20281017 20291105 20301026 20311114 20321102 20331022 20341110 20351030;ramadan:20240311 20250301 20260218 20270208 20280128 20290116 20300105 20301226 20311216 20321204 20331123 20341112 20351101 20361021;eid al adha|eid ul adha|kurban bayram:20240616 20250606 20260527 20270516 20280505 20290424 20300413 20310402 20320322 20330312 20340301 20350219 20360208;eid al fitr|eid ul fitr|eid:20240410 20250330 20260320 20270309 20280226 20290214 20300204 20310124 20320114 20330103 20331223 20341212 20351201 20361119"
+/// Countries see the new moon on different evenings.
+priv const SEEN_MOON: str = "ramadan|eid|bayram"
+
+pub fn Reader.moon_day(mut r: Reader, lean: Lean, near: i64) -> Option<Day> {
+    let first = r.peek(0u64)
+    if r.done() || !(r.tokens[r.at].sort is .Word) || first.len() < 3u64 || !MOON_DAYS.contains(first) { return .None }
+    for line in MOON_DAYS.split(";") {
+        let parts = line.split(":")
+        if !r.any(parts[0]) { continue }
+        let year = r.said_year()
+        let best: Option<i64> = .None
+        for n in numbers(parts[1]) {
+            let .Some(day) = day_of(n / 10000, n / 100 % 100, n % 100) else { continue }
+            if year is .Some(y) {
+                if y == n / 10000 { return .Some(Day { day, sure: true }) }
+                continue
+            }
+            let fits = match lean {
+                .Ahead => day >= near
+                .Behind => day <= near
+                .Near => true
+            }
+            let closer = if best is .Some(b) { whole_abs(day - near) < whole_abs(b - near) } else { true }
+            if fits && closer { best = .Some(day) }
+        }
+        return best.map { move day => Day { day } }
+    }
+    .None
+}
+
+/// What the answer `a` to `query` leaves out about a holiday: the other Easter, or that the moon is seen a day later in places.
+priv fn with_feast(query: str, move a: Answer, m: Moment) -> Answer {
+    if read(query).tokens.any(|t| among(t.text, SEEN_MOON)) {
+        let told = "Can be a day later, by the moon"
+        return Answer { note: "${a.note} · $told", ..a }
+    }
+    with_orthodox(query, move a, m)
+}
+
+/// Mother's Day, by the country that keeps it: France's last Sunday of May moves to June when it is Pentecost.
+pub fn Reader.mothers_day(mut r: Reader, m: Moment) -> Option<Vec<i64>> {
+    let start = r.at
+    if !r.phrase("mothers day") { return .None }
+    let _ = r.any("in|of|for")
+    let _ = r.phrase("the")
+    let rule: Vec<i64> = if r.any("france|french") { [5, 6, 5, 0, 0, 1] }
+        else if r.any("spain|spanish") { [5, 6, 1] }
+        else if r.any("uk|united kingdom|england|scotland|wales|britain|british|mothering sunday") { [-21] }
+        else if r.any("usa|us|united states|united states of america|america|american") { [5, 6, 2] }
+        else if r.any("germany|german") { [5, 6, 2] }
+        else if r.any("mexico|mexican") { [5, 10] }
+        else if r.any("argentina|argentine") { [10, 6, 3] }
+        else if r.any("poland|polish") { [5, 26] }
+        else if r.any("italy|italian") { [5, 6, 2] }
+        else { r.at = start; return .None }
+    .Some(rule)
+}
+
+/// The rule `[5,6,5,0,0,1]`: the last Sunday of May, or the first Sunday of June when that is Pentecost.
+pub fn feast_special(rule: Vec<i64>, year: i64) -> Option<i64> {
+    let last = nth_weekday(year, 5, 6, 5)?
+    if rule.len() == 6u64 && rule[5u64] == 1 && easter(year) is .Some(e) && last == e + 49 { return nth_weekday(year, 6, 6, 1) }
+    .Some(last)
+}
+
+const LABOUR_MAY: str = "mexico|mexican|brazil|brazilian|brasil|argentina|argentine|chile|chilean|colombia|colombian|peru|peruvian|uruguay|paraguay|bolivia|ecuador|venezuela|cuba|cuban|dominican republic|costa rica|panama|guatemala|honduras|el salvador|nicaragua|france|french|germany|german|spain|spanish|italy|italian|portugal|romania|romanian|united kingdom|uk|england|britain|poland|netherlands|belgium|switzerland|austria|sweden|norway|denmark|finland|greece|turkey|russia|ukraine|china|india|south korea|korea"
+const LABOUR_SEPT: str = "puerto rico|united states of america|united states|usa|us|america|american|canada|canadian"
+const LABOUR_NONE: str = "australia|australian|new zealand|new zealander"
+const LATIN_ZONES: str = "America/Mexico America/Cancun America/Merida America/Monterrey America/Matamoros America/Chihuahua America/Ciudad_Juarez America/Ojinaga America/Mazatlan America/Bahia_Banderas America/Hermosillo America/Tijuana America/Ensenada America/Santa_Isabel America/Sao_Paulo America/Bahia America/Belem America/Fortaleza America/Recife America/Maceio America/Manaus America/Cuiaba America/Campo_Grande America/Boa_Vista America/Porto_Velho America/Rio_Branco America/Eirunepe America/Araguaina America/Santarem America/Noronha America/Argentina America/Buenos_Aires America/Catamarca America/Cordoba America/Jujuy America/Mendoza America/Rosario America/Asuncion America/Montevideo America/Santiago America/Punta_Arenas America/Coyhaique America/La_Paz America/Lima America/Bogota America/Guayaquil Pacific/Galapagos America/Caracas America/Guyana America/Paramaribo America/Cayenne America/Panama America/Costa_Rica America/Managua America/Tegucigalpa America/El_Salvador America/Guatemala America/Belize America/Havana America/Santo_Domingo America/Port-au-Prince America/Barbados"
+
+priv fn latin_zone(z: str) -> bool {
+    for p in LATIN_ZONES.split(" ") { if z.starts_with(p) { return true } }
+    false
+}
+
+/// Labor Day is in September in the United States and Canada, on May 1 in most of the world and Latin America, and on days of their own in Australia and New Zealand.
+pub fn Reader.labour_day(mut r: Reader, m: Moment) -> Option<Vec<i64>> {
+    let start = r.at
+    let us = r.phrase("labor day")
+    if !us && !r.phrase("labour day") { r.at = start; return .None }
+    let after = r.at
+    let _ = r.any("in|of|for")
+    let _ = r.phrase("the")
+    let country = r.at > after
+    if r.any(LABOUR_NONE) { r.at = start; return .None }
+    if r.any(LABOUR_SEPT) { return .Some([9, 0, 1]) }
+    if r.any(LABOUR_MAY) { return .Some([5, 1]) }
+    if country { r.at = after }
+    if m.zone.starts_with("Australia/") || m.zone.starts_with("Pacific/") { return .None }
+    if us { return .Some([9, 0, 1]) }
+    if latin_zone(m.zone) { return .Some([5, 1]) }
+    .Some(if m.zone.starts_with("America/") { [9, 0, 1] } else { [5, 1] })
+}
+
+/// Holidays whose day depends on the country that is named.
+pub fn Reader.local_feast(mut r: Reader, m: Moment) -> Option<Vec<i64>> {
+    let start = r.at
+    if r.labour_day(m) is .Some(rule) { return .Some(rule) }
+    r.at = start
+    if r.mothers_day(m) is .Some(rule) { return .Some(rule) }
+    r.at = start
+    .None
+}

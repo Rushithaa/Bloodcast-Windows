@@ -1,0 +1,192 @@
+/// Numbers in other bases: "255 in hex", "0b1010 to decimal", "ff hex to binary".
+namespace bloodcast
+
+/// The base called `name`, or 1 for Roman numerals.
+priv fn base_named(name: str) -> Option<u32> {
+    let n = lower_word(name.trim())
+    match n {
+        "hex" | "hexadecimal" => return .Some(16u32)
+        "binary" | "bin" => return .Some(2u32)
+        // Not `oct`, which is a month.
+        "octal" => return .Some(8u32)
+        "decimal" | "dec" | "a decimal" | "number" | "a number" | "numbers" | "arabic" | "arabic numerals" => return .Some(10u32)
+        "roman" | "roman numerals" | "roman numeral" => return .Some(1u32)
+        _ => {}
+    }
+    if !n.starts_with("base ") { return .None }
+    let base = std.num.parse_u64(n[5u64..].trim()) ?? 0u64
+    if base >= 2u64 && base <= 36u64 { .Some(base.to_u32()) } else { .None }
+}
+
+/// The digits of `text` in `base`, with or without the `0x` of that base.
+priv fn digits_in(text: str, base: u32) -> Option<std.bigint.BigInt> {
+    if base < 2u32 { return .None }
+    let t = text.replace("_", "")
+    if t.len() > 2u64 && t.byte(0u64) == 48u8 && base_of(t.byte(1u64)).to_u32() == base { t = t[2u64..].clone() }
+    if t.len() == 0u64 || t.len() > 256u64 { return .None }
+    (try std.bigint.BigInt.parse_radix(t, base)).ok()
+}
+
+/// `text` with a space after every four digits, counted from the end.
+priv fn in_fours(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        if i > 0u64 && (text.len() - i) % 4u64 == 0u64 { out.push(" ") }
+        out.push(text[i..i + 1u64])
+    }
+    out
+}
+
+priv fn upper(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        std.text.push_byte(mut out, if b >= 97u8 && b <= 122u8 { b - 32u8 } else { b & 127u8 })
+    }
+    out
+}
+
+priv fn roman(n: u64) -> str {
+    let values: [u64; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let signs = "M CM D CD C XC L XL X IX V IV I".split(" ")
+    let out = ""
+    let left = n
+    for i in 0..13u64 {
+        while left >= values[i] {
+            out.push(signs[i])
+            left -= values[i]
+        }
+    }
+    out
+}
+
+/// What `text` is as a Roman numeral, written as they are today: `XIV`, and not `IIII`.
+priv fn from_roman(text: str) -> Option<u64> {
+    let signs = [("m", 1000u64), ("d", 500u64), ("c", 100u64), ("l", 50u64), ("x", 10u64), ("v", 5u64), ("i", 1u64)]
+    if text.len() == 0u64 || text.len() > 15u64 { return .None }
+    let out: u64 = 0
+    let last: u64 = 0
+    for at in 0..text.len() {
+        let i = signs.find_index(|s| s.0.byte(0u64) == ascii_lower(text.byte(at)))?
+        let v = signs[i].1
+        // One before a larger one is taken off: it was added already.
+        out = if v > last && last > 0u64 { out + v - 2u64 * last } else { out + v }
+        last = v
+    }
+    if out > 0u64 && out < 4000u64 && eq_ci(roman(out), text) { .Some(out) } else { .None }
+}
+
+/// `v` in `base` as it is shown and as it is copied.
+priv fn in_base(v: std.bigint.BigInt, base: u32) -> (str, str) {
+    let minus = if v.is_neg() { "-" } else { "" }
+    let digits = v.abs().to_str_radix(base)
+    match base {
+        16u32 => ("${minus}0x${upper(digits)}", "${minus}0x${upper(digits)}")
+        2u32 => ("${minus}0b${in_fours(digits)}", "${minus}0b$digits")
+        8u32 => ("${minus}0o$digits", "${minus}0o$digits")
+        10u32 => (grouped("$minus$digits"), "$minus$digits")
+        _ => ("$minus${upper(digits)}", "$minus${upper(digits)}")
+    }
+}
+
+/// Answer `<number> to|in|as <base>`.
+pub fn ask_base(query: str) -> Option<Answer> {
+    if query.len() > 300u64 { return .None }
+    let q = unasked(query)
+    for sep in [" to ", " in ", " as ", " into "] {
+        let from: u64 = 0
+        while find_ci(sep, q, from) is .Some(at) {
+            from = at + 1u64
+            let target = q[at + sep.len()..].trim()
+            if among(target, "a fraction|fraction") { return as_fraction(q[0u64..at].trim()) }
+            let .Some(base) = base_named(target) else { continue }
+            let number = plain_numbers(q[0u64..at].trim())
+            let letters = digits_in(number, 16u32) is .Some(_) && !all_digits(number) && !is_number(number)
+            // 1 3/4 as decimal
+            if base == 10u32 && is_amount(number) && number.contains(".") { return .Some(Answer { text: number }) }
+            // ff, but not feb to dec, and 1e5 is a number of its own
+            if letters && base != 16u32 && !number.starts_with("0") && !number.starts_with("-0") && from_roman(number) is .None && (has_digit(number) || number.len() > 5u64 || eq_ci(target, "decimal")) && !(is_digit(number.byte(0u64)) && is_digit(number.byte(number.len() - 1u64)) && all_digits(number.replace("e", ""))) { return base_answer("$number hex", base) }
+            return base_answer(if is_amount(number) { number.replace(",", "") } else { number }, base)
+        }
+    }
+    // 255 hex, roman 2024, hex -16
+    let words = q.split(" ")
+    if words.len() != 2u64 { return .None }
+    for (number, name) in [(words[0].clone(), words[1].clone()), (words[1].clone(), words[0].clone())] {
+        // roman MMXXVI, but not roman mix
+        if eq_ci(name, "roman") && number == std.text.ascii_upper_str(number) { if from_roman(number) is .Some(n) { return .Some(Answer { text: "$n" }) } }
+        if !all_digits(std.text.strip_prefix(number, "-") ?? number) || !among(name, "hex|hexadecimal|binary|octal|roman") { continue }
+        // 1010 binary is one already.
+        if eq_ci(name, "binary") && digits_in(number, 2u32) is .Some(_) { return .None }
+        return base_answer(number, base_named(name)?)
+    }
+    .None
+}
+
+/// `0.75` as `3/4`, and `25%` as `1/4`.
+priv fn as_fraction(number: str) -> Option<Answer> {
+    let share = number.ends_with("%")
+    let text = if share { number[0u64..number.len() - 1u64].trim() } else { number.clone() }
+    if !is_amount(text) { return .None }
+    let v = (try evaluate(text)).ok()? / if share { 100.0 } else { 1.0 }
+    if v == std.f64.trunc(v) || std.f64.abs(v) > 1.0e6 { return .None }
+    for under in 2..1001i64 {
+        let over = std.f64.round(v * under.to_f64())
+        if std.f64.abs(over / under.to_f64() - v) > 1.0e-9 { continue }
+        let whole = std.f64.trunc(v)
+        let rest = std.f64.abs(over - whole * under.to_f64())
+        return .Some(Answer { text: "${format_value(over)}/$under", note: if whole == 0.0 { "" } else { "${format_value(whole)} ${format_value(rest)}/$under" } })
+    }
+    .None
+}
+
+priv fn base_answer(number: str, base: u32) -> Option<Answer> {
+    let value: Option<std.bigint.BigInt> = .None
+    let source: u32 = 10u32
+    // ff hex, hex ff
+    let cut = find_ci(" ", number, 0u64) ?? 0u64
+    if cut > 0u64 {
+        let after = base_named(number[cut..])
+        let before = base_named(number[0u64..cut])
+        if after is .Some(b) {
+            source = b
+            if b > 1u32 { value = digits_in(number[0u64..cut], b) }
+        } else if before is .Some(b) {
+            source = b
+            if b > 1u32 { value = digits_in(number[cut..].trim(), b) }
+        }
+    } else if number.len() > 2u64 && number.byte(0u64) == 48u8 && base_of(number.byte(1u64)) > 0u8 {
+        source = base_of(number.byte(1u64)).to_u32()
+        value = digits_in(number, source)
+    }
+    let head = std.num.min(5u64, number.len())
+    let numeral = if source == 1u32 { if number.is_char_boundary(head) && eq_ci(number[0u64..head], "roman") { number[cut..].trim() } else { number[0u64..cut].trim() } } else if source == 10u32 && base == 10u32 { number.clone() } else { "" }
+    if from_roman(numeral) is .Some(n) {
+        value = .Some(std.bigint.BigInt.from_i64(n.to_i64()))
+        source = 1u32
+        if base == 10u32 { return .Some(Answer { text: "$n" }) }
+    }
+    if value is .None && all_digits(number) { value = digits_in(number, 10u32) }
+    if value is .None {
+        if !looks_like_math(number) && !is_number(number) { return .None }
+        let .Ok(v) = try evaluate(number) else { return .None }
+        // A fraction as a decimal
+        if base == 10u32 { return .Some(Answer { text: format_value(v) }) }
+        if v != std.f64.trunc(v) || std.f64.abs(v) > 9007199254740992.0 { return .None }
+        value = .Some(std.bigint.BigInt.from_i64(v.to_i64()))
+    } else if source == base { return .None }
+    let .Some(n) = value else { return .None }
+    if base == 1u32 {
+        let small = n.to_u64_checked() ?? 0u64
+        return if small > 0u64 && small < 4000u64 { .Some(Answer { text: roman(small) }) } else { .None }
+    }
+    let shown = in_base(n, base)
+    let note: Vec<str> = []
+    if base != 10u32 && source != 10u32 { note.push("Decimal ${in_base(n, 10u32).0}") }
+    if base != 16u32 && source != 16u32 && base != 10u32 { note.push("Hex ${in_base(n, 16u32).0}") }
+    if base != 2u32 && source != 2u32 && n.bit_len() <= 32u64 { note.push("Binary ${in_base(n, 2u32).0[if n.is_neg() { 3u64 } else { 2u64 }..]}") }
+    .Some(Answer { text: shown.0.clone(), note: std.text.join(note, " · "), copy: if shown.1 == shown.0 { "" } else { shown.1.clone() } })
+}
+
+/// Whether `text` is one number, such as `-5`.
+priv fn is_number(text: str) -> bool { text.starts_with("-") && all_digits(text[1u64..]) }

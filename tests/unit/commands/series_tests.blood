@@ -1,0 +1,93 @@
+namespace bloodcast
+
+priv fn series_state(told: str) -> State {
+    let s = State { home: "/Users/jo", windows: Windows { seen: true, ..Windows {} }, now: 1000 }
+    s.extensions = [read_extension("many", "name Many\nneeds app Notes\ncommand open Open\n") ?? Extension { id: "", name: "" }]
+    s.apps = [AppEntry { name: "Notes", path: "/Applications/Notes.app" }]
+    update(mut s, .SetQuery("Open"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), told, 0u64, false)
+    s
+}
+
+/// Each thing that is done now, until one fails or none is left.
+priv fn all_done(mut s: State, fails: str) -> Vec<Action> {
+    let out: Vec<Action> = []
+    loop {
+        s.action = .None
+        next_delivery(mut s)
+        if s.action is .None { return out }
+        if s.action == Action.Open(fails.clone()) { complain(mut s, "gone") }
+        out.push(s.action.clone())
+    }
+}
+
+test "several things after one Return are done in their order, each with its own app" {
+    let s = series_state("row Work\nopen https://a.b/\nthen open ~/x.txt\nwith Notes\nthen copy Hi\\nyou\nthen remind 2000 Tea\nlabel Open All\ncopy other\n")
+    assert extended_actions(s, s.results[0])[0].label == "Open All" && s.extending.told.rows[0].acts.len() == 2u64
+    update(mut s, .ActivateSelected)
+    assert is_extending(s) && all_done(mut s, "") == [Action.Open("https://a.b/"), Action.OpenWith { path: "/Users/jo/x.txt", app: "/Applications/Notes.app" }, Action.Copy("Hi\nyou"), Action.StartTimer(Timer { name: "Tea", secs: 0, ends: 2000 })]
+    assert !s.delivery.series
+}
+
+test "when one fails, what stands behind it is left, and it is said" {
+    let s = series_state("row Work\nopen https://a.b/\nthen open /gone.txt\nthen open https://c.d/\n")
+    update(mut s, .ActivateSelected)
+    s.windows.seen = false
+    assert all_done(mut s, "/gone.txt").len() == 2u64 && s.notice == "gone" && s.summon && s.delivery.actions.len() == 0u64
+    // The last one too.
+    s.notice = ""
+    update(mut s, .ActivateSelected)
+    assert all_done(mut s, "https://c.d/").len() == 3u64 && s.notice == "gone" && !s.delivery.series
+    // What went wrong before has nothing to do with it.
+    complain(mut s, "old")
+    finish_errand(mut s, read_told("copy a\nthen open https://a.b/\nopen https://c.d/\n"), 0u64)
+    assert all_done(mut s, "").len() == 3u64
+}
+
+test "only what is done at once can follow, and nothing follows a paste" {
+    let s = series_state("row A\nopen https://a.b/\nthen do x\nthen go y\nthen page z\nthen settings t\nthen nonsense\nthen\nrow B\ncopy a\nthen paste b\nthen open https://a.b/\nrow C\ndo x\nthen open https://a.b/\nrow D\nopen https://a.b/\nthen clear-clipboard\nrow E\ncopy a\nthen copy-secret hush\n")
+    let rows = s.extending.told.rows.clone()
+    assert rows[0].acts[0].then.len() == 0u64 && rows[2].acts[0].then.len() == 0u64 && action_of(s, s.results[0]) == Action.Open("https://a.b/")
+    assert [a.value.clone() for a in one_by_one(rows[1].acts[0])] == ["a", "b"]
+    // Emptying the clipboard is asked for, wherever it stands.
+    assert s.results[3].confirm && !s.results[1].confirm
+    assert is_hidden(s, "hush") && !is_hidden(s, "a")
+    let long = "row A\nopen https://a.b/\n${"then open https://a.b/\n".repeat(60u64)}"
+    assert read_told(long).rows[0].acts[0].then.len() == 20u64
+}
+
+priv fn loading(lines: str) -> Want {
+    read_wants("fetch https://up.example.org/a\n$lines").get_cloned(0u64) ?? Want { kind: .Tool, what: "" }
+}
+
+test "a large file is only for keeping, and has its limit" {
+    let e = read_extension("up", "name Up\nneeds internet up.example.org\ncommand a A\n") ?? Extension { id: "", name: "" }
+    assert may_have(e, loading("save list.json\nmost 40\n")) && beside_answer(loading("save list.json\nmost 40\n"), "") == "most 41943040"
+    assert may_have(e, loading("most 8\n")) && beside_answer(loading("most 8\n"), "") == "text\nmost 8388608" && !may_have(e, loading("most 9\n"))
+    assert !may_have(e, loading("most 40\n")) && !may_have(e, loading("save a\nmost 65\n")) && !may_have(e, loading("save a\nmost 99999999999\n")) && may_have(e, loading("save a\nmost x\n"))
+}
+
+test "what an extension copies late leaves the search open where it is by now" {
+    let s = series_state("row Work\ncopy a\n")
+    s.can_paste = true
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery("Notes"))
+    finish_errand(mut s, read_told("copy a\n"), 0u64)
+    assert all_done(mut s, "") == [Action.Copy("a")] && s.copied == "Copied"
+    // Pasting would close it and go to the app behind.
+    finish_errand(mut s, read_told("paste b\n"), 0u64)
+    assert all_done(mut s, "") == [Action.Copy("b")] && s.copied == "Copied"
+    // What is being asked there goes on.
+    update(mut s, .SetQuery(""))
+    run_item(mut s, "", ask_name("words"))
+    finish_errand(mut s, read_told("copy a\n"), 0u64)
+    let _ = all_done(mut s, "")
+    stay_copied(mut s, .None, s.copied.clone())
+    assert is_asking(s)
+    // With the search closed it is as ever.
+    s.copied = ""
+    s.windows.seen = false
+    finish_errand(mut s, read_told("paste b\n"), 0u64)
+    assert all_done(mut s, "") == [Action.Paste("b")] && s.copied == ""
+}

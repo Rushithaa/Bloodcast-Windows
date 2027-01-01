@@ -1,0 +1,114 @@
+/// The search as a bar, for those who want it like that: only the field. It unfolds to the whole window while there is
+/// something to show, and folds when there is nothing any more. One spring moves all of it. Folded, the window on screen is
+/// only as tall as the bar, see `bloodcast_palette_tall` in native/mac/glass.m.
+namespace bloodcast
+
+const UNFOLD: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.30, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.26, bounce: 0.0 } }
+/// How wide `opened_id` is when all of it shows, and how high when what was opened last has come in. It tells both to
+/// `sync_glass`.
+const OPENED_W: f32 = 100.0
+
+fn opened_id() -> ui.Id { ui.key("root").child("opened") }
+
+/// Whether the user looks for something, or at a view.
+priv fn is_used(s: State) -> bool { s.composing || s.query.len() > 0u64 || is_inside(s) }
+
+/// Whether something came up by itself that a bar has no room for.
+priv fn came_up(s: State) -> bool { s.status.len() > 0u64 || s.timers.len() > 0u64 || s.watch is .Some(_) }
+
+/// Whether there is something that a bar has no room for.
+fn needs_room(s: State) -> bool { is_used(s) || s.setup.on || (s.menu.open && !s.menu.drops) || came_up(s) }
+
+fn wants_bar(s: State) -> bool { s.prefs.bar != "off" && s.os is .Mac }
+
+/// Whether only the bar shows, or is about to.
+pub fn is_bar(s: State) -> bool { wants_bar(s) && !s.unfolded && !needs_room(s) }
+
+/// How tall the window is once nothing moves. What hangs from a bar needs room below it.
+pub fn wanted_h(s: State) -> f32 { if is_bar(s) && !s.menu.drops { HEADER_H } else { WIN_H } }
+
+/// Do what the user asks for. As a bar it only unfolds for what is about a row, as nobody can choose what they don't see.
+pub fn take_in(mut s: State, move msg: Msg) {
+    if is_bar(s) && !s.menu.open {
+        let for_rows = match msg {
+            .Move(by) => by > 0 || !recall(mut s)
+            .Page(_) | .Jump(_) | .Activate(_) | .ActivateSelected | .SecondAction | .OpenActions | .RightClick { .. } | .ToggleFavorite | .Order(_) | .Side(_) | .Peek => true
+            _ => false
+        }
+        if for_rows || s.query.len() > 0u64 {
+            s.unfolded = for_rows
+            s.dirty = true
+            return
+        }
+    }
+    // Esc goes one step at a time: what lies on the list, the letters or the view, the list, and then all of it.
+    if msg is .Hide && s.unfolded && wants_bar(s) && !needs_room(s) && !(s.look.peek && selected_file(s).len() > 0u64) {
+        // As after the last letter: from the top, and without Quick Look for whatever is selected next.
+        s.unfolded = false
+        s.look.peek = false
+        update(mut s, .SetQuery(""))
+        s.dirty = true
+        return
+    }
+    // A key moves Return's target at once, even halfway through a pointer glide. Start the light at
+    // that target, just as when the rows change. The menu glass keeps its own spring.
+    if msg is .Move(_) | .Side(_) | .Page(_) | .Jump(_) | .CycleMode(_) || (s.menu.open && msg is .SetQuery(_)) {
+        s.rows += 1
+        if s.menu.open { s.pointer = Pointer {} }
+    }
+    let used = is_used(s)
+    update(mut s, move msg)
+    // Without letters and out of the view it is a bar again.
+    if used && !is_used(s) { s.unfolded = false }
+}
+
+/// What came up unfolds it for good. The message goes with the first step through the list, which must not fold then.
+fn mind_bar(mut s: State) { if wants_bar(s) && came_up(s) { s.unfolded = true } }
+
+/// How far its bubbles have melted into it, and how far it is unfolded, both from 0 to 1. One comes after the other.
+fn unfolding(mut v: ui.View<Msg>, s: State) -> (f32, f32) {
+    let on = wants_bubbles(s)
+    let at = v.spring("opened_${s.shows}", if is_bar(s) { 0.0 } else { 1.0 }, if on { MELT_AND_UNFOLD } else { UNFOLD })
+    if on { (std.f32.max(0.0, std.f32.min(1.0, at / MELT)), std.f32.max(0.0, (at - MELT) / (1.0 - MELT))) } else { (1.0, at) }
+}
+
+/// How much shows of what native glass or the lower edge would leave outside: nothing until the glass has come that far.
+fn covered(open: f32) -> f32 { std.f32.max(0.0, 1.0 - LIST_H * std.f32.max(0.0, 1.0 - open) / ((FOOTER_H - PILL_H) / 2.0)) }
+
+fn opened_now(w: ui.Scene<Msg>) -> f32 { (w.rect_of(opened_id()) ?? ui.Rect { w: OPENED_W, ..ui.Rect.zero() }).w / OPENED_W }
+
+/// How much shows of what was opened last.
+fn come_now(w: ui.Scene<Msg>) -> f32 { std.f32.max(0.0, std.f32.min(1.0, (w.rect_of(opened_id()) ?? ui.Rect { h: OPENED_W, ..ui.Rect.zero() }).h / OPENED_W)) }
+
+/// The height and corners of the glass, for `sync_glass`.
+fn shape_of(w: ui.Scene<Msg>) -> [f32; 2] {
+    let open = opened_now(w)
+    [HEADER_H + LIST_H * open, PANEL_RADIUS + (HEADER_H / 2.0 - PANEL_RADIUS) * (1.0 - std.f32.min(1.0, open))]
+}
+
+/// Blood's clock stands still while nothing moves, and only input moves it on. What changed by itself, such as a timer that
+/// is over, would start its springs in the past and jump.
+fn PaletteWindow.catch_up(mut p: PaletteWindow, mut s: State) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now > p.w.now_ns { p.w.input_with(mut s, ui.Input.Tick { now_ns: now }, draw, on_msg) }
+}
+
+/// Where in `r` the user let go of it. A bar needs room below it to unfold, and goes up to where there is some.
+fn PaletteWindow.left_at(mut p: PaletteWindow, s: State, r: ui.Rect) -> Away needs { ui.WindowHost, Native } {
+    let moved = palette_moved(r, Native.palette_x(), Native.palette_y())
+    if !is_bar(s) { return moved }
+    let at = palette_place(r, moved)
+    let _ = p.sh.set_panel_origin(at.0, at.1 + WIN_H - wanted_h(s))
+    palette_moved(r, at.0, at.1)
+}
+
+/// Puts it where it belongs on screen, as tall as it is to be.
+fn PaletteWindow.place(mut p: PaletteWindow, s: State) needs { ui.WindowHost, Native } {
+    let r = p.room_now()
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    let at = palette_place(r, wanted_place(s))
+    // The place is that of the whole window, and a bar has the same upper edge.
+    let tall = wanted_h(s)
+    Native.palette_tall(tall)
+    let _ = p.sh.set_panel_origin(at.0, at.1 + WIN_H - tall)
+}

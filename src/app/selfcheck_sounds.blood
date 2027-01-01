@@ -1,0 +1,24 @@
+/// The steps of the self-check with the sound devices, see src/views/sounds.blood. They are made up: none is looked for or chosen.
+namespace bloodcast
+
+fn check_sounds(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        232 => {
+            update(mut s, .SetQuery(""))
+            update(mut s, .SetMode(.SoundOutput))
+            s.dirty = true
+        }
+        233 => {
+            expect(mut c, "the speakers are listed, those in use first", s.results.len() == 4u64 && s.results[0].note == "In use" && s.results[3].title == "USB Audio (2)")
+            save_palette(mut c, s, p, "140-sound-output")
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("use airpods"))
+            s.dirty = true
+        }
+        _ => {
+            expect(mut c, "a device that is named can be chosen in the search", s.results.len() > 1u64 && s.results[0].action is .Hear { .. } && s.results[1].action is .Hear { .. })
+            save_palette(mut c, s, p, "141-sound-named")
+            update(mut s, .SetQuery(""))
+        }
+    }
+}

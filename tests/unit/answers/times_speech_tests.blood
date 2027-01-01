@@ -1,0 +1,303 @@
+/// Times, timers, alarms, reminders and dates in Italian, Portuguese and Dutch.
+namespace bloodcast
+
+priv fn timed_wrong(code: str, pairs: Vec<(str, str)>) -> str {
+    let app = State { tongue: Tongue { code: code.clone() }, now: 1798804800, utc_offset: 3600, zone: "Europe/Berlin" }
+    learn_speeches(mut app)
+    let speech = speech_of(code, speech_text(code))
+    let wrong = ""
+    for (typed, want) in pairs {
+        for q in [typed.clone(), plain(typed)] {
+            let got = asked_in_speech(speech, q) ?? "none"
+            if plain(got) != plain(want) || plain(as_asked(app, q)) != plain(want) { wrong.push("$q: $got / ${as_asked(app, q)}, not $want\n") }
+        }
+    }
+    wrong
+}
+
+priv fn timed_names_wrong(code: str, names: Vec<str>, files: Vec<str>) -> str {
+    let app = State { tongue: Tongue { code: code.clone() } }
+    learn_speeches(mut app)
+    let wrong = ""
+    for q in names {
+        let got = as_asked(app, q)
+        if got.starts_with("timer") || got.starts_with("alarm") || got.starts_with("remind me") || got.starts_with("what day") || got.starts_with("days ") || got.starts_with("time ") || got.starts_with("in ") { wrong.push("$q -> $got\n") }
+    }
+    for q in files {
+        let got = as_asked(app, q)
+        if got != q { wrong.push("$q -> $got\n") }
+    }
+    wrong
+}
+
+test "times, timers, alarms and dates in Italian" {
+    assert timed_wrong("it", [
+        ("annulla il timer", "stop timer"),
+        ("dalle 9 alle 17", "9:00 to 17:00"),
+        ("quanto manca alle 18", "time until 18"),
+        ("che giorno era 3 giorni fa", "3 days ago"),
+        ("numero della settimana", "what week is it"),
+        ("carnevale", "when is mardi gras"),
+        ("due", "2"),
+        ("timer 5 minuti", "timer 5 minutes"),
+        ("timer 10 minuti", "timer 10 minutes"),
+        ("imposta un timer di 10 minuti", "timer 10 minutes"),
+        ("metti un timer di 5 minuti", "timer 5 minutes"),
+        ("timer venticinque minuti", "timer 25 minutes"),
+        ("timer trentacinque secondi", "timer 35 seconds"),
+        ("timer novanta minuti", "timer 90 minutes"),
+        ("timer cento minuti", "timer 100 minutes"),
+        ("timer mezz'ora", "timer 30 minutes"),
+        ("timer un quarto d'ora", "timer 15 minutes"),
+        ("timer tre quarti d'ora", "timer 45 minutes"),
+        ("timer due ore e mezza", "timer 2 hours 30 minutes"),
+        ("timer due ore e un quarto", "timer 2 hours 15 minutes"),
+        ("timer 5 minuti per la pasta", "timer 5 minutes for la pasta"),
+        ("ferma il timer", "stop timer"),
+        ("sveglia alle 7", "alarm at 7"),
+        ("sveglia 8:30", "alarm at 8:30"),
+        ("sveglia alle sette", "alarm at 7"),
+        ("sveglia alle sette e mezza", "alarm at 7:30"),
+        ("sveglia alle sette e un quarto", "alarm at 7:15"),
+        ("sveglia alle otto meno un quarto", "alarm at 7:45"),
+        ("sveglia alle sette e tre quarti", "alarm at 7:45"),
+        ("sveglia alle sette e venti", "alarm at 7:20"),
+        ("sveglia alle diciotto e trenta", "alarm at 18:30"),
+        ("sveglia alle 18h30", "alarm at 18:30"),
+        ("sveglia un quarto alle otto", "alarm at 7:45"),
+        ("sveglia a mezzogiorno", "alarm at 12pm"),
+        ("sveglia a mezzanotte", "alarm at 12am"),
+        ("sveglia a mezzogiorno e mezzo", "alarm at 12:30pm"),
+        ("sveglia alle 7 di mattina", "alarm at 7am"),
+        ("sveglia alle 7 di sera", "alarm at 7pm"),
+        ("sveglia domani alle 7", "alarm tomorrow at 7"),
+        ("sveglia domani alle 7 di mattina", "alarm tomorrow at 7am"),
+        ("sveglia alle 7 ogni giorno", "alarm at 7 every day"),
+        ("imposta una sveglia alle 6:45", "alarm at 6:45"),
+        ("svegliami alle 8", "alarm at 8"),
+        ("ricordami a 18 di chiamare", "remind me at 18 about chiamare"),
+        ("ricordami domani alle 9 di chiamare la mamma", "remind me tomorrow at 9 about chiamare la mamma"),
+        ("ricordami in 10 minuti", "remind me in 10 minutes"),
+        ("ricordami tra 2 ore di uscire", "remind me in 2 hours about uscire"),
+        ("ricordami tra 20 minuti", "remind me in 20 minutes"),
+        ("ricordami stasera di uscire", "remind me tonight about uscire"),
+        ("ricordami lunedì prossimo di pagare", "remind me next monday about pagare"),
+        ("ricordami il 24 dicembre alle 10 dei regali", "remind me december 24 at 10 about regali"),
+        ("oggi", "today"),
+        ("domani", "tomorrow"),
+        ("dopodomani", "day after tomorrow"),
+        ("ieri", "yesterday"),
+        ("l'altro ieri", "day before yesterday"),
+        ("lunedì", "monday"),
+        ("venerdì prossimo", "next friday"),
+        ("1 marzo 2027", "march 1 2027"),
+        ("4 luglio", "july 4"),
+        ("ventiquattro dicembre 2027", "december 24 2027"),
+        ("tra 3 giorni", "in 3 days"),
+        ("2 settimane fa", "2 weeks ago"),
+        ("quanti giorni mancano al 4 luglio", "days until july 4"),
+        ("che giorno è il 4 luglio", "what day is july 4"),
+        ("che ore sono a tokyo", "time in tokyo"),
+        ("che ore sono a roma", "time in rome"),
+    ]) == ""
+    assert timed_names_wrong("it", "Note;Calcolatrice;Calendario;Orologio;Messaggi;Mail;Foto;Musica;Libri;Terminale;Impostazioni di Sistema;Finder;Informazioni;Accessibilità;AirDrop e Continuity;Aspetto;Barra dei menu;Schermi;Generali;Tastiera;Schermata di blocco;Condivisione;Suono;Wi‑Fi".split(";"), "documento.txt;fattura 2027.pdf;contratto affitto.pdf;curriculum.docx;presentazione.pptx;budget.xlsx;foto.jpg;vacanze 2026.jpg;screenshot 2026-12-31.png;appunti.txt;ricetta pasta.pdf;lista spesa.txt;bilancio 2026.xlsx;tasse 2025.pdf;lettera.docx;relazione finale.pdf;verbale riunione.docx;offerta.pdf;preventivo.xlsx;ordine 1234.pdf;bolletta luce.pdf;bolletta gas.pdf;certificato.pdf;passaporto.jpg;carta identità.pdf;patente.jpg;tessera sanitaria.pdf;libretto.pdf;manuale.pdf;guida utente.pdf;note.txt;todo.txt;progetti.txt;idee.txt;diario.txt;storia.docx;romanzo.docx;poesia.txt;canzone.txt;spartito.pdf;foto famiglia.jpg;compleanno.jpg;natale 2026.jpg;estate 2027.jpg;lunedì.txt;settimana.txt;mese.txt;archivio 2026.txt;timer.txt;sveglia.txt;allarme.txt;promemoria.txt;mezzogiorno.txt;mezzanotte.txt;orologio.txt;data.txt;tempo.txt;calendario.pdf;agenda.pdf;contatti.csv".split(";")) == ""
+}
+
+test "times, timers, alarms and dates in Portuguese" {
+    assert timed_wrong("pt", [
+        ("das 9 às 17", "9:00 to 17:00"),
+        ("quanto falta para as 18", "time until 18"),
+        ("que dia foi há 3 dias", "3 days ago"),
+        ("número da semana", "what week is it"),
+        ("quando é o carnaval", "when is mardi gras"),
+        ("dez", "10"),
+        ("timer 5 minutos", "timer 5 minutes"),
+        ("timer 10 minutos", "timer 10 minutes"),
+        ("definir um timer de 10 minutos", "timer 10 minutes"),
+        ("cria um temporizador de 5 minutos", "timer 5 minutes"),
+        ("timer vinte e cinco minutos", "timer 25 minutes"),
+        ("timer trinta e cinco segundos", "timer 35 seconds"),
+        ("timer noventa minutos", "timer 90 minutes"),
+        ("timer cem minutos", "timer 100 minutes"),
+        ("timer meia hora", "timer 30 minutes"),
+        ("timer um quarto de hora", "timer 15 minutes"),
+        ("timer três quartos de hora", "timer 45 minutes"),
+        ("timer uma hora e meia", "timer 1 hours 30 minutes"),
+        ("timer duas horas e um quarto", "timer 2 hours 15 minutes"),
+        ("timer 5 minutos para o arroz", "timer 5 minutes for o arroz"),
+        ("parar o timer", "stop timer"),
+        ("alarme às 7", "alarm at 7"),
+        ("alarme 8:30", "alarm at 8:30"),
+        ("alarme às sete", "alarm at 7"),
+        ("alarme às sete e meia", "alarm at 7:30"),
+        ("alarme às sete e um quarto", "alarm at 7:15"),
+        ("alarme às oito menos um quarto", "alarm at 7:45"),
+        ("alarme às quinze para as oito", "alarm at 7:45"),
+        ("alarme às oito e quinze", "alarm at 8:15"),
+        ("alarme às oito e quarenta e cinco", "alarm at 8:45"),
+        ("alarme às dezoito e trinta", "alarm at 18:30"),
+        ("alarme às 18h30", "alarm at 18:30"),
+        ("alarme ao meio-dia", "alarm at 12pm"),
+        ("alarme ao meio-dia e meia", "alarm at 12:30pm"),
+        ("alarme à meia-noite", "alarm at 12am"),
+        ("alarme às 7 da manhã", "alarm at 7am"),
+        ("alarme às 7 da tarde", "alarm at 7pm"),
+        ("alarme às 7 da noite", "alarm at 7pm"),
+        ("alarme amanhã às 7", "alarm tomorrow at 7"),
+        ("alarme amanhã às 7 da manhã", "alarm tomorrow at 7am"),
+        ("alarme às 7 todos os dias", "alarm at 7 every day"),
+        ("define um alarme para as 6:45", "alarm at 6:45"),
+        ("lembrar às 18h de ligar", "remind me at 18 about ligar"),
+        ("lembrar-me às 18 de ligar", "remind me at 18 about ligar"),
+        ("lembrar amanhã às 9 de ligar para a mãe", "remind me tomorrow at 9 about ligar para a mãe"),
+        ("lembrar em 10 minutos", "remind me in 10 minutes"),
+        ("lembrar em 2 horas de sair", "remind me in 2 hours about sair"),
+        ("lembrar dentro de 20 minutos", "remind me in 20 minutes"),
+        ("lembrar hoje à noite de sair", "remind me tonight about sair"),
+        ("lembrar segunda que vem de pagar", "remind me next monday about pagar"),
+        ("lembrar no dia 24 de dezembro às 10 dos presentes", "remind me december 24 at 10 about presentes"),
+        ("hoje", "today"),
+        ("amanhã", "tomorrow"),
+        ("depois de amanhã", "day after tomorrow"),
+        ("ontem", "yesterday"),
+        ("anteontem", "day before yesterday"),
+        ("segunda-feira", "monday"),
+        ("próxima sexta-feira", "next friday"),
+        ("1 de março de 2027", "march 1 2027"),
+        ("4 de julho", "july 4"),
+        ("24 de dezembro de 2027", "december 24 2027"),
+        ("dentro de 3 dias", "in 3 days"),
+        ("há 2 semanas", "2 weeks ago"),
+        ("quantos dias faltam para 4 de julho", "days until july 4"),
+        ("que dia é 4 de julho", "what day is july 4"),
+        ("que horas são em tóquio", "time in tokyo"),
+    ]) == ""
+    assert timed_names_wrong("pt", "Notas;Calculadora;Calendário;Relógio;Mensagens;Mail;Fotos;Música;Livros;Terminal;Ajustes;Definições;Finder;Sobre;Informações;Acessibilidade;AirDrop e Continuidade;Aparência;Apresentação;Barra de Menus;Barra de menus;Telas;Monitores;Geral;Teclado;Tela Bloqueada;Ecrã bloqueado;Compartilhamento;Partilha;Som;Wi‑Fi;Fotografias".split(";"), "documento.txt;fatura 2027.pdf;contrato aluguel.pdf;curriculo.docx;apresentacao.pptx;orcamento.xlsx;foto.jpg;ferias 2026.jpg;captura de tela 2026-12-31.png;anotacoes.txt;receita bolo.pdf;lista compras.txt;balanco 2026.xlsx;impostos 2025.pdf;carta.docx;relatorio final.pdf;ata reuniao.docx;oferta.pdf;orcamento obra.xlsx;pedido 1234.pdf;conta luz.pdf;conta gas.pdf;certidao.pdf;passaporte.jpg;identidade.pdf;cnh.jpg;cartao sus.pdf;livreto.pdf;manual.pdf;guia usuario.pdf;notas.txt;tarefas.txt;projetos.txt;ideias.txt;diario.txt;historia.docx;romance.docx;poesia.txt;musica.txt;partitura.pdf;foto familia.jpg;aniversario.jpg;natal 2026.jpg;verao 2027.jpg;segunda.txt;semana.txt;mes.txt;arquivo 2026.txt;timer.txt;alarme.txt;lembrete.txt;meio dia.txt;meia noite.txt;relogio.txt;data.txt;tempo.txt;calendario.pdf;agenda.pdf;contatos.csv;enderecos.csv".split(";")) == ""
+}
+
+test "times, timers, alarms and dates in Dutch" {
+    assert timed_wrong("nl", [
+        ("maak me morgen om 6 uur wakker", "alarm tomorrow at 6"),
+        ("annuleer timer", "stop timer"),
+        ("nog hoeveel dagen tot pasen", "days until easter"),
+        ("welke week is het", "what week is it"),
+        ("koningsdag", "when is april 27"),
+        ("1 april", "april 1"),
+        ("timer 5 minuten", "timer 5 minutes"),
+        ("timer 10 minuten", "timer 10 minutes"),
+        ("timer 10 minuten instellen", "timer 10 minutes"),
+        ("stel een timer in van 5 minuten", "timer 5 minutes"),
+        ("timer vijfentwintig minuten", "timer 25 minutes"),
+        ("timer vijfendertig seconden", "timer 35 seconds"),
+        ("timer negentig minuten", "timer 90 minutes"),
+        ("timer honderd minuten", "timer 100 minutes"),
+        ("timer een half uur", "timer 30 minutes"),
+        ("timer kwartier", "timer 15 minutes"),
+        ("timer drie kwartier", "timer 45 minutes"),
+        ("timer anderhalf uur", "timer 90 minutes"),
+        ("timer 2 uur en 30 minuten", "timer 2 hours 30 minutes"),
+        ("timer 5 minuten voor de pasta", "timer 5 minutes for de pasta"),
+        ("stop timer", "stop timer"),
+        ("wekker 7 uur", "alarm at 7"),
+        ("wekker 8:30", "alarm at 8:30"),
+        ("wekker zeven uur", "alarm at 7"),
+        ("wekker half acht", "alarm at 7:30"),
+        ("wekker kwart voor acht", "alarm at 7:45"),
+        ("wekker kwart over acht", "alarm at 8:15"),
+        ("wekker tien voor acht", "alarm at 7:50"),
+        ("wekker tien over acht", "alarm at 8:10"),
+        ("wekker tien over half acht", "alarm at 7:40"),
+        ("wekker tien voor half acht", "alarm at 7:20"),
+        ("wekker half een", "alarm at 12:30"),
+        ("wekker 18:30", "alarm at 18:30"),
+        ("wekker twaalf uur s middags", "alarm at 12pm"),
+        ("wekker middernacht", "alarm at 12am"),
+        ("wekker 7 uur s ochtends", "alarm at 7am"),
+        ("wekker 7 uur s avonds", "alarm at 7pm"),
+        ("wekker 7 uur in de ochtend", "alarm at 7am"),
+        ("wekker 7 uur in de avond", "alarm at 7pm"),
+        ("wekker morgen 7 uur", "alarm tomorrow at 7"),
+        ("wekker morgenochtend 7 uur", "alarm tomorrow at 7am"),
+        ("wekker 7 uur elke dag", "alarm at 7 every day"),
+        ("wekker om 7 uur", "alarm at 7"),
+        ("herinner me om 18 uur aan bellen", "remind me at 18 about bellen"),
+        ("herinner me morgen om 9 uur aan mama bellen", "remind me tomorrow at 9 about mama bellen"),
+        ("herinner me over 10 minuten", "remind me in 10 minutes"),
+        ("herinner me over 2 uur aan de was", "remind me in 2 hours about de was"),
+        ("herinner me binnen 20 minuten", "remind me in 20 minutes"),
+        ("herinner me vanavond aan afval", "remind me tonight about afval"),
+        ("herinner me volgende maandag aan huur betalen", "remind me next monday about huur betalen"),
+        ("herinner me 24 december om 10 uur aan cadeaus", "remind me december 24 at 10 about cadeaus"),
+        ("vandaag", "today"),
+        ("morgen", "tomorrow"),
+        ("overmorgen", "day after tomorrow"),
+        ("gisteren", "yesterday"),
+        ("eergisteren", "day before yesterday"),
+        ("maandag", "monday"),
+        ("volgende vrijdag", "next friday"),
+        ("1 maart 2027", "march 1 2027"),
+        ("4 juli", "july 4"),
+        ("24 december 2027", "december 24 2027"),
+        ("over 3 dagen", "in 3 days"),
+        ("2 weken geleden", "2 weeks ago"),
+        ("hoeveel dagen tot 4 juli", "days until july 4"),
+        ("welke dag is 4 juli", "what day is july 4"),
+        ("hoe laat is het in tokio", "time in tokyo"),
+    ]) == ""
+    assert timed_names_wrong("nl", "Notities;Rekenmachine;Agenda;Klok;Berichten;Mail;Foto's;Muziek;Boeken;Terminal;Systeeminstellingen;Finder;Info;Toegankelijkheid;AirDrop en Continuïteit;Weergave;Menubalk;Beeldschermen;Algemeen;Toetsenbord;Toegangsscherm;Delen;Geluid;Wifi".split(";"), "document.txt;factuur 2027.pdf;huurcontract.pdf;cv.docx;presentatie.pptx;begroting.xlsx;foto.jpg;vakantie 2026.jpg;screenshot 2026-12-31.png;notities.txt;recept pasta.pdf;boodschappen.txt;balans 2026.xlsx;belasting 2025.pdf;brief.docx;eindrapport.pdf;verslag vergadering.docx;aanbod.pdf;offerte.xlsx;bestelling 1234.pdf;energierekening.pdf;gasrekening.pdf;certificaat.pdf;paspoort.jpg;identiteitskaart.pdf;rijbewijs.jpg;zorgpas.pdf;boekje.pdf;handleiding.pdf;gebruikersgids.pdf;notas.txt;taken.txt;projecten.txt;ideeen.txt;dagboek.txt;verhaal.docx;roman.docx;gedicht.txt;liedje.txt;partituur.pdf;familiefoto.jpg;verjaardag.jpg;kerst 2026.jpg;zomer 2027.jpg;maandag.txt;week.txt;maand.txt;archief 2026.txt;timer.txt;wekker.txt;alarm.txt;herinnering.txt;middag.txt;middernacht.txt;klok.txt;datum.txt;tijd.txt;kalender.pdf;agenda.pdf;contacten.csv".split(";")) == ""
+}
+
+test "a word that is also a name or a number asks for no time" {
+    for (code, words) in [("it", "roma;nizza;colonia;francia;uno;ore;once;mezzogiorno;il sole 24 ore;la stampa"), ("pt", "roma;nice;uma;hora;out;set;a hora do pesadelo;segunda guerra mundial"), ("nl", "een vandaag;tot morgen;tijd;half;rome;keulen;op de hoogte;voor elkaar")] {
+        let app = State { tongue: Tongue { code: code.clone() } }
+        learn_speeches(mut app)
+        for q in words.split(";") { assert as_asked(app, q) == q }
+    }
+}
+
+test "everyday orders in Italian, Portuguese and Dutch in more words" {
+    assert timed_wrong("it", [
+        ("metti la sveglia per le 6:30", "alarm at 6:30"),
+        ("metti la sveglia per domani alle 7", "alarm tomorrow at 7"),
+        ("punta la sveglia alle 6 e mezza", "alarm at 6:30"),
+        ("sveglia domattina alle 7", "alarm tomorrow at 7am"),
+        ("metti il timer a 12 minuti", "timer 12 minutes"),
+        ("timer per il forno 35 minuti", "timer 35 minutes for il forno"),
+        ("che giorno era ieri", "what day is yesterday"),
+        ("che giorno cade natale", "when is christmas"),
+        ("che data è oggi", "today"),
+        ("100 giorni da oggi", "in 100 days"),
+        ("quanti giorni mancano alla fine dell'anno", "days until end of year"),
+        ("mancano a natale", "days until christmas"),
+    ]) == ""
+    assert timed_wrong("pt", [
+        ("coloque um timer de 10 minutos", "timer 10 minutes"),
+        ("bota um timer de 5 minutos", "timer 5 minutes"),
+        ("defina um alarme para as 6:30", "alarm at 6:30"),
+        ("alarme para amanhã às 7", "alarm tomorrow at 7"),
+        ("que dia foi ontem", "what day is yesterday"),
+        ("em que dia cai a páscoa", "when is easter"),
+        ("horário de nova york", "time in new york"),
+        ("faltam para o natal", "days until christmas"),
+    ]) == ""
+    assert timed_wrong("nl", [
+        ("herinner me op 3 maart aan de verjaardag van Anna", "remind me march 3 about de verjaardag van Anna"),
+        ("herinner me eraan om morgen de huur te betalen", "remind me tomorrow about de huur te betalen"),
+        ("wekker op 7 uur", "alarm at 7"),
+        ("wekker 6u30", "alarm at 6:30"),
+        ("timer 1u30", "timer 1 hours 30 minutes"),
+        ("zet een wekker voor morgen 7 uur", "alarm tomorrow at 7"),
+        ("hoeveel dagen nog tot kerst", "days until christmas"),
+        ("op welke dag valt 5 mei", "what day is may 5"),
+        ("timer annuleren", "stop timer"),
+        ("welke datum is het", "today"),
+    ]) == ""
+}
+
+test "a farewell and a count ask for no time" {
+    for (code, words) in [("it", "a domani;a lunedì;a natale;per domani;per natale;fino a domani;da 1 a 10;sveglia per la scuola;timer per la pasta"), ("pt", "até amanhã;até segunda;para hoje;para o natal;de 1 a 10;horário de trabalho;horário de verão;timer para o bolo"), ("nl", "tot morgen;tot zondag;u2;u2 one;wekker voor school;timer voor de oven")] {
+        let app = State { tongue: Tongue { code: code.clone() } }
+        learn_speeches(mut app)
+        for q in words.split(";") { for way in [q.clone(), plain(q)] { assert as_asked(app, way) == way } }
+    }
+}

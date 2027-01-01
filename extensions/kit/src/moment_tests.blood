@@ -1,0 +1,10 @@
+namespace kit
+
+test "moments as people and programs write them" {
+    for (text, want) in [
+        ("Mon 1 January 2001 11:00:00", 978346800i64), ("2001-01-01T11:00:00Z", 978346800i64), ("Mon, 01 Jan 2001 13:00:00 +0200", 978346800i64), ("1/1/2001 11:00 am", 978346800i64), ("January 1st, 2001 at 11:00", 978346800i64), ("978346800", 978346800i64)
+        ("978346800123", 978346800i64), ("2001-01-01 12:00:00.5+01:00", 978346800i64), ("12/31/1999", 946598400i64), ("-1", -1i64), ("1969-12-31T23:59:59Z", -1i64)
+    ] { assert (read_moment(text, 0) ?? (0i64, 0i64)).0 == want }
+    for text in ["", "hello", "2001-13-01x", "25:00", "1/2", "monday"] { assert read_moment(text, 0) is .None }
+    assert moment_as(978346800, 7, 3600, "dddd Do MMM YY, h:mm a [at] SSS Z") == "Monday 1st Jan 01, 12:00 pm at 007 +01:00"
+}

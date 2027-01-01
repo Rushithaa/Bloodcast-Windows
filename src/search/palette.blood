@@ -1,0 +1,998 @@
+/// State and the pure update function. Everything here is UI-free: tests drive
+/// `update` directly, the views only draw `State`, and the main loop does what `update` asks for.
+namespace bloodcast
+
+pub const HOTKEY_ID: u32 = 1u32
+
+/// Where the pointer was first seen since a key was last used, and whether it has left there: from then on
+/// it selects.
+@derive(Copy)
+pub struct Pointer {
+    pub seen: Option<(f32, f32)> = Option.None
+    pub moved: bool = false
+}
+
+pub struct State {
+    /// The system it runs on. The tests are for the Mac unless they say otherwise.
+    pub os: Os = .Mac
+    pub query: str = ""
+    /// The query with the line breaks it was pasted with, where it has spaces. Empty without any.
+    pub whole: str = ""
+    /// Another language was chosen, which the main loop has to read.
+    pub want_tongue: bool = false
+    pub tongue: Tongue = Tongue {}
+    /// What is typed in the English that answers are read from, see `as_asked`.
+    pub asked: str = ""
+    pub pinyin: Pinyin = Pinyin {}
+    pub romaji: Romaji = Romaji {}
+    /// An input method, as for Chinese, has text in the search field that is not part of the query yet.
+    pub composing: bool = false
+    /// The cursor is before the end of the query, or some of it is marked.
+    pub caret_inside: bool = false
+    pub marked: Marked = Marked {}
+    pub mode: Mode = .All
+    /// The text that waits for what to put into it. The search shows nothing else then.
+    pub asking: Asking = Asking {}
+    /// The same for what a command prints.
+    pub showing: Showing = Showing {}
+    /// The one kind of thing that the view shows, or empty for everything.
+    pub only: str = ""
+    /// What the search can be narrowed to now.
+    pub narrow: Narrow = Narrow {}
+    pub look: Look = Look {}
+    /// Empty until its view opens.
+    pub emoji: EmojiBook = EmojiBook {}
+    /// What emoji are called in Chinese, when that is the language: a line for each with its text, its name and more words.
+    pub emoji_names: str = ""
+    pub app_menus: AppMenus = AppMenus {}
+    pub bookmarks: Bookmarks = Bookmarks {}
+    pub events: Events = Events {}
+    pub projects: Projects = Projects {}
+    pub notes: Notes = Notes {}
+    pub filed: Vec<Filed> = []
+    pub ssh: SshBook = SshBook {}
+    pub meaning: Lookup = Lookup {}
+    pub processes: Processes = Processes {}
+    pub sounds: Sounds = Sounds {}
+    pub chance: Chance = Chance {}
+    pub machine: Machine = Machine {}
+    /// Until when the computer is kept awake, in seconds since 1970. -1 is until told otherwise, and 0 is not at all.
+    pub awake: i64 = 0
+    /// The timers that run, the next one to be up first.
+    pub timers: Vec<Timer> = []
+    /// They are not written yet.
+    pub timers_dirty: bool = false
+    pub watch: Option<Watch> = Option.None
+    /// The computer is kept from sleeping for them.
+    pub time_kept: bool = false
+    /// The next one is up in a moment, and must not ring late.
+    pub nearly_up: bool = false
+    pub sel: u64 = 0
+    /// How far the list is scrolled, in points.
+    pub scroll: f32 = 0.0
+    /// `scroll` was set here and the scene has yet to follow.
+    pub scroll_push: bool = false
+    pub apps: Vec<AppEntry> = []
+    pub far: FarApps = FarApps {}
+    /// The user's Downloads, Documents and the like.
+    pub folders: Vec<AppEntry> = []
+    pub commands: Vec<CommandEntry> = []
+    pub snippets: Vec<SnippetEntry> = []
+    pub scripts: Vec<Script> = []
+    pub market: Market = Market {}
+    pub offers: Offers = Offers {}
+    pub extensions: Vec<Extension> = []
+    pub reading: Reading = Reading {}
+    pub extending: Extending = Extending {}
+    pub hand: Handing = Handing {}
+    pub thinking: Thinking = Thinking {}
+    pub waits: Waits = Waits {}
+    pub delivery: Delivery = Delivery {}
+    /// What extensions did since that was last written (used.blood).
+    pub uses: Vec<JustUsed> = []
+    pub row_lines: Vec<RowLine> = []
+    /// The last of those that failed, and what was said about it.
+    pub row_failed: Option<RowLine> = .None
+    pub system: Vec<SystemEntry> = []
+    pub clipboard: Vec<Clip> = []
+    /// Which of them are on the disk, if the user wants that.
+    pub kept: KeptCopies = KeptCopies {}
+    /// The mark of the pictures that the native side was last told to keep.
+    pub pictures: u64 = 0
+    pub results: Vec<ResultItem> = []
+    /// Icons ready to draw.
+    pub art: Shelf = Shelf {}
+    pub status: str = ""
+    /// `status` reports a problem.
+    pub status_bad: bool = false
+    /// Counted each time something is said in the footer, so that the same problem is read again.
+    pub status_turn: u64 = 0
+    /// As `told_printed`.
+    pub status_printed: bool = false
+    pub action: Action = .None
+    /// Commands started and not known to have failed, newest last.
+    pub runs: Vec<Started> = []
+    /// Commands that were left before what they print was seen to its end, oldest first.
+    pub jobs: Vec<Showing> = []
+    /// The commands typed into the search, newest first. They are never saved to disk.
+    pub lines: Vec<str> = []
+    /// The searches before this one, newest first, and which one of them was brought back, counted from 1.
+    pub past: Vec<str> = []
+    pub recalled: u64 = 0
+    /// The selection went somewhere since the list was filled.
+    pub went: bool = false
+    /// Something that went wrong while the palette was hidden, for when it opens.
+    pub notice: str = ""
+    /// What was said last about the shortcut that opens Bloodcast not working, or `""` when it works.
+    pub refusal: str = ""
+    /// The desktop lets no app have shortcuts.
+    pub by_hand: bool = false
+    /// Timers that were up while the palette was hidden, for when it opens. The message is long gone by then.
+    pub rung: Vec<Timer> = []
+    /// Said on screen without the palette, once the action worked.
+    pub tell: str = ""
+    /// Said about something that ended in the background, wherever the user is by then.
+    pub told: str = ""
+    /// It is what a script printed, which stays in its own words.
+    pub told_printed: bool = false
+    /// Files that could not be read, and lines in them that make no sense.
+    pub problems: Vec<str> = []
+    pub settings: Vec<SystemEntry> = []
+    pub places: PanePlaces = PanePlaces {}
+    pub windows: Windows = Windows {}
+    pub habits: Vec<Habit> = []
+    /// The key of the habit that the last action added to, until it is known whether it worked.
+    pub used: str = ""
+    pub favorites: Vec<str> = []
+    /// The keys of what the user never wants to see in the search.
+    pub hidden: Vec<str> = []
+    pub habits_dirty: bool = false
+    /// Bundle paths of running apps.
+    pub running: Vec<str> = []
+    pub learned: Learned = Learned {}
+    /// Wall clock in seconds, kept current by the main loop.
+    pub now: i64 = 0
+    /// How far local time is ahead of UTC, in seconds.
+    pub utc_offset: i64 = 0
+    /// The minute in which the time zone was looked at last.
+    pub zone_at: i64 = 0
+    /// The local time zone, such as `Europe/Berlin`, or empty when it is not known.
+    pub zone: str = ""
+    /// How the system writes dates, once an answer needed it.
+    pub style: Option<DateStyle> = .None
+    pub scanned_at: i64 = 0
+    /// What the Shortcuts app of a Mac has, when macOS was asked for it last, or 0, and the run that asks now, or 0.
+    pub shortcuts: Vec<AppleShortcut> = []
+    pub shortcuts_at: i64 = 0
+    pub listing: u64 = 0
+    pub listing_since: i64 = 0
+    /// The clipboard change last dealt with.
+    pub clip_stamp: i64 = 0
+    /// A newer one that is given a moment to show a secret mark, since when, and the app in front then.
+    pub clip_fresh: i64 = 0
+    /// What `text_number` makes of the last text from an app that is left out of the history, or 0.
+    pub clip_passed: i64 = 0
+    pub clip_since: i64 = 0
+    /// The app that the last copy is from, and what else it is called, see `is_left_out`.
+    pub clip_from: str = ""
+    /// Copies are not kept for now, until the user goes on or Bloodcast quits.
+    pub paused: bool = false
+    pub menu: Menu = Menu {}
+    pub root: Root = Root {}
+    /// Counted so that `draw` can tell what moves from what is new: `rows` when new rows or a key place the light,
+    /// `menus` and `views` what was opened, `shows` how often the palette came up, which starts everything at rest.
+    pub rows: u64 = 0
+    pub menus: u64 = 0
+    pub views: u64 = 0
+    pub shows: u64 = 0
+    pub unfolded: bool = false // The bar became the whole window, see shape.blood.
+    pub pointer: Pointer = Pointer {}
+    /// The app the palette was opened over, where pasting goes.
+    pub front_app: str = ""
+    /// Whether Return pastes: it is on, and macOS lets Bloodcast press Cmd+V there.
+    pub can_paste: bool = false
+    /// The palette just opened, and macOS has yet to say whether that is still so. What Return and the like ask for
+    /// waits in `later` until it did.
+    pub unsure: bool = false
+    pub later: Vec<Msg> = []
+    pub want_paste: bool = false
+    /// How many characters the cursor goes back after that.
+    pub paste_back: i64 = 0
+    /// The clipboard change that Bloodcast made from what the user had copied before, and what that was.
+    pub fill_stamp: i64 = 0
+    pub fill_from: str = ""
+    pub home: str = ""
+    /// Where the user's own files are.
+    pub own_dir: str = ""
+    pub prefs: Prefs = Prefs {}
+    /// Settings changed in the window and not saved yet, as name and value.
+    pub changed: Vec<(str, str)> = []
+    /// What of it could not be written yet, see changes.blood.
+    pub saving: Saving = Saving {}
+    /// What the files were like when they were read, see outside.blood.
+    pub outside: Outside = Outside {}
+    /// Aliases and global shortcuts, in the order of their file, and what the window changed in them.
+    pub bindings: Vec<Binding> = []
+    pub binding_edits: Vec<BindingEdit> = []
+    /// The targets whose shortcuts macOS has now. The first one has the number after `HOTKEY_ID`.
+    pub bound: Vec<str> = []
+    pub pane: Pane = Pane {}
+    pub setup: Setup = Setup {}
+    pub news: News = News {}
+    pub log: Changelog = Changelog {}
+    pub rates: Rates = Rates {}
+    pub toggle: bool = false
+    /// Show the palette, or bring it to the front, whatever else was asked.
+    pub summon: bool = false
+    pub want_hide: bool = false
+    /// What to say once a copy from a menu is made, which leaves the palette open. `""` for anything else.
+    pub copied: str = ""
+    pub want_quit: bool = false
+    pub need_reload: bool = false
+    /// The example that is being tried.
+    pub tried: Option<Tried> = Option.None
+    /// Whether the user's files were opened from here, so that they may have changed when the palette opens again.
+    pub edited: bool = false
+    pub dirty: bool = true
+    /// The self-check is running: nothing is opened, run, saved or copied.
+    pub sandbox: bool = false
+    pub headless: bool = false
+    pub render_failed: bool = false
+    /// Native glass views sit behind the footer controls, so `draw` must not paint its own.
+    pub native_glass: bool = false
+    /// The user asked macOS for more contrast.
+    pub more_contrast: bool = false
+}
+
+@derive(Eq)
+pub enum Msg {
+    SetQuery(str)
+    /// The pointer marks `text` in a field, here or in Settings.
+    Mark { field: str, text: str, how: Marking }
+    /// Something in the sheet for a long text. `cell` is how far one letter goes there, or 0.
+    Long { msg: EditorMsg, cell: f32 }
+    Move(i64)
+    /// Up or down by what the list shows at once.
+    Page(i64)
+    /// To the first or the last row.
+    Jump(i64)
+    Activate(u64)
+    ActivateSelected
+    /// Copy the selected clip or snippet without pasting it.
+    SecondAction
+    OpenActions
+    /// List what can take what is selected.
+    UseIn
+    /// The right button went down at a point of the window.
+    RightClick { x: f32, y: f32 }
+    CloseMenu
+    /// A click that must reach nothing beneath it.
+    Miss
+    /// Go to the page that has the newer version.
+    GetUpdate
+    /// Open a page that the notes about a version name.
+    Visit(str)
+    /// Go to this part of those notes.
+    ToPart(u64)
+    /// Play the film at this address, or stop it.
+    Film(str)
+    /// Choose the menu row at an index.
+    Pick(u64)
+    ToggleFavorite
+    /// Move the selected favorite or pinned copy one place up or down among them.
+    Order(i64)
+    /// To the next picture in a line, or the one before.
+    Side(i64)
+    /// Show or close Quick Look.
+    Peek
+    /// End the command that shows what it prints.
+    StopShown
+    /// Choose what kind of thing the view shows.
+    OpenFilter
+    /// Ask which view to go to.
+    OpenViews
+    /// The apps that open a file, as lines of a path, a tab and a name.
+    Openers { path: str, apps: str }
+    OpenSettings
+    /// Something in the settings window.
+    Pane(PaneMsg)
+    Setup(SetupMsg)
+    SetMode(Mode)
+    CycleMode(bool)
+    /// Leave a view for the search over everything.
+    Back
+    Toggle
+    /// One step out: close the menu, leave the view, then hide.
+    Hide
+    Quit
+    Reload
+    ClipboardCaptured { text: str, from: str }
+    /// The same with how it looked, see `Clip`.
+    StyledCaptured { text: str, from: str, style: u64, bytes: u64 }
+    PictureCaptured { image: Picture, from: str }
+    FilesCaptured { paths: str, from: str }
+    /// The clip that came with this clipboard change turned out to be a secret.
+    ClipboardMarked(i64)
+    /// A command ended with this exit code.
+    CommandFailed { run: u64, code: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum Doing {
+    Opening
+    /// One of the built-in system actions.
+    BuiltIn
+    /// A command from the user's file.
+    Users
+    /// The same, but what it prints is shown or copied.
+    Showing
+    Copying
+    /// The same, but the last line of it is told.
+    Telling
+    /// The same, but the last line of it stands in its row.
+    Lining
+    /// The text in a picture is read, to copy it.
+    Reading
+    /// One from the Shortcuts app of a Mac.
+    Shortcut
+    /// A file is renamed, moved or copied.
+    Filing
+}
+
+/// Something that goes on in the background, so that its failure can be told by name.
+pub struct Started {
+    pub run: u64
+    pub name: str
+    pub doing: Doing
+}
+
+/// What `sh` counts as while it runs. Of Bloodcast's own on a Mac, only a script can fail for want of leave to control another app.
+pub fn doing_of(os: Os, sh: Shell) -> Doing {
+    match sh.printed {
+        .Shown => .Showing
+        .Copied => .Copying
+        .Told => .Telling
+        .InRow => .Lining
+        .Dropped => if runs_shortcut(sh) { .Shortcut } else if sh.users || (os is .Mac && !sh.command.contains("osascript")) { .Users } else { .BuiltIn }
+    }
+}
+
+/// Remember what was started last. Success is never reported, so old entries just drop out.
+pub fn started(mut s: State, run: u64, name: str, doing: Doing) {
+    s.runs.push(Started { run, name: name.clone(), doing })
+    s.runs.retain(|r| r.doing is .Showing | .Copying | .Reading | .Telling | .Lining | .Filing || r.run + 16u64 > run)
+}
+
+/// Load every file-backed source into `s` and rebuild the result list.
+fn load_all(mut s: State) needs { Native, std.sys.Fs, std.sys.Env } {
+    s.home = home_dir()
+    s.own_dir = config_dir()
+    s.apps = scan_apps(s)
+    s.folders = scan_folders(s.os, s.home)
+    s.system = builtin_system(s.os, if s.os is .Linux { this_desk() } else { Desk {} })
+    s.settings = scan_panes(s.os)
+    reload_files(mut s)
+    let unread: Vec<str> = []
+    s.habits = load_habits(mut unread)
+    s.favorites = load_favorites(mut unread)
+    s.hidden = load_hidden(mut unread)
+    s.timers = load_timers(mut unread)
+    s.watch = load_watch()
+    note_lists(mut s)
+    for u in unread { s.problems.push(u.clone()) }
+    settle_habits(mut s.habits, s.now)
+    rebuild(mut s)
+}
+
+/// Reload commands, snippets, settings and bindings from disk, keeping apps, clipboard history and what is selected.
+pub fn reload_files(mut s: State) needs { std.sys.Fs, std.sys.Env } {
+    let problems: Vec<str> = []
+    let last: i64 = 0
+    s.outside.files = files_mark(mut last)
+    let was = s.prefs.clone()
+    s.prefs = load_prefs(was, mut problems)
+    if s.prefs.currency != was.currency { switch_rates(mut s) }
+    if s.prefs.language != was.language { s.want_tongue = true }
+    s.commands = load_commands(mut problems)
+    s.scripts = load_scripts(mut problems)
+    s.row_lines = lines_left(s, s.row_lines, false)
+    s.snippets = load_snippets(mut problems)
+    // Those that are there stay until they were read again.
+    s.notes.reading = if s.notes.read { .Some(begin_notes(s.own_dir)) } else { .None }
+    s.bindings = load_bindings(s.prefs.hotkey, mut problems)
+    s.problems = problems
+    // The palette may be open.
+    if !s.prefs.paste { s.can_paste = false }
+    drop_unwanted(mut s)
+    s.reading = begin_reading()
+    settle_sure(mut s)
+    rebuild_around(mut s)
+}
+
+/// Let go of the copies that the settings say not to keep. Off means gone, not just unseen, whether it was
+/// switched off in the window or in the file.
+pub fn drop_unwanted(mut s: State) {
+    let p = s.prefs.clone()
+    if !p.clipboard { s.paused = false }
+    let left_out = [c.from.clone() for c in s.clipboard if is_left_out(s, c.from)]
+    change_clips(mut s) { mut items =>
+        items.retain(|c| p.clipboard && (p.images || c.image.id == 0u64) && !left_out.contains(c.from))
+    }
+}
+
+/// Report a result in the footer.
+pub fn say(mut s: State, text: str) {
+    s.status = text.clone()
+    s.status_bad = false
+    s.status_printed = false
+    if text.len() > 0u64 { s.status_turn += 1u64 }
+}
+
+/// What the footer says, in the user's language.
+pub fn said_status(s: State) -> str { if s.status_printed { s.status.clone() } else { s.tongue.say(s.status) } }
+
+/// What ended in the background, in the user's language.
+pub fn said_told(s: State) -> str { if s.told_printed { s.told.clone() } else { s.tongue.say(s.told) } }
+
+/// Report a problem in the footer.
+pub fn complain(mut s: State, text: str) {
+    s.status = text.clone()
+    s.status_bad = true
+    s.status_printed = false
+    if text.len() > 0u64 { s.status_turn += 1u64 }
+}
+
+/// Say that the shortcut that opens Bloodcast does not work, now and when the palette opens next. With `""` it
+/// works, and what was said before is not told any more.
+pub fn tell_refusal(mut s: State, problem: str) {
+    if s.notice == s.refusal { s.notice = "" }
+    s.refusal = problem.clone()
+    if problem.len() == 0u64 { return }
+    complain(mut s, problem)
+    s.notice = problem.clone()
+    s.dirty = true
+}
+
+/// Do not hide after all. What waits to be pasted would then go wherever the palette is closed next, so it only
+/// stays on the clipboard.
+pub fn stay(mut s: State) {
+    s.want_hide = false
+    s.want_paste = false
+}
+
+/// Rebuild for a new query or mode, starting again from the top.
+fn restart(mut s: State) {
+    s.sel = 0
+    s.went = false
+    s.pointer = Pointer {}
+    s.status = ""
+    rebuild(mut s)
+    scroll_to(mut s, 0.0)
+}
+
+/// Go back to the question before, or to the list of an extension that led here. Returns false when there is none.
+priv fn stepped_back(mut s: State) -> bool {
+    if back_to_settings(mut s) { return true }
+    if s.mode is .Market && cancel_review(mut s) { return true }
+    if return_to_rows(mut s) { return true }
+    let said = ask_again(mut s)
+    if said is .None && !leave_place(mut s) { return hand_back(mut s) }
+    s.views += 1
+    restart_at(mut s, said ?? "")
+    true
+}
+
+fn enter(mut s: State, m: Mode) {
+    if m != s.mode {
+        if !s.hand.going { s.hand = Handing {} }
+        s.views += 1
+        s.only = ""
+        s.look.peek = false
+        // What another view found is not what this one shows, and Return must not take it for that.
+        s.look.found.clear()
+        s.look.asked = ""
+        // Nor does it wait for that: a view that asks for nothing would stay blank.
+        s.look.waiting = false
+    }
+    s.hand.going = false
+    // The words may stay, but what they were narrowed to was meant for the list before.
+    if m is .All { widen(mut s) }
+    s.mode = m
+    s.tried = .None
+    // An answer, or what narrowed down a command's lines, is nothing to search for elsewhere.
+    if is_busy(s) { s.query = "" }
+    s.asking = Asking {}
+    if !(m is .Market) {
+        s.market.review = .None
+        s.market.wanted = ""
+    }
+    if !(m is .Extension) { s.extending = Extending { last: s.extending.last.clone() } }
+    leave_printed(mut s)
+}
+
+/// Whether the arrow in front of the search leads anywhere.
+pub fn is_inside(s: State) -> bool { s.mode != .All || is_busy(s) || can_go_back(s) }
+
+/// How far the pointer goes before it selects. A palette that opens under it, or a shaky hand on the mouse
+/// while typing, changes nothing.
+priv const POINTER_SLACK: f32 = 4.0
+
+/// The pointer moved to (`x`, `y`), onto `row` of the open menu or else of the list. The selection goes with
+/// it, so that there is never one row lit by the keys and another by the pointer.
+pub fn point_at(mut s: State, x: f32, y: f32, row: Option<u64>) {
+    let .Some(from) = s.pointer.seen else {
+        s.pointer.seen = .Some((x, y))
+        return
+    }
+    if !s.pointer.moved {
+        if std.f32.abs(x - from.0) < POINTER_SLACK && std.f32.abs(y - from.1) < POINTER_SLACK { return }
+        s.pointer.moved = true
+        // The field finishes no name now.
+        s.dirty = true
+    }
+    let .Some(i) = row else { return }
+    if s.menu.open {
+        if i == s.menu.sel || i >= s.menu.items.len() { return }
+        s.menu.sel = i
+        s.menu.typed = ""
+    } else {
+        if i == s.sel || i >= s.results.len() { return }
+        s.sel = i
+        // A problem stays until it can have been read.
+        if !s.status_bad { s.status = "" }
+    }
+    s.dirty = true
+}
+
+/// Whether two results, from before and after the list was rebuilt, are the same thing.
+priv fn same_item(a: ResultItem, b: ResultItem) -> bool {
+    if a.kind != b.kind { return false }
+    // A favorite stands among the favorites and in its own section.
+    if a.kind is .Emoji && a.section != b.section || a.kind is .App && a.source != b.source { return false }
+    if a.key.len() > 0u64 { return a.key == b.key }
+    match a.kind {
+        // Titles are cut short, so two copies can have the same one.
+        .Clipboard => a.source == b.source
+        // A command can print a line twice.
+        .Printed => a.source == b.source
+        .File => a.payload == b.payload
+        .MenuItem | .Timer | .Note => a.action == b.action
+        // One address can be saved under two names.
+        .Bookmark => a.action == b.action && a.title == b.title && a.source == b.source
+        // A window and an event can share a title or an app.
+        .Window | .Event => a.action == b.action
+        // Another program can get its number.
+        .Process => a.source == b.source && a.title == b.title
+        .Project => a.note == b.note
+        .System if a.action is .Hear { .. } => a.action == b.action
+        _ => a.title == b.title && a.payload == b.payload
+    }
+}
+
+/// Put the selection on `item`. Returns false, and leaves the selection, when it is not in the list any more.
+fn select(mut s: State, item: ResultItem) -> bool {
+    let .Some(at) = (if item.kind is .Extended { matching_extension_row(s, item) } else { s.results.find_index(|r| same_item(r, item)) }) else { return false }
+    s.sel = at
+    true
+}
+
+/// Rebuild the list when what it is made of changed. The selection stays on its row, but at the top of the
+/// list it stays at the top, unless a menu is open for that row.
+pub fn rebuild_around(mut s: State) {
+    // What runs changes places by itself, and nobody should stop what just came to the top.
+    let held: Option<ResultItem> = if s.sel == 0u64 && !s.went && !s.menu.open && !(s.mode is .Processes | .Extension) { .None } else { s.results.get_cloned(s.sel) }
+    let seen = selection_in_view(s)
+    rebuild(mut s)
+    let .Some(item) = held else { return }
+    let there = select(mut s, item)
+    // It can have another number now.
+    if there { if s.menu.about.clone() is .Some(about) { if same_item(about, item) { s.menu.about = s.results.get_cloned(s.sel) } } }
+    // The menu of something that is gone goes too. A question stays when a shortcut can have asked it: it is about what
+    // the search leaves out.
+    if !there { if s.menu.about.clone() is .Some(about) { if !s.menu.asks || about.kind is .Process | .Timer { close_menu(mut s) } } }
+    if seen { reveal_selection(mut s) }
+}
+
+/// Show the user's command called `name`.
+pub fn show_command(mut s: State, name: str) {
+    update(mut s, .SetMode(.All))
+    update(mut s, .SetQuery(name.clone()))
+    if s.results.find_index(|r| r.key == "cmd:$name") is .Some(at) { s.sel = at }
+    reveal_selection(mut s)
+}
+
+/// Show the snippet called `name` among the others.
+pub fn show_snippet(mut s: State, name: str) {
+    update(mut s, .SetMode(.Snippets))
+    if s.results.find_index(|r| r.title == name) is .Some(at) { s.sel = at }
+    reveal_selection(mut s)
+}
+
+/// One row up or down, stopping at the ends, so that a held key never jumps to the other end.
+priv fn one_row(sel: u64, n: u64, delta: i64) -> u64 {
+    if delta < 0 { if sel == 0u64 { 0u64 } else { sel - 1u64 } } else if sel + 1u64 >= n { sel } else { sel + 1u64 }
+}
+
+/// The last row up or down that is no further from the selected one than the list is high.
+priv fn page_away(s: State, delta: i64) -> u64 {
+    let start = item_top(s, s.sel)
+    let room = LIST_H - foot_h(s) - cell_height(s, s.sel)
+    let at = s.sel
+    loop {
+        let next = if is_grid(s) { tile_below(s, at, delta) } else { one_row(at, s.results.len(), delta) }
+        if next == at || (at != s.sel && std.f32.abs(item_top(s, next) - start) > room) { return at }
+        at = next
+    }
+}
+
+/// Up or down by one row, in the open menu, the notes about a version or the list.
+priv fn move_by(mut s: State, delta: i64) {
+    let menu = s.menu.open
+    s.pointer = Pointer {}
+    if menu {
+        s.menu.sel = step(s.menu.sel, s.menu.items.len(), delta)
+        s.menu.typed = ""
+        return
+    }
+    if is_reading(s) {
+        log_move(mut s, log_step(delta))
+        return
+    }
+    if delta < 0 && recall(mut s) { return }
+    if s.results.len() == 0u64 { return }
+    s.went = true
+    s.sel = if is_grid(s) { tile_below(s, s.sel, delta) } else { one_row(s.sel, s.results.len(), delta) }
+    s.status = ""
+    reveal_selection(mut s)
+}
+
+/// Up or down by what the list shows at once.
+priv fn page_by(mut s: State, delta: i64) {
+    if s.menu.open { update(mut s, .Jump(delta)); return }
+    if is_reading(s) { log_move(mut s, if delta < 0 { -LIST_H + 2.0 * FOOTER_H } else { LIST_H - 2.0 * FOOTER_H }) }
+    if s.results.len() == 0u64 { return }
+    s.pointer = Pointer {}
+    s.went = true
+    s.sel = page_away(s, delta)
+    s.status = ""
+    reveal_selection(mut s)
+}
+
+/// To the first or the last row.
+priv fn jump(mut s: State, delta: i64) {
+    let menu = s.menu.open
+    if is_reading(s) && !menu { log_go(mut s, if delta < 0 { 0.0 } else { list_end(s) }) }
+    let n = if menu { s.menu.items.len() } else { s.results.len() }
+    if n == 0u64 { return }
+    let end = if delta < 0 { 0u64 } else { n - 1u64 }
+    s.pointer = Pointer {}
+    if menu {
+        s.menu.sel = end
+        s.menu.typed = ""
+        return
+    }
+    s.went = true
+    s.sel = end
+    s.status = ""
+    reveal_selection(mut s)
+}
+
+/// Cmd+Return.
+priv fn press_second(mut s: State) {
+    if !leave_menu(mut s) || hands_over(mut s) { return }
+    if is_reading(s) {
+        if extension_page(s) { return }
+        s.action = .Open("$RELEASES_URL/tag/v${log_version(s)}")
+        return
+    }
+    if !selection_in_view(s) {
+        reveal_selection(mut s)
+        return
+    }
+    if s.results.get_cloned(s.sel) is .Some(item) {
+        let act = second_action(s, item)
+        let used = item.kind is .Snippet | .Calculator | .Currency | .Emoji
+        if !(act is .None) { run_item(mut s, if used { item.key.clone() } else { "" }, act) }
+    }
+}
+
+/// Open the menu of the row at (`x`, `y`), in place of one that is open elsewhere.
+priv fn right_click(mut s: State, x: f32, y: f32) {
+    if s.menu.open {
+        let m = s.menu
+        if x >= m.x && x < m.x + menu_w(s) && y >= m.y && y < m.y + menu_height(m) { return }
+        close_menu(mut s)
+    }
+    if extension_page(s) { page_menu(mut s, .Some((x, y))); return }
+    if row_at(s, x, y) is .Some(i) {
+        s.sel = i
+        open_actions(mut s, .Some((x, y)))
+    }
+}
+
+/// Tab, or with `back` Shift and Tab.
+priv fn press_tab(mut s: State, back: bool) {
+    if s.menu.open {
+        // Tab goes through a menu as it does through the buttons of a question elsewhere.
+        update(mut s, .Move(if back { -1 } else { 1 }))
+        return
+    }
+    if tab_stays(mut s, back) { return }
+    if is_typing_line(s) {
+        // As in a shell, Tab fills in and leads nowhere else.
+        if completed_line(s) is .Some(line) {
+            s.query = "> $line"
+            s.views += 1
+            restart(mut s)
+        }
+        return
+    }
+    if is_walking(s) || walked_to(s, back) is .Some(_) {
+        if walked_to(s, back) is .Some(path) {
+            s.query = path
+            s.views += 1
+            restart(mut s)
+        } else if !back && s.sel == 0u64 && s.results.len() > 1u64 { update(mut s, .Move(1)) }
+        return
+    }
+    enter(mut s, if back { Mode.prev(s.mode) } else { Mode.next(s.mode) })
+    restart(mut s)
+}
+
+/// Leave a view for the one before, or for the search over everything.
+priv fn go_back(mut s: State) {
+    if s.menu.open {
+        // Backspace, with an empty search behind the menu: it takes back the letters typed for a row.
+        s.menu.typed = ""
+        return
+    }
+    // A command goes back to where it was typed, to be changed.
+    let typed = if is_showing(s) && s.showing.shell.typed { "> ${s.showing.shell.command}" } else { "" }
+    s.query = ""
+    if stepped_back(mut s) { return }
+    enter(mut s, .All)
+    if typed.len() > 0u64 {
+        s.query = typed
+        s.views += 1
+    }
+    restart(mut s)
+}
+
+/// One step back at a time: the menu, the text, the view, the palette.
+priv fn step_out(mut s: State) {
+    let menu = s.menu.open
+    // Quick Look shows nothing while the selection is on something else than a file.
+    let looking = s.look.peek && selected_file(s).len() > 0u64
+    if menu {
+        close_menu(mut s)
+        return
+    }
+    s.look.peek = false
+    if looking { return }
+    let tried = s.tried.clone()
+    if tried is .Some(t) {
+        // It was one example of many.
+        enter(mut s, .Examples)
+        s.query = t.query.clone()
+        restart_at(mut s, t.typed)
+        return
+    }
+    remember_search(mut s, false)
+    if s.query.len() > 0u64 { update(mut s, .SetQuery("")) } else if !is_inside(s) { s.want_hide = true } else {
+        update(mut s, .Back)
+        // Out of here, not back to change something.
+        if is_asking(s) { update(mut s, .SetQuery("")) }
+    }
+}
+
+/// Say what went wrong with what was started as `run`.
+priv fn tell_failure(mut s: State, run: u64, code: u64) {
+    let .Some(at) = s.runs.find_index(|r| r.run == run) else { return }
+    let name = s.runs[at].name.clone()
+    let text = match s.runs[at].doing {
+        .Opening => "$name did not open"
+        .BuiltIn => "“$name” failed${s.os.pick(". Check System Settings, Privacy & Security, Automation", ". This desktop may not offer it")}"
+        // It ends that way too when the user cancels it. What went wrong is only told in that app.
+        .Shortcut => "“$name” did not finish. Open it in Shortcuts to see why"
+        .Reading => NOT_READ.clone()
+        .Filing => "Could not finish with “$name”"
+        .Users | .Showing | .Copying | .Telling | .Lining => "“$name” failed with exit code $code"
+    }
+    s.runs.retain(|r| r.run != run)
+    complain(mut s, text)
+    s.notice = text
+}
+
+/// Apply one message to the palette state. This is pure: side effects are recorded in
+/// `state.action`, `state.want_hide`, `state.want_quit`, `state.need_reload`, `state.habits_dirty`,
+/// `state.changed`, `state.binding_edits` and `state.pane`.
+pub fn update(mut s: State, move msg: Msg) {
+    // What came after something that waits must not overtake it.
+    if s.later.len() > 0u64 || (s.unsure && msg is .Activate(_) | .ActivateSelected | .SecondAction | .OpenActions | .RightClick { .. } | .Pick(_)) {
+        s.later.push(move msg)
+        return
+    }
+    let menu = s.menu.open
+    match move msg {
+        .SetQuery(text) => {
+            if menu {
+                type_in_menu(mut s, text)
+                return
+            }
+            type_words(mut s, text)
+        }
+        .Mark { field, text, how } => mark(mut s.marked, field, text, how)
+        .Long { msg: what, cell } => take_long(mut s, what, cell)
+        .Move(delta) => move_by(mut s, delta),
+        .Page(delta) => page_by(mut s, delta),
+        .Jump(delta) => jump(mut s, delta),
+        .Side(delta) => {
+            if menu || s.results.len() == 0u64 { return }
+            s.pointer = Pointer {}
+            s.sel = one_row(s.sel, s.results.len(), delta)
+            s.status = ""
+            reveal_selection(mut s)
+        }
+        .Peek => {
+            if !leave_menu(mut s) { return }
+            reveal_selection(mut s)
+            s.look.peek = !s.look.peek && selected_file(s).len() > 0u64
+        }
+        .OpenViews => if menu { close_menu(mut s) } else { open_views(mut s) },
+        .OpenFilter => if menu { close_menu(mut s) } else { open_filter(mut s) },
+        .Openers { path, apps } => offer_openers(mut s, path, named_apps(apps))
+        // A click outside an open menu only closes it.
+        .Activate(i) => if menu {
+            close_menu(mut s)
+        } else if i < s.results.len() && !row_in_view(s, i) {
+            // Its number was pressed while it was scrolled away: show it first, like Return.
+            s.sel = i
+            reveal_selection(mut s)
+        } else {
+            activate_at(mut s, i)
+        }
+        .ActivateSelected => {
+            let at = s.menu.sel
+            if menu { pick(mut s, at) } else if !holds_return(mut s) { press_return(mut s) }
+        }
+        .SecondAction => press_second(mut s),
+        .OpenActions => if menu { close_menu(mut s) } else { open_actions(mut s, .None) },
+        .UseIn => if leave_menu(mut s) { use_in(mut s) },
+        .RightClick { x, y } => right_click(mut s, x, y),
+        .Miss => {},
+        .GetUpdate => s.action = .Open(RELEASES_URL),
+        .Visit(to) => s.action = .Open(to.clone()),
+        .ToPart(i) => log_to_part(mut s, i),
+        .Film(url) => s.log.press = url.clone(),
+        .Pick(i) => pick(mut s, i),
+        .CloseMenu => if !s.menu.fresh { close_menu(mut s) },
+        .ToggleFavorite => {
+            if !leave_menu(mut s) { return }
+            if s.results.get_cloned(s.sel) is .Some(item) { toggle_favorite(mut s, item) }
+        }
+        .Order(delta) => if leave_menu(mut s) { move_in_order(mut s, delta) },
+        .SetMode(m) => {
+            close_menu(mut s)
+            enter(mut s, m)
+            restart(mut s)
+        }
+        .CycleMode(back) => press_tab(mut s, back),
+        .Back => go_back(mut s),
+        .StopShown => {
+            if menu { close_menu(mut s) }
+            stop_shown(mut s)
+        }
+        .OpenSettings => {
+            close_menu(mut s)
+            s.action = .OpenSettings
+        }
+        .Pane(m) => {
+            if m is .FindSetting(_) | .Find(_) | .Touch(.TypeAlias { .. }) { s.marked = Marked {} }
+            // It may be about what is gone now.
+            if menu { close_menu(mut s) }
+            update_pane(mut s, move m)
+        }
+        .Setup(m) => update_setup(mut s, move m)
+        .Toggle => s.toggle = true,
+        .Hide => step_out(mut s),
+        .Quit => s.want_quit = true,
+        .Reload => {
+            close_menu(mut s)
+            s.need_reload = true
+        }
+        .ClipboardCaptured { text, from } => keep_clip(mut s, Clip { text, from }),
+        .StyledCaptured { text, from, style, bytes } => keep_clip(mut s, Clip { text, from, style, style_bytes: bytes }),
+        .PictureCaptured { image, from } => keep_clip(mut s, Clip { text: "Image ${image.w} × ${image.h}", from, image }),
+        .FilesCaptured { paths, from } => keep_clip(mut s, Clip { text: paths, files: true, from }),
+        .ClipboardMarked(stamp) => change_clips(mut s) { mut items => items.retain(|c| c.stamp != stamp) },
+        .CommandFailed { run, code } => tell_failure(mut s, run, code),
+    }
+}
+
+/// Change the clipboard history while its rows may be on screen: the selection stays on its text, so
+/// that Enter never acts on a row that just moved. A menu goes with the copy it was opened for.
+pub fn change_clips(mut s: State, change: |mut Vec<Clip>| -> ()) {
+    let shown = s.mode is .Clipboard
+    let held: Option<Clip> = if !shown || (s.sel == 0u64 && !s.went && !s.menu.open) { .None } else if s.results.get_view(s.sel) is .Some(r) { s.clipboard.get_cloned(r.source) } else { .None }
+    let seen = selection_in_view(s)
+    change(mut s.clipboard)
+    settle_pins(mut s.clipboard)
+    settle_sure(mut s)
+    if !shown { return }
+    rebuild(mut s)
+    let .Some(clip) = held else { return }
+    let at = s.results.find_index(|r| s.clipboard[r.source].same(clip))
+    if at is .Some(i) { s.sel = i }
+    if s.menu.about is .Some(_) { if at is .Some(i) { s.menu.about = s.results.get_cloned(i) } else { close_menu(mut s) } }
+    if seen { reveal_selection(mut s) }
+}
+
+/// Take a new app list. Nothing moves when it is the same as before.
+pub fn take_apps(mut s: State, move apps: Vec<AppEntry>) {
+    let same = apps.len() == s.apps.len()
+    for i in 0..apps.len() {
+        if !same { break }
+        same = apps[i].path == s.apps[i].path && apps[i].link == s.apps[i].link && apps[i].name == s.apps[i].name && apps[i].words == s.apps[i].words
+    }
+    if same { return }
+    s.apps = move apps
+    if (!s.pinyin.is_known() && needs_pinyin(s)) || (!s.romaji.is_known() && needs_romaji(s)) { s.want_tongue = true }
+    rebuild_around(mut s)
+    s.dirty = true
+}
+
+/// Take which apps run, by their bundle paths, whether Bloodcast may paste into the one it was opened over, and what
+/// it may do with windows.
+pub fn take_around(mut s: State, may_paste: bool, powers: u64, move running: Vec<str>) {
+    let can_paste = s.prefs.paste && may_paste
+    if can_paste != s.can_paste || powers != s.windows.powers || running != s.running {
+        s.can_paste = can_paste
+        s.windows.powers = powers
+        s.running = move running
+        rebuild_around(mut s)
+        s.dirty = true
+    }
+    go_on(mut s)
+}
+
+/// Do what waited for that answer.
+pub fn go_on(mut s: State) {
+    s.unsure = false
+    for msg in std.mem.take(mut s.later) {
+        update(mut s, msg.clone())
+        s.dirty = true
+    }
+}
+
+/// Clear the transient session state when the palette hides so the next summon starts fresh.
+pub fn reset_after_hide(mut s: State) {
+    remember_search(mut s, false)
+    note_given_up(mut s, s.query.clone(), "")
+    s.unsure = false
+    s.look.holds = false
+    s.later = []
+    s.query = ""
+    s.mode = .All
+    s.asking = Asking {}
+    s.tried = .None
+    leave_printed(mut s)
+    s.only = ""
+    s.emoji = EmojiBook {}
+    s.market.review = .None
+    s.extending = Extending { last: s.extending.last.clone() }
+    s.hand = Handing {}
+    s.offers = Offers {}
+    s.bookmarks = Bookmarks {}
+    if !(s.events.asked) { s.events = Events {} }
+    s.projects = Projects {}
+    s.notes = Notes {}
+    s.ssh = SshBook {}
+    s.meaning = Lookup {}
+    s.chance = Chance {}
+    s.machine = Machine {}
+    s.look = Look { unread: s.look.unread, slow: s.look.slow, no_reader: s.look.no_reader, peeked: s.look.peeked.clone() }
+    s.action = .None
+    s.toggle = false
+    close_menu(mut s)
+    restart(mut s)
+}

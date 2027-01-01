@@ -1,0 +1,81 @@
+/// Words that found the wrong thing. Someone types `music`, sees nothing to their liking, takes it back and opens Spotify by its
+/// name. From then on `music` finds Spotify, too. A trial: only `trial = learned` in settings.txt turns it on. Like the searches
+/// before, none of it reaches the disk.
+namespace bloodcast
+
+/// How long after a word was taken back what is opened still counts as what it meant, in seconds.
+priv const LEARNED_WITHIN: i64 = 20
+priv const MOST_LEARNED: u64 = 60
+priv const LONGEST_LEARNED: u64 = 40
+/// So many words may be taken back before one is found.
+priv const MOST_GIVEN_UP: u64 = 3
+/// Above the start of a name and below a whole one: whoever has an app called Music may mean that the next time.
+pub const LEARNED_SCORE: i64 = 960
+
+pub struct LearnedWord {
+    pub word: str
+    /// What it meant, as in `habits.tsv`.
+    pub key: str
+}
+
+pub struct Learned {
+    /// The words that were taken back since something was last opened, and when the last of them was.
+    pub given_up: Vec<str> = []
+    pub at: i64 = 0
+    /// What is typed now was of use. Taking it back says nothing.
+    pub served: bool = false
+    /// The newest is the first.
+    pub known: Vec<LearnedWord> = []
+}
+
+/// Whether `text` can stand for something: a few letters, and no sum, path, command or address.
+priv fn can_stand_for(text: str) -> bool {
+    if std.text.char_count(text) < 3u64 || text.len() > LONGEST_LEARNED { return false }
+    for c in text.chars() { if c < 128u32 && !(c == 32u32 || c == 39u32 || c == 45u32 || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)) { return false } }
+    true
+}
+
+/// Whether both begin with the same two letters. Then one is the other with a mistake put right or a word more, and says nothing new.
+priv fn begins_alike(a: str, b: str) -> bool {
+    let first = std.text.next_grapheme(a, 0u64)
+    let end = if first < a.len() { std.text.next_grapheme(a, first) } else { first }
+    find_ci(a[0u64..end].clone(), b, 0u64) == .Some(0u64)
+}
+
+/// The field goes from `before` to `after`. What gets shorter or is typed over was taken back.
+pub fn note_given_up(mut s: State, before: str, after: str) {
+    if !tries(s, "learned") || after.starts_with(before) || !(s.mode is .All) || is_busy(s) { return }
+    let served = s.learned.served
+    s.learned.served = false
+    let word = ready(before)
+    if served || !can_stand_for(word) { return }
+    if s.now - s.learned.at > LEARNED_WITHIN { s.learned.given_up = [] }
+    s.learned.at = s.now
+    // Letter by letter, only the whole word counts.
+    if s.learned.given_up.any(|w| w.starts_with(word)) { return }
+    s.learned.given_up.retain(|w| !begins_alike(w, word))
+    if s.learned.given_up.len() < MOST_GIVEN_UP { s.learned.given_up.push(word) }
+}
+
+/// `key` was opened with what is typed now. That is what the words before it meant.
+pub fn learn_words(mut s: State, key: str) {
+    s.learned.served = true
+    if s.learned.given_up.len() == 0u64 || !(s.mode is .All) { return }
+    let words = std.mem.take(mut s.learned.given_up)
+    let now = ready(s.query)
+    // From the empty search it is no answer to them. And only what the search finds by its name can be found by another one.
+    if key.len() == 0u64 || s.now - s.learned.at > LEARNED_WITHIN || !can_stand_for(now) || !targets(s, now).any(|r| r.key == key) { return }
+    for w in words {
+        if begins_alike(w, now) { continue }
+        let known: Vec<LearnedWord> = [LearnedWord { word: w.clone(), key: key.clone() }]
+        for m in s.learned.known { if m.word != w { known.push(LearnedWord { word: m.word.clone(), key: m.key.clone() }) } }
+        s.learned.known = known
+    }
+    s.learned.known.truncate(MOST_LEARNED)
+}
+
+/// The key of what `q` stands for, or `""`.
+pub fn learned_key(s: State, q: str) -> str {
+    for m in s.learned.known { if eq_ci(m.word, q) { return m.key.clone() } }
+    ""
+}

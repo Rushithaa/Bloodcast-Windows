@@ -1,0 +1,492 @@
+/// Questions typed in German, French, Spanish, Italian, Portuguese, Dutch and Japanese: Wecker um halb acht, 100 euros en dollars, svuota il cestino, onryou wo ageru.
+/// Each becomes the English one that Bloodcast answers, and only when all of it is understood. What a language says is one text,
+/// such as `GERMAN`: the names of its days, units and places, and sentences with `{gaps}` behind the English ones they stand for.
+namespace bloodcast
+
+/// A part of a sentence.
+priv enum SentencePart {
+    /// One of these comes next.
+    Words(Vec<str>)
+    /// One of these may.
+    Maybe(Vec<str>)
+    /// What is read here, and what the English one calls it.
+    Gap(str, str)
+}
+
+priv struct Sentence {
+    english: str
+    parts: Vec<SentencePart>
+}
+
+/// A language that questions are asked in.
+pub struct Speech {
+    pub code: str = ""
+    /// By their name: the entries of a list, each as `english=said,said`, with `|` between them.
+    lists: Map<str, str> = Map.new<str, str>()
+    roles: Map<str, Vec<str>> = Map.new<str, Vec<str>>()
+    sentences: Vec<Sentence> = []
+    /// What stands within a sum.
+    sums: Vec<Sentence> = []
+    /// The words of its own.
+    words: Map<str, bool> = Map.new<str, bool>()
+}
+
+/// `text` as it is compared: without marks, also where they are typed as in `fuer`, and apart at hyphens and apostrophes.
+priv fn bare_words(text: str, code: str) -> str {
+    if text == "-" { return "-" }
+    let t = ""
+    let parts = lower_word(plain(text).replace("'", " ")).split("-")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        // The hyphen in -40 and 20-30 is a sign.
+        let sign = part.len() > 0u64 && is_digit(part.byte(0u64)) && !(t.len() > 0u64 && is_letter(t.byte(t.len() - 1u64)))
+        t.push(if i == 0u64 { part } else if sign { "-$part" } else { " $part" })
+    }
+    if code == "de" { t.replace("ß", "ss").replace("ae", "a").replace("oe", "o").replace("ue", "u") } else { t.replace("œ", "oe") }
+}
+
+/// Note the words of at least `shortest` letters in `text`, and the à that is typed as a.
+priv fn Speech.note_words(mut s: Speech, text: str, shortest: u64) {
+    for word in text.split(" ") { if (word.len() >= shortest || word == "a") && is_letter(word.byte(0u64)) && !has_digit(word) { s.words.insert(word.clone(), true) } }
+}
+
+/// The language that `text` describes.
+pub fn speech_of(code: str, text: str) -> Speech {
+    let s = Speech { code: code.clone() }
+    let list = ""
+    let all = "$text\n[numbers]\n${counted_words(code)}"
+    for line in all.split("\n") {
+        if line.starts_with("[") {
+            list = line[1u64..line.len() - 1u64].clone()
+            continue
+        }
+        let mid = line.find(" = ") ?? continue
+        let english = line[0u64..mid].clone()
+        let after = line[mid + 3u64..].clone()
+        if list == "sentences" || list == "sums" {
+            for one in after.split(" | ") {
+                let sentence = Sentence { english: english.clone(), parts: s.parts_of(one) }
+                for p in sentence.parts {
+                    match p {
+                        .Words(all) | .Maybe(all) => for w in all { s.note_words(w, 2u64) }
+                        _ => {}
+                    }
+                }
+                if list == "sums" { s.sums.push(sentence) } else { s.sentences.push(sentence) }
+            }
+            continue
+        }
+        if list == "examples" { continue }
+        let before = s.list(list)
+        let said: Vec<str> = [bare_words(w, code).trim() for w in after.split(", ")]
+        if list == "roles" {
+            for w in said { s.note_words(w, 2u64) }
+            s.roles.insert(english, said)
+            continue
+        }
+        let shortest = if list == "units" || list == "money" { 3u64 } else { 2u64 }
+        for w in after.split(", ") { s.note_words(bare_words(w, code), shortest) }
+        s.lists.insert(list.clone(), "$before${if before.len() > 0u64 { "|" } else { "" }}$english=${std.text.join(said, ",")}")
+    }
+    s
+}
+
+pub fn Speech.list(s: Speech, name: str) -> str { s.lists.get(name) ?? "" }
+
+/// All that is said for `role`, one of the words that hold a sentence together.
+pub fn Speech.role(s: Speech, role: str) -> Vec<str> {
+    s.roles.get(role) ?? []
+}
+
+/// `a/b` is one of them, `(a/b)` may be left out, `@open` is all that is said for `open`, and `{day}` is read.
+priv fn Speech.parts_of(s: Speech, sentence: str) -> Vec<SentencePart> {
+    let out: Vec<SentencePart> = []
+    for part in sentence.trim().split(" ") {
+        if part.len() == 0u64 { continue }
+        if part.starts_with("{") {
+            let name = part[1u64..part.len() - 1u64].clone()
+            out.push(.Gap(without_end(name, "2"), if name == "alarmed" { "{when}" } else { "{$name}" }))
+            continue
+        }
+        let maybe = part.starts_with("(")
+        let bare = if maybe { part[1u64..part.len() - 1u64].clone() } else { part.clone() }
+        let words: Vec<str> = []
+        for w in bare.split("/") { if w.starts_with("@") { for one in s.role(w[1u64..].clone()) { words.push(one.clone()) } } else { words.push(bare_words(w.replace("_", " "), s.code).trim()) } }
+        words.sort_by { a, b => if a.len() > b.len() { .Less } else if a.len() < b.len() { .Greater } else { .Equal } }
+        out.push(if maybe { .Maybe(words) } else { .Words(words) })
+    }
+    out
+}
+
+/// A question on its way through the sentences of a language.
+pub struct Spoken {
+    /// Its words as they are compared, and the place of the next one.
+    words: Vec<str>
+    /// As typed.
+    own: Vec<str>
+    /// What stood between each and the one before it.
+    between: Vec<str>
+    at: u64 = 0
+    /// More may follow, as within a sum.
+    open: bool = false
+}
+
+@derive(Copy, Eq)
+priv enum Letter {
+    Digit
+    Letter
+    /// It belongs to a number and is no part of it: %, €.
+    Sign
+    Other
+}
+
+priv fn letter_of(c: u32) -> Letter {
+    if c >= 48u32 && c <= 57u32 { return .Digit }
+    if c == 37u32 || c == 36u32 || c == 163u32 || c == 165u32 || c == 176u32 || c == 0x20ACu32 { return .Sign }
+    if c >= 128u32 || (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32) { .Letter } else { .Other }
+}
+
+/// `typed` apart at spaces, hyphens and apostrophes, and between a number and what follows it: 10-Minuten-Timer, d'eau, 7h30, 6u30, 5€.
+pub fn spoken_of(typed: str, code: str) -> Spoken {
+    let said = typed.replace("’", "'").replace("¿", "").replace("¡", "").trim()
+    while said.ends_with("?") || said.ends_with(".") || said.ends_with("!") { said = said[0u64..said.len() - 1u64].trim() }
+    let q = Spoken { words: [], own: [], between: [] }
+    let chars: Vec<u32> = []
+    for c in said.chars() {
+        let one: u32 = c
+        chars.push(one)
+    }
+    let word = ""
+    let gap = ""
+    let last: Letter = .Other
+    let quoted = false
+    for i in 0..chars.len() {
+        let c = chars[i]
+        let kind = letter_of(c)
+        let hyphen = c == 45u32 && last != .Other && i + 1u64 < chars.len() && letter_of(chars[i + 1u64]) == .Letter
+        let apart = quoted || (last == .Digit && (kind == .Letter || kind == .Sign) && !word.starts_with("#")) || (last == .Sign && kind == .Digit) || (kind == .Digit && (word == "h" || (word == "u" && q.words.len() > 0u64)) && gap.len() == 0u64)
+        if (c == 32u32 || hyphen || apart) && word.len() > 0u64 {
+            q.push(word, gap, code)
+            word = ""
+            gap = ""
+        }
+        quoted = false
+        if c == 32u32 || hyphen {
+            gap = if hyphen { "-" } else { " " }
+            last = .Other
+            continue
+        }
+        std.text.push_scalar(mut word, c)
+        quoted = c == 39u32
+        last = kind
+    }
+    if word.len() > 0u64 { q.push(word, gap, code) }
+    q
+}
+
+priv fn Spoken.push(mut q: Spoken, word: str, gap: str, code: str) {
+    let bare = bare_words(word, code).trim()
+    if bare.len() > 1u64 && !is_digit(bare.byte(0u64)) { bare = without_end(without_end(bare, ","), ":") }
+    q.words.push(bare)
+    q.own.push(word.clone())
+    q.between.push(gap.clone())
+}
+
+pub fn Spoken.next(q: Spoken, ahead: u64) -> str { if q.at + ahead < q.words.len() { q.words[q.at + ahead].clone() } else { "" } }
+pub fn Spoken.done(q: Spoken) -> bool { q.at >= q.words.len() }
+pub fn Spoken.text(q: Spoken, from: u64, to: u64) -> str { joined_words(q.words, from, to) }
+
+/// The words from `from` up to `to` as they were typed.
+pub fn Spoken.typed(q: Spoken, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to {
+        if i > from { out.push(q.between[i]) }
+        out.push(q.own[i])
+    }
+    without_end(out, ",")
+}
+
+pub fn Spoken.takes_words(mut q: Spoken, phrase: str) -> bool {
+    let n: u64 = 0
+    for part in phrase.split(" ") {
+        if q.next(n) != part { return false }
+        n += 1
+    }
+    q.at += n
+    true
+}
+
+/// Go past the longest of what is said for `role`.
+pub fn Spoken.takes(mut q: Spoken, s: Speech, role: str) -> bool {
+    let start = q.at
+    let best = start
+    for p in s.role(role) {
+        if q.takes_words(p) && q.at > best { best = q.at }
+        q.at = start
+    }
+    q.at = best
+    best > start
+}
+
+/// Go past the longest name that comes next and is in `list`.
+pub fn Spoken.named(mut q: Spoken, s: Speech, list: str) -> Option<str> {
+    let all = s.list(list)
+    for ahead in 0..6u64 {
+        let end = q.at + 6u64 - ahead
+        if end > q.words.len() { continue }
+        if english_of(all, q.text(q.at, end)) is .Some(to) {
+            q.at = end
+            return .Some(to)
+        }
+    }
+    .None
+}
+
+/// What the words up to `end` are, where that is known by nothing but their end.
+priv fn Spoken.stretch(q: Spoken, s: Speech, kind: str, end: u64) -> Option<str> {
+    let said = q.text(q.at, end)
+    match kind {
+        "*" => .Some(q.typed(q.at, end))
+        "name" => if english_of(s.list("names"), said) is .Some(to) { .Some(to) } else {
+            let words = said.split(" ")
+            let last = words[words.len() - 1u64]
+            if s.role("common").contains(last) || s.role("the").contains(last) { .None } else { .Some(q.typed(q.at, end)) }
+        }
+        "place" => if english_of(s.list("places"), said) is .Some(to) { .Some(to) } else if find_place(said, false) is .Some(_) { .Some(q.typed(q.at, end)) } else { .None }
+        "site" => if SITES.any(|w| among(said, w.0)) { .Some(said) } else { .None }
+        _ => english_of(s.list(kind), said)
+    }
+}
+
+/// Read what `kind` names from here on, or `None` when it is known by its end only.
+priv fn Spoken.reads(mut q: Spoken, s: Speech, kind: str) -> Option<Option<str>> {
+    .Some(match kind {
+        "n" => q.number(s)
+        "amount" => q.amount(s)
+        "measure" => q.measure(s)
+        "share" => q.share(s)
+        "span" => q.span(s)
+        "day" => q.day(s)
+        "date" => q.date(s)
+        "clock" => q.clock(s, false).map { move c => "at $c" }
+        "hour" => q.hour_of_day(s)
+        "coming" => q.clock(s, true)
+        "when" => q.when(s, false)
+        "alarmed" => q.when(s, true)
+        "year" => q.year(s)
+        _ => return .None
+    })
+}
+
+/// Whether the words from here on are `parts` from `i` on. What stood in the gaps is in `got` then.
+priv fn Spoken.fits(mut q: Spoken, s: Speech, parts: Vec<SentencePart>, i: u64, mut got: Vec<(str, str)>) -> bool {
+    if i == parts.len() { return q.open || q.done() }
+    let start = q.at
+    match parts[i] {
+        .Words(all) | .Maybe(all) => {
+            for w in all {
+                if q.takes_words(w) && q.fits(s, parts, i + 1u64, mut got) { return true }
+                q.at = start
+            }
+            parts[i] is .Maybe(_) && q.fits(s, parts, i + 1u64, mut got)
+        }
+        .Gap(kind, name) => {
+            let known = got.len()
+            if q.reads(s, kind) is .Some(read) {
+                if read is .Some(value) {
+                    got.push((name.clone(), value))
+                    if q.fits(s, parts, i + 1u64, mut got) { return true }
+                    got.truncate(known)
+                }
+                q.at = start
+                return false
+            }
+            if kind == "*" && known > 0u64 && among(got[known - 1u64].0, "{when}|{span}|{clock}|{day}") && q.goes_on(s) { return false }
+            for end in start + 1u64..q.words.len() + 1u64 {
+                q.at = start
+                let .Some(value) = q.stretch(s, kind, end) else { continue }
+                got.push((name.clone(), value))
+                q.at = end
+                if q.fits(s, parts, i + 1u64, mut got) { return true }
+                got.truncate(known)
+            }
+            q.at = start
+            false
+        }
+    }
+}
+
+/// What comes next goes on with a length or a time that was not read, so it is no name.
+priv fn Spoken.goes_on(q: Spoken, s: Speech) -> bool {
+    let next = q.next(0u64)
+    next.len() > 0u64 && (is_digit(next.byte(0u64)) || s.role("unread").contains(next) || (s.role("at").contains(next) && has_digit(q.next(1u64))))
+}
+
+/// The English of the first of `sentences` that the words from here on are.
+pub fn Spoken.told(mut q: Spoken, s: Speech, sentences: Vec<Sentence>) -> Option<str> {
+    let start = q.at
+    for one in sentences {
+        // Most fail by a word that must be there, and a gap takes long to read.
+        if one.parts.any(|p| if p is .Words(all) { !all.any(|w| q.words.contains(w[0u64..phrase_end(w, 0u64, 32u8)])) } else { false }) { continue }
+        q.at = start
+        let got: Vec<(str, str)> = []
+        if !q.fits(s, one.parts, 0u64, mut got) { continue }
+        let out = one.english.clone()
+        for (name, value) in got { if find_ci(name, out, 0u64) is .Some(at) { out = "${out[0u64..at]}$value${out[at + name.len()..]}" } }
+        return .Some(out.trim())
+    }
+    q.at = start
+    .None
+}
+
+/// Whether `q` holds a word of the language of `s`.
+priv fn spoken_in(s: Speech, q: Spoken) -> bool {
+    for word in q.words { if s.words.lookup_str(word) ?? false { return true } }
+    false
+}
+
+/// The English that `typed` asks in the language `s`, or `None` when it is not in it or not understood.
+pub fn asked_in_speech(s: Speech, typed: str) -> Option<str> {
+    if typed.len() > 200u64 { return .None }
+    let q = spoken_of(typed, s.code)
+    while q.words.len() > 1u64 && s.role("please").contains(q.words[q.words.len() - 1u64]) {
+        q.words.truncate(q.words.len() - 1u64)
+        q.own.truncate(q.words.len())
+    }
+    let n = q.words.len()
+    if n == 0u64 || !spoken_in(s, q) { return .None }
+    let all = q.text(0u64, n)
+    for list in ["whole", "actions", "names", "spots"] { if english_of(s.list(list), all) is .Some(to) { return .Some(to) } }
+    if q.told(s, s.sentences) is .Some(to) { return .Some(to) }
+    if q.sum(s) is .Some(to) { return .Some(to) }
+    english_of(s.list("emoji"), all).map { move to => "emoji $to" }
+}
+
+/// What stands before the `=` of the first entry in `list` that begins with `word`.
+priv fn entry_begun(list: str, word: str) -> Option<str> {
+    let from: u64 = 0
+    while find_ci(word, list, from) is .Some(at) {
+        from = at + 1u64
+        if at == 0u64 || (list.byte(at - 1u64) != 61u8 && list.byte(at - 1u64) != 44u8) { continue }
+        let end = at
+        while end < list.len() && list.byte(end) != 44u8 && list.byte(end) != 124u8 { end += 1 }
+        return english_of(list, list[at..end])
+    }
+    .None
+}
+
+/// The name of an app, a page or an action that begins with what is typed so far: rechn, réglag.
+priv fn begun_in(s: Speech, typed: str) -> Option<str> {
+    let word = bare_words(typed, s.code).trim()
+    if word.len() < 3u64 { return .None }
+    for list in ["names", "actions"] { if entry_begun(s.list(list), word) is .Some(to) { return .Some(to) } }
+    .None
+}
+
+/// What is a word in English too, and more often meant as one by somebody who has Bloodcast in English.
+priv const ENGLISH_TOO: str = "maine|paste|note|notes|data|date|mut|mute|mai|mayo|restart|sleep|pause|son|main|mode|sale|once|fire|den|rat|hell|kind|gift|bald|tag|rose|pan|red|sol|sin|real|pie|actual|image|images|photo|photos|film|films|message|messages|contact|contacts|document|documents|notification|notifications|plans|centre|center|restore|silence|home|maison|hand|wind|art|die|links|hut|lied|color|total|doctor|animal|hotel|radio|chat|train|attention|content|triste|dé|de|bourse|aide|station"
+
+/// Whether the English reading of `typed` comes first for somebody who has Bloodcast in English and reads another language too.
+priv fn is_english(typed: str, m: Moment) -> bool {
+    if among(lower_word(typed), ENGLISH_TOO) { return true }
+    let words = said_words(typed)
+    if words.len() > 1u64 && [DO_WORDS, QUIT_WORDS, HIDE_WORDS, RESTART_WORDS].any(|w| led_by(words, 0u64, w) > 0u64) { return true }
+    if answer(typed, m) is .Some(_) || asked_money(typed) is .Some(_) { return true }
+    for part in typed.split(",") { if asked_money(part.trim()) is .Some(_) { return true } }
+    false
+}
+
+/// The languages other than English and Chinese that questions can be asked in.
+priv const SPEECHES: str = "ro|de|fr|es|it|pt|nl|ja"
+
+priv fn bare_code(code: str) -> str { code.replace("_", "-").replace(".", "-").split("-")[0u64].clone() }
+
+/// Those of them among `system`, the languages that the system is set to.
+pub fn also_spoken(system: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in system.split(" ") {
+        let code = bare_code(l)
+        if among(code, SPEECHES) && !out.contains(code) { out.push(code) }
+    }
+    out
+}
+
+priv fn speech_text(code: str) -> str {
+    match code {
+        "de" => GERMAN
+        "fr" => FRENCH
+        "es" => SPANISH
+        "it" => ITALIAN
+        "pt" => PORTUGUESE
+        "nl" => DUTCH
+        "ja" => JAPANESE
+        _ => ""
+    }
+}
+
+/// How the example of a question is asked in the language of `home`, or as it is where only the English is understood.
+pub fn own_example(typed: str, home: str) -> str {
+    if chinese_example(typed, home) is .Some(to) { return to }
+    let all = speech_text(bare_code(home))
+    let from = find_ci("[examples]", all, 0u64) ?? return typed.clone()
+    let at = find_ci("\n$typed = ", all, from) ?? return typed.clone()
+    let start = at + typed.len() + 4u64
+    all[start..find_ci("\n", all, start) ?? all.len()].clone()
+}
+
+/// Get what is known of the languages that questions may be asked in, once the first one is.
+pub fn learn_speeches(mut s: State) {
+    let codes = also_spoken(s.tongue.code)
+    for c in s.tongue.also { if !codes.contains(c) { codes.push(c.clone()) } }
+    if s.tongue.speeches.len() == codes.len() { return }
+    s.tongue.speeches = [speech_of(c, speech_text(c)) for c in codes]
+}
+
+/// How many words of `typed` still stand in `to`: the fewer, the better a language understood it.
+priv fn leftovers(typed: str, to: str) -> u64 {
+    let out = plain(to).split(" ")
+    let n: u64 = 0
+    for w in plain(typed).split(" ") { if w.len() > 1u64 && out.contains(w) { n += 1 } }
+    n
+}
+
+/// `typed` for all that answers questions: the English of one in another language, or itself.
+pub fn as_asked(s: State, typed: str) -> str {
+    let m = moment_of(s)
+    if in_plain_digits(typed) is .Some(to) { return to }
+    // 1½ Stunden. A name with such a number stays as typed where that is understood.
+    let ways: Vec<str> = [typed.clone()]
+    let mixed = mixed_aloud(typed)
+    // 3½ alone is no 3.5, a day in Romanian.
+    let worded = letters_in(mixed) % (1u64 << 26u64) > 0u64
+    if mixed != typed && worded { ways.push(mixed) }
+    for way in ways { if asked_in_chinese(way, s.tongue.code, local_day(m)) is .Some(to) { return to } }
+    let own = bare_code(s.tongue.code)
+    let best = typed.clone()
+    let least: u64 = 1000
+    for speech in s.tongue.speeches {
+        if speech.code != own && is_english(typed, m) { return typed.clone() }
+        for way in ways {
+            let got = if speech.code == "ro" { asked_in_romanian(way, "ro") } else { asked_in_speech(speech, way) }
+            if got is .Some(to) {
+                let left = leftovers(typed, to)
+                if left == 0u64 { return to }
+                if left < least {
+                    best = to.clone()
+                    least = left
+                }
+            }
+        }
+    }
+    best
+}
+
+/// The name of an app, a page or an action that begins in one of the languages with what is typed so far: hart, descar, rechn.
+pub fn begun_in_speech(s: State, typed: str) -> Option<str> {
+    if typed.len() < 3u64 { return .None }
+    for speech in s.tongue.speeches {
+        let got = if speech.code == "ro" { begun_in_romanian(plain(typed)) } else { begun_in(speech, typed) }
+        if got is .Some(_) { return got }
+    }
+    .None
+}

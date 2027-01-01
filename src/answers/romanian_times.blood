@@ -1,0 +1,347 @@
+/// Timers, alarms and reminders in Romanian: cronometru 10 minute, alarmă la 8 fără un sfert, amintește-mi luni la 9 să sun.
+namespace bloodcast
+
+/// What a question says about when something is, each in English or `""`.
+pub struct SaidTime {
+    day: str = ""
+    clock: str = ""
+    /// `am`, `pm`, `day` or `night`.
+    half: str = ""
+    again: str = ""
+    after: str = ""
+    /// An hour may stand alone, as behind `alarma`.
+    bare: bool = false
+}
+
+/// What comes next goes on with a length or a time that was not read, so it is no name.
+priv const RO_GOES_ON: str = "fara|si|jumate|jumatate|sfert|pana|noaptea|zilnic|fiecare|weekend"
+
+pub fn Romanian.goes_on(r: Romanian) -> bool {
+    let next = r.next(0u64)
+    if next.len() == 0u64 { return false }
+    among(next, RO_GOES_ON) || is_digit(next.byte(0u64)) || english_of(RO_WEEKDAYS, next) is .Some(_) || english_of(RO_DAYS, next) is .Some(_) || (next == "la" && has_digit(r.next(1u64))) || (next == "de" && english_of(RO_WEEKDAYS, r.next(1u64)) is .Some(_))
+}
+
+priv fn half_of(unit: str) -> str {
+    match unit {
+        "minutes" => "30 seconds"
+        "hours" => "30 minutes"
+        "days" => "12 hours"
+        _ => ""
+    }
+}
+
+/// Read a length of time: 10 minute, o oră și jumătate, trei sferturi de oră, 1h30.
+pub fn Romanian.span(mut r: Romanian) -> Option<str> {
+    if r.takes("jumatate de ora|o jumatate de ora|jumate de ora|o jumate de ora") { return .Some("30 minutes") }
+    if r.takes("un sfert de ora|sfert de ora") { return .Some("15 minutes") }
+    if r.takes("trei sferturi de ora") { return .Some("45 minutes") }
+    let out: Vec<str> = []
+    let last = ""
+    loop {
+        let start = r.at
+        if last.len() > 0u64 {
+            let half = half_of(last)
+            if half.len() > 0u64 && r.takes("si jumatate|si jumate|jumatate|jumate") {
+                out.push(half)
+                break
+            }
+            if last == "hours" && r.takes("si un sfert|si sfert|un sfert") {
+                out.push("15 minutes")
+                break
+            }
+            if last == "hours" && r.takes("si trei sferturi|trei sferturi") {
+                out.push("45 minutes")
+                break
+            }
+            let _ = r.takes("si")
+        } else if among(r.next(0u64), "ora|minut") && among(r.next(1u64), "si|jumatate|jumate") {
+            // Oră și jumătate
+            last = english_of(RO_SPANS, r.next(0u64)) ?? ""
+            out.push("1 $last")
+            r.at += 1
+            continue
+        }
+        // 10min, 1h, 1h30
+        let word = r.next(0u64)
+        let end: u64 = 0
+        while end < word.len() && is_digit(word.byte(end)) { end += 1 }
+        if end > 0u64 && end < word.len() {
+            if english_of(RO_SPANS, word[end..]) is .Some(of) {
+                last = of.clone()
+                out.push("${word[0u64..end]} $of")
+                r.at += 1
+                continue
+            }
+            if word.byte(end) == 104u8 {
+                let tail = word[end + 1u64..]
+                if all_digits(tail) && tail.len() <= 2u64 {
+                    out.push("${word[0u64..end]} hours $tail minutes")
+                    r.at += 1
+                    break
+                }
+            }
+        }
+        if r.number() is .Some(much) {
+            let _ = r.takes("de")
+            if english_of(RO_SPANS, r.next(0u64)) is .Some(of) {
+                last = of.clone()
+                out.push("$much $of")
+                r.at += 1
+                if last == "days" && r.takes("lucratoare") {
+                    out = ["$much business days"]
+                    break
+                }
+                continue
+            }
+        }
+        r.at = start
+        break
+    }
+    if out.len() == 0u64 { .None } else { .Some(std.text.join(out, " ")) }
+}
+
+/// Read 7, 7:30 or 7.30 as an hour and its minutes, which are `""` when none are said.
+pub fn Romanian.hour(mut r: Romanian) -> Option<(str, str)> {
+    let start = r.at
+    let word = r.next(0u64).replace(".", ":")
+    if word.contains(":") {
+        let parts = word.split(":")
+        if parts.len() != 2u64 || parts[0].len() == 0u64 || parts[0].len() > 2u64 || parts[1].len() != 2u64 || !all_digits(parts[0]) || !all_digits(parts[1]) || (plain_number(parts[0]) ?? 99) > 24 || (plain_number(parts[1]) ?? 99) > 59 { return .None }
+        r.at += 1
+        return .Some((parts[0].clone(), parts[1].clone()))
+    }
+    let hour = r.number()?
+    if (plain_number(hour) ?? 99) <= 24 && hour.len() <= 2u64 { return .Some((hour, "")) }
+    r.at = start
+    .None
+}
+
+/// Read a time of day: la 9, ora 7:30, la 8 fără un sfert, la 5 și 10. A number alone is one only when `bare`.
+pub fn Romanian.clock(mut r: Romanian, bare: bool) -> Option<str> {
+    if r.takes("la miezul noptii|miezul noptii") { return .Some("12am") }
+    if r.takes("la pranz|la amiaza") { return .Some("12pm") }
+    let start = r.at
+    let led = r.takes("pentru ora|la ora|pe la|la|ora|pentru")
+    let colon = r.next(0u64).contains(":")
+    let read: Option<(str, str)> = if led || bare || colon { r.hour() } else { .None }
+    let .Some((hour, minutes)) = read else {
+        r.at = start
+        return .None
+    }
+    let said = r.at
+    if minutes.len() == 0u64 && english_of(RO_SPANS, r.next(0u64)) is .None {
+        let less = if r.takes("fara un sfert|fara sfert") { 15 } else if r.takes("fara") { plain_number(r.number() ?? "") ?? 0 } else { 0 }
+        if less > 0 && less < 60 {
+            let before = (plain_number(hour) ?? 0) - 1
+            hour = if before > 0 { "$before" } else if before == 0 { "12" } else { "23" }
+            minutes = "${60 - less}"
+        } else if r.takes("si jumatate|si jumate|jumatate|jumate") { minutes = "30" } else if r.takes("si un sfert|si sfert") { minutes = "15" } else if r.takes("si trei sferturi") { minutes = "45" } else if r.takes("si") {
+            let more = plain_number(r.number() ?? "") ?? 0
+            if more >= 5 && more < 60 { minutes = two(more) }
+        }
+        if minutes.len() == 0u64 { r.at = said } else { let _ = r.takes("de minute|minute") }
+    }
+    let _ = r.takes("fix")
+    .Some(if minutes.len() == 0u64 { hour } else { "$hour:$minutes" })
+}
+
+/// Read the days on which something comes again: în fiecare luni și joi, lunea, de luni până vineri, luni-vineri.
+pub fn Romanian.repeat(mut r: Romanian) -> Option<str> {
+    if r.takes("zilnic|zilnica|in fiecare zi|fiecare zi") { return .Some("every day") }
+    if r.takes("in zilele lucratoare|in timpul saptamanii|in cursul saptamanii|in zilele de lucru") { return .Some("weekdays") }
+    if r.takes("in fiecare weekend|fiecare weekend|in weekend|in weekenduri|in weekend-uri|la sfarsit de saptamana|la sfarsitul saptamanii") { return .Some("weekends") }
+    if r.takes("in fiecare dimineata") { return .Some("every morning") }
+    if r.takes("in fiecare seara") { return .Some("every evening") }
+    let start = r.at
+    let pair = r.next(0u64).split("-")
+    if pair.len() == 2u64 { if english_of(RO_WEEKDAYS, pair[0]) is .Some(from) { if english_of(RO_WEEKDAYS, pair[1]) is .Some(to) {
+        r.at += 1
+        return .Some("every $from to $to")
+    } } }
+    let each = r.takes("in fiecare|fiecare")
+    let _ = r.takes("de|pe")
+    let days: Vec<str> = []
+    let sure = each
+    let end = r.at
+    while english_of(RO_WEEKDAYS, r.next(0u64)) is .Some(day) {
+        sure = sure || among(r.next(0u64), RO_EACH_WEEK)
+        r.at += 1
+        end = r.at
+        if days.len() == 0u64 && r.takes("viitoare|urmatoare|trecuta|asta|aceasta") { break }
+        days.push(day.clone())
+        if days.len() == 1u64 && r.takes("pana|pana la|-") {
+            let _ = r.takes("la")
+            if english_of(RO_WEEKDAYS, r.next(0u64)) is .Some(to) {
+                r.at += 1
+                return .Some("every $day to $to")
+            }
+        }
+        let _ = r.takes("si")
+    }
+    if days.len() > 1u64 || (days.len() == 1u64 && sure) {
+        r.at = end
+        return .Some("every ${std.text.join(days, " and ")}")
+    }
+    r.at = start
+    .None
+}
+
+/// Read the parts of a time that are not there yet, in any order: mâine la 9, luni dimineață la 8:30, peste 10 minute.
+pub fn Romanian.fill(mut r: Romanian, mut t: SaidTime) -> bool {
+    let from = r.at
+    if t.day.len() + t.clock.len() + t.again.len() == 0u64 {
+        if r.takes("in|peste|dupa") { if r.span() is .Some(s) {
+            t.after = s
+            return true
+        } }
+        r.at = from
+    }
+    while !r.done() {
+        if t.again.len() == 0u64 { if r.repeat() is .Some(again) {
+            t.again = again
+            continue
+        } }
+        if t.day.len() == 0u64 && r.takes("diseara|deseara|in seara asta|in aceasta seara") {
+            t.day = "today"
+            t.half = "pm"
+            continue
+        }
+        if t.day.len() == 0u64 && r.takes("la noapte|noaptea asta") {
+            t.day = "tonight"
+            t.half = "night"
+            continue
+        }
+        if t.half.len() == 0u64 {
+            if r.takes("dimineata|de dimineata") { t.half = "am" } else if r.takes("seara|dupa-amiaza|dupa-masa") { t.half = "pm" } else if r.takes("noaptea") { t.half = "night" } else if r.takes("ziua") { t.half = "day" }
+            if t.half.len() > 0u64 { continue }
+        }
+        if t.clock.len() == 0u64 { if r.clock(t.bare) is .Some(clock) {
+            t.clock = clock
+            continue
+        } }
+        if t.day.len() == 0u64 {
+            let start = r.at
+            let _ = r.takes("pe|pentru|de")
+            if r.day(true) is .Some(day) {
+                t.day = day
+                continue
+            }
+            r.at = start
+        }
+        break
+    }
+    r.at > from
+}
+
+/// `9` in the evening is `9pm`, and 12 at night is midnight.
+priv fn with_half(clock: str, half: str) -> str {
+    let hour = plain_number(clock.split(":")[0]) ?? 99
+    // 17 seara has said it already.
+    if half.len() == 0u64 || clock.ends_with("m") || hour > 12 || hour == 0 { return clock.clone() }
+    let late = match half {
+        "am" => false
+        "pm" => hour < 12
+        "day" => hour == 12 || hour < 7
+        _ => hour > 6 && hour < 12
+    }
+    "$clock${if late { "pm" } else { "am" }}"
+}
+
+pub fn SaidTime.english(t: SaidTime) -> str {
+    if t.after.len() > 0u64 { return "in ${t.after}" }
+    let day = t.day.clone()
+    let clock = with_half(t.clock, t.half)
+    if day == "tonight" && clock.len() > 0u64 { day = if clock.ends_with("am") { "" } else { "today" } }
+    if clock.len() == 0u64 && t.half.len() > 0u64 && day != "tonight" { clock = if t.half == "am" { "9am" } else if t.half == "day" { "12pm" } else if t.half == "pm" { "6pm" } else { "9pm" } }
+    std.text.join([p.clone() for p in [day, if clock.len() > 0u64 { "at $clock" } else { "" }, t.again.clone()] if p.len() > 0u64], " ")
+}
+
+/// Read a time and what it is for, in either order: la 17 să plec, de factură mâine la 9, mâine ședință la 14.
+pub fn Romanian.time_and_name(mut r: Romanian, bare: bool) -> Option<(str, str)> {
+    let n = r.words.len()
+    let from = r.at
+    let t = SaidTime { bare }
+    if r.fill(mut t) {
+        let _ = r.takes("pentru|de|despre|:")
+        let name = r.at
+        if t.clock.len() == 0u64 && t.after.len() == 0u64 {
+            for i in name + 1u64..n {
+                let whole = SaidTime { day: t.day.clone(), half: t.half.clone(), again: t.again.clone() }
+                r.at = i
+                if r.fill(mut whole) && r.done() { return .Some((whole.english(), joined_words(r.own, name, i))) }
+            }
+        }
+        r.at = name
+        return if r.goes_on() { .None } else { .Some((t.english(), r.own_rest())) }
+    }
+    for i in from + 1u64..n {
+        let last = SaidTime {}
+        r.at = i
+        if !r.fill(mut last) || !r.done() { continue }
+        let first = if among(r.words[from], "de|despre|pentru|ca") && i > from + 1u64 { from + 1u64 } else { from }
+        let end = if among(r.words[i - 1u64], "de|pentru|pe") && i > first + 1u64 { i - 1u64 } else { i }
+        return .Some((last.english(), joined_words(r.own, first, end)))
+    }
+    .None
+}
+
+pub fn Romanian.reminder(mut r: Romanian) -> Option<str> {
+    if !r.takes("aminteste-mi te rog|aminteste-mi|amintiti-mi|reaminteste-mi|adu-mi aminte|imi amintesti|memento|reminder|nu ma lasa sa uit|sa nu uit|anunta-ma|anunta-mi") { return .None }
+    let from = r.at
+    let .Some((at, what)) = r.time_and_name(false) else {
+        // How soon is asked then.
+        r.at = from
+        return if r.next(0u64) == "sa" && r.next(1u64).len() > 0u64 { .Some("remind me about ${r.own_rest()}") } else { .None }
+    }
+    .Some(if what.len() == 0u64 { "remind me $at" } else { "remind me $at about $what" })
+}
+
+priv const RO_SETS: str = "pune|puneti|seteaza|setati|porneste|porniti|fixeaza|creeaza|adauga|fa"
+
+pub fn Romanian.alarm(mut r: Romanian) -> Option<str> {
+    if !r.takes("pune ceasul sa sune|trezeste-ma|scoala-ma|suna-ma|trezire|desteptare") {
+        let _ = r.takes(RO_SETS)
+        let _ = r.takes("o|un")
+        if !r.takes("alarma|desteptatorul|desteptator") { return .None }
+    }
+    let (at, what) = r.time_and_name(true)?
+    .Some(if what.len() == 0u64 { "alarm $at" } else { "alarm $at for $what" })
+}
+
+priv const RO_TIMERS: str = "cronometru|cronometrul|temporizator|temporizatorul|timer|timerul|timer-ul|minutar|minutarul|numaratoare inversa"
+
+pub fn Romanian.timer(mut r: Romanian) -> Option<str> {
+    let n = r.words.len()
+    if r.takes("opreste|inchide") { return if r.takes(RO_TIMERS) && r.done() { .Some("stop timer") } else { .None } }
+    if !r.takes("cronometreaza|numara invers") {
+        let set = r.takes(RO_SETS)
+        let _ = r.takes("un|o")
+        let watch = r.next(0u64).starts_with("cronometru")
+        if !r.takes(RO_TIMERS) {
+            // 10 minute cronometru
+            r.at = 0
+            let s = r.span()?
+            let _ = r.takes("de")
+            return if r.takes(RO_TIMERS) && r.done() { .Some("timer $s") } else { .None }
+        }
+        if r.done() { return if set { .Some(if watch { "stopwatch" } else { "timer" }) } else { .None } }
+    }
+    let _ = r.takes("de|pentru|pe|la")
+    let from = r.at
+    if r.span() is .Some(s) {
+        let _ = r.takes("pentru|for|called|named|:")
+        if r.goes_on() { return .None }
+        let name = r.own_rest()
+        return .Some(if name.len() == 0u64 { "timer $s" } else { "timer $s for $name" })
+    }
+    if from + 1u64 == n && has_digit(r.next(0u64)) { return .Some("timer ${r.next(0u64)}") }
+    for i in from + 1u64..n {
+        r.at = i
+        if r.span() is .Some(s) { if r.done() {
+            let end = if among(r.words[i - 1u64], "de|pentru") && i > from + 1u64 { i - 1u64 } else { i }
+            return .Some("timer $s for ${joined_words(r.own, from, end)}")
+        } }
+    }
+    .None
+}

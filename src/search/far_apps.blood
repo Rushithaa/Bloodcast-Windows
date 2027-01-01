@@ -1,0 +1,58 @@
+/// Apps outside the folders that Bloodcast looks through itself, on the desktop or on another disk, as Spotlight knows them. See
+/// `native/mac/found_apps.inc`.
+namespace bloodcast
+
+pub struct FarApps {
+    /// Each with its path and the name that macOS shows.
+    pub all: Vec<(str, str)> = []
+    /// Of which look at the folders the last request was.
+    asked_at: i64 = 0
+}
+
+/// They count a little less than an app in its folder, which is more likely the one that is used.
+pub const FAR_APP: i64 = -20
+
+/// Those that are not in a folder that was left out of Files.
+pub fn far_entries(s: State) -> Vec<AppEntry> {
+    let out: Vec<AppEntry> = []
+    for f in s.far.all {
+        if s.prefs.leave_out.any(|l| in_home(f.0, s.home).starts_with("$l/") || f.0.starts_with("$l/")) { continue }
+        out.push(AppEntry { name: std.text.strip_suffix(file_name(f.0), ".app") ?? f.1, path: f.0.clone(), far: true })
+    }
+    out
+}
+
+/// Where nothing is typed, only those stay that are used: these have a score.
+pub fn drop_far(mut out: Vec<ResultItem>, s: State) {
+    let far: Vec<str> = [a.path.clone() for a in s.apps if a.far]
+    if far.len() > 0u64 { out.retain(|r| r.score > 0 || !far.contains(r.payload)) }
+}
+
+/// Take the lines that came, each a path, a tab and a name, and say whether they are others than before.
+pub fn take_far(mut s: State, text: str) -> bool {
+    let all: Vec<(str, str)> = []
+    for line in text.lines() {
+        let p = line.split("\t")
+        if p.len() == 2u64 { all.push((p[0].clone(), p[1].clone())) }
+    }
+    if all == s.far.all { return false }
+    s.far.all = all
+    true
+}
+
+/// Ask for them after each look at the folders. macOS wakes the loop when it has them.
+fn poll_far_apps(mut s: State) needs { Native, std.sys.Fs, std.sys.Env } {
+    if s.sandbox || !(s.os is .Mac) { return }
+    if s.far.asked_at != s.scanned_at {
+        s.far.asked_at = s.scanned_at
+        Native.look_for_apps()
+    }
+    let nothing: Vec<u8> = []
+    let n = Native.apps_found(mut nothing)
+    if n == 0u64 || !take_far(mut s, text_from(n) { mut out => Native.apps_found(mut out) }) { return }
+    let known = s.apps.clone()
+    for f in s.far.all { known.push(AppEntry { name: f.1.clone(), path: f.0.clone() }) }
+    let apps = scan_apps(s)
+    show_names(mut apps, known, s.home)
+    take_apps(mut s, move apps)
+}

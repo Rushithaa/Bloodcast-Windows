@@ -1,0 +1,31 @@
+namespace kit
+
+priv fn told(old: str, new: str) -> str {
+    let out = ""
+    for c in changes(words_of(old), words_of(new)) { out.push(match c.way { .Same => c.text.clone(), .Gone => "[-${c.text}]", .New => "[+${c.text}]" }) }
+    out
+}
+
+test "what changed is the least that explains it, and both texts come out of it again" {
+    let all: Vec<(str, str, str)> = [
+        ("", "", ""), ("", "a", "[+a]"), ("a", "", "[-a]"), ("same", "same", "same"), ("a b c", "a x c", "a [-b][+x] c"), ("one two", "zero one two", "[+zero][+ ]one two"),
+        ("你好吗", "你们好", "你[+们]好[-吗]"), ("a,b", "a;b", "a[-,][+;]b"),
+    ]
+    for (old, new, says) in all { assert told(old, new) == says }
+    let texts = ["a b c a b b a", "c b a b a c", "x", "", "a a a a", "a b a b a b a", "b a b a", "1 2 3 4 5 6 7 8 9", "9 8 7 6 5 4 3 2 1", "1 3 5 7 9"]
+    for old in texts { for new in texts {
+        let all = changes(words_of(old), words_of(new))
+        assert std.text.join([c.text.clone() for c in all if !(c.way is .New)], "") == old && std.text.join([c.text.clone() for c in all if !(c.way is .Gone)], "") == new
+    } }
+    assert [0u64 for c in changes(words_of("a b c a b b a"), words_of("c b a b a c")) if c.way is .Same].len() > 5u64
+}
+
+test "a page of changes leaves out what stays far away, and two long texts with nothing in common end" {
+    let old = lines_of("1\n2\n3\n4\n5\n6\n7\n8\n9")
+    let new = lines_of("1\n2x\n3\n4\n5\n6\n7\n8x\n9")
+    assert as_patch(changes(old, new), 1u64) == "  1\n- 2\n+ 2x\n  3\n…\n  7\n- 8\n+ 8x\n  9"
+    assert as_patch(changes(old, old), 1u64) == ""
+    let a: Vec<str> = ["a$i" for i in 0u64..4000u64]
+    let b: Vec<str> = ["b$i" for i in 0u64..4000u64]
+    assert changes(a, b).len() == 8000u64
+}

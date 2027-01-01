@@ -1,0 +1,257 @@
+/// What Settings shows of an import: the file, what would happen with each entry, and what to choose. See `imports.blood`.
+namespace bloodcast
+
+/// What the user did on the page.
+@derive(Eq)
+pub enum ImportMsg {
+    ChooseFile
+    Read(str)
+    Pick { row: u64, choice: Choice }
+    /// The same for every name that is taken.
+    PickAll(Choice)
+    /// Every command for the shell, or none.
+    TakeAll(bool)
+    More
+    Run
+    /// The passphrase as it is typed, and to open the file with it.
+    Words(str)
+    Unlock
+    Cancel
+    /// Write the files for another launcher.
+    Export
+}
+
+/// A row is told by its part and its place in that: no part has as many.
+priv const PART: u64 = 10000
+
+priv fn batch_row(p: Importing, at: u64) -> Option<(u64, u64)> { if at / PART < p.parts.len() && at % PART < p.parts[at / PART].rows.len() { .Some((at / PART, at % PART)) } else { .None } }
+
+/// Whether the page is about a file now, and not itself.
+pub fn Importing.shows(p: Importing) -> bool { p.parts.len() > 0u64 || (p.locked.len() > 0u64 && this_os() is .Linux) }
+
+/// How many entries of all parts will be imported.
+pub fn all_chosen(p: Importing) -> u64 {
+    let n: u64 = 0
+    for part in p.parts { n += chosen_count(part.rows) }
+    n
+}
+
+priv fn all_fates(p: Importing, fate: Fate) -> u64 {
+    let n: u64 = 0
+    for part in p.parts { n += fate_count(part.rows, fate) }
+    n
+}
+
+/// Forget the file.
+pub fn drop_import(mut p: Importing) {
+    p.parts.clear()
+    p.locked = ""
+    p.words = ""
+    p.wrong = false
+}
+
+priv fn may_replace(r: ImportRow) -> bool { r.fate is .Clash && r.place.len() > 0u64 }
+
+priv fn choose_for(mut p: Batch, i: u64, choice: Choice) {
+    p.rows[i].choice = choice
+    settle(p.kind, mut p.rows, p.known)
+}
+
+pub fn update_import(mut p: Importing, move msg: ImportMsg) {
+    match move msg {
+        .ChooseFile => p.want_file = true,
+        .Read(path) => {
+            drop_import(mut p)
+            p.path = path
+        }
+        .Pick { row, choice } => {
+            let .Some((at, i)) = batch_row(p, row) else { return }
+            let r = p.parts[at].rows[i]
+            let fits = match r.fate {
+                .New => choice is .Leave | .Add
+                .Clash => choice is .Leave | .Both || (choice is .Replace && may_replace(r))
+                .Same => r.word.len() > 0u64 && choice is .Leave | .Add
+                .Skipped => false
+            }
+            if !fits { return }
+            choose_for(mut p.parts[at], i, choice)
+        }
+        .PickAll(choice) => for part in mut p.parts {
+            for r in mut part.rows { if r.fate is .Clash && (choice is .Leave | .Both || (choice is .Replace && may_replace(r))) { r.choice = choice } }
+            settle(part.kind, mut part.rows, part.known)
+        }
+        .TakeAll(on) => for part in mut p.parts {
+            if !(part.kind is .Scripts) { continue }
+            for r in mut part.rows { if r.fate is .New { r.choice = if on { .Add } else { .Leave } } }
+            settle(part.kind, mut part.rows, part.known)
+        }
+        .More => p.most += MOST_ROWS,
+        .Run => p.want_run = p.parts.len() > 0u64,
+        .Words(text) => p.words = masked_edit(p.words, text, p.caret),
+        .Export => p.want_export = true,
+        .Unlock => if p.words.len() > 0u64 { p.path = p.locked.clone() }
+        .Cancel => drop_import(mut p)
+    }
+}
+
+priv fn choice_word(c: Choice) -> str {
+    match c {
+        .Leave => "leave"
+        .Add => "add"
+        .Replace => "replace"
+        .Both => "both"
+    }
+}
+
+pub fn choice_of(word: str) -> Option<Choice> {
+    match word {
+        "leave" => .Some(.Leave)
+        "replace" => .Some(.Replace)
+        "both" => .Some(.Both)
+        _ => .None
+    }
+}
+
+priv fn row_sub(p: Batch, r: ImportRow) -> str {
+    let parts: Vec<str> = []
+    if r.fate is .Clash && r.mine_shown.len() + r.shown.len() > 0u64 {
+        parts.push("Yours: ${r.mine_shown}")
+        parts.push("In the file: ${r.shown}")
+    } else {
+        parts.push(if p.kind is .Snippets | .Notes { preview_of(r.body) } else if p.kind is .Scripts { script_shown(r.body) } else if r.fate is .Skipped { one_line(r.body, 400u64) } else { command_shown(r.body) })
+    }
+    if r.alias.len() > 0u64 { parts.push("Alias “${r.alias}”") }
+    parts.push(r.said.clone())
+    parts.push(r.note.clone())
+    parts.retain(|x| x.len() > 0u64)
+    std.text.join(parts, " · ")
+}
+
+/// Whether the alias can still be brought to an entry that is there already.
+priv fn lacks_alias(p: Batch, r: ImportRow) -> bool {
+    if !(r.fate is .Same) || r.word.len() == 0u64 { return false }
+    let target = "snip:${r.mine}"
+    p.known.aliases.find_index(|a| (a.0 == target && a.1.len() > 0u64) || name_key(a.1) == name_key(r.word)) is .None
+}
+
+/// The rows of one fate, of one kind or of all of them, and a remark on how many more there are.
+priv fn rows_of(p: Importing, fate: Fate, only: Option<ExportKind>, title: str, foot: str) -> FormGroup {
+    let rows: Vec<FormRow> = []
+    let left: u64 = 0
+    for at in 0..p.parts.len() {
+        let part = p.parts[at]
+        if only is .Some(k) && k != part.kind { continue }
+        if only is .None && fate is .New && part.kind is .Scripts { continue }
+        for j in 0..part.rows.len() {
+            let r = part.rows[j]
+            if r.fate != fate { continue }
+            if rows.len() >= p.most {
+                left += 1u64
+                continue
+            }
+            let i = at * PART + j
+            let controls: Vec<Control> = match fate {
+                .New => [Control.Toggle { key: "import_add:$i", on: r.choice is .Add }]
+                .Clash => {
+                    let choices: Vec<(str, str)> = [("leave", "Keep Mine")]
+                    if may_replace(r) { choices.push(("replace", "Use the File’s")) }
+                    choices.push(("both", "Keep Both"))
+                    [Control.Choose { key: "import_pick:$i", value: choice_word(r.choice), choices }]
+                }
+                .Same => if lacks_alias(part, r) { [Control.Toggle { key: "import_add:$i", on: r.choice is .Add }] } else { [] }
+                .Skipped => []
+            }
+            rows.push(FormRow { key: "import_row:$i:${r.name}", title: r.name.clone(), sub: row_sub(part, r), controls })
+        }
+    }
+    let n = rows.len() + left
+    let many = left
+    if left > 0u64 { rows.push(FormRow { key: "import_more_${fate}_$title", title: if many == 1u64 { "1 more entry" } else { "$many more entries" }, controls: [button("import_more", "Show More")] }) }
+    FormGroup { title: "$title ($n)", rows, foot: foot.clone() }
+}
+
+/// What is new. Commands for the shell stand by themselves, each off until it is turned on.
+priv fn new_groups(p: Importing) -> Vec<FormGroup> {
+    let out: Vec<FormGroup> = []
+    let files = p.parts.any(|x| !(x.kind is .Scripts) && fate_count(x.rows, .New) > 0u64)
+    if files { out.push(rows_of(p, .New, .None, "New", "")) }
+    for part in p.parts {
+        let n = fate_count(part.rows, .New)
+        if !(part.kind is .Scripts) || n == 0u64 { continue }
+        let group = rows_of(p, .New, .Some(.Scripts), "Commands", "A command can do anything, so each one stays out until you turn it on.")
+        if n > 1u64 {
+            let rows: Vec<FormRow> = [FormRow { key: "import_take", title: "All", controls: [Control.Toggle { key: "import_take", on: !part.rows.any(|r| r.fate is .New && !(r.choice is .Add)) }] }]
+            for r in group.rows { rows.push(r.clone()) }
+            group.rows = rows
+        }
+        out.push(group)
+    }
+    out
+}
+
+priv fn all_clashes(p: Importing) -> FormGroup {
+    let first: Option<Choice> = .None
+    let mixed = false
+    for part in p.parts {
+        for r in part.rows {
+            if !(r.fate is .Clash) { continue }
+            if first is .Some(c) { if c != r.choice { mixed = true } } else { first = .Some(r.choice) }
+        }
+    }
+    let choices: Vec<(str, str)> = [("leave", "Keep Mine"), ("replace", "Use the File’s"), ("both", "Keep Both")]
+    if mixed { choices.push(("mixed", "Different Choices")) }
+    FormGroup { rows: [FormRow { key: "import_all", title: "For every name that is taken", controls: [Control.Choose { key: "import_all", value: if mixed { "mixed" } else { choice_word(first ?? .Leave) }, choices }] }] }
+}
+
+/// The file is locked. Only a window that Bloodcast draws itself asks here, a Mac has a sheet for it.
+priv fn locked_groups(p: Importing) -> Vec<FormGroup> {
+    let ends: Vec<Control> = [Control.Secret { key: "import_words", value: p.words.clone() }, button("import_cancel", "Cancel"), button("import_unlock", "Open")]
+    [FormGroup { title: "Import from a File", rows: [FormRow { key: "import_locked", title: open_name(p.locked), sub: if p.wrong { WRONG_WORDS } else { ASK_WORDS }, bad: p.wrong, controls: ends }] }]
+}
+
+pub const ASK_WORDS: str = "The file is locked. Type the passphrase you chose when you exported it"
+pub const WRONG_WORDS: str = "That is not its passphrase. Try again"
+
+pub fn entries_said(n: u64) -> str { if n == 1u64 { "1 entry" } else { "$n entries" } }
+
+/// What would happen, before it does. This takes the place of the Search page until it is imported or cancelled.
+pub fn import_groups(p: Importing) -> Vec<FormGroup> {
+    if p.parts.len() == 0u64 { return locked_groups(p) }
+    let n = all_chosen(p)
+    let total: u64 = 0
+    for part in p.parts { total += part.rows.len() }
+    let ends: Vec<Control> = [button("import_cancel", "Cancel")]
+    if n > 0u64 { ends.push(button("import_run", "Import $n")) }
+    let foot = ""
+    if p.parts.any(|x| x.kind is .Snippets) { also_said(mut foot, "Snippets go into your snippets folder. A keyword becomes an alias, which finds the snippet in Bloodcast but doesn’t expand while you type.") }
+    if p.parts.any(|x| x.kind is .Links) { also_said(mut foot, "Quicklinks go into commands.tsv and open what they name. Scripts and other files that run something are left out.") }
+    if p.whole { also_said(mut foot, "Settings, shortcuts and copies are not brought over.") }
+    if p.unused.len() > 0u64 { also_said(mut foot, "Not brought over: ${std.text.join(p.unused, ", ")}.") }
+    let out: Vec<FormGroup> = [FormGroup { title: "Import from a File", rows: [FormRow { key: "import_file", title: p.file.clone(), sub: "${entries_said(total)}. Nothing is changed yet", controls: ends }], foot }]
+    let clashes = all_fates(p, .Clash)
+    if clashes > 1u64 { out.push(all_clashes(p)) }
+    if clashes > 0u64 { out.push(rows_of(p, .Clash, .None, "You have one with this name", "")) }
+    for g in new_groups(p) { out.push(g.clone()) }
+    if all_fates(p, .Skipped) > 0u64 { out.push(rows_of(p, .Skipped, .None, "Left out", "")) }
+    if all_fates(p, .Same) > 0u64 { out.push(rows_of(p, .Same, .None, "Already there", "")) }
+    out
+}
+
+priv fn also_said(mut foot: str, more: str) {
+    if foot.len() > 0u64 { foot.push(" ") }
+    foot.push(more)
+}
+
+/// Those that a file can come from, and go back to. Their names are no words to translate.
+pub const FROM_A: str = "Raycast"
+pub const FROM_B: str = "Tinycast"
+
+/// The way in, on the Search page, and the way back.
+pub fn import_entry(s: State) -> FormGroup {
+    let p = s.pane.importing
+    let also = "raycast tinycast move switch migrate transfer backup rayconfig json"
+    let rows: Vec<FormRow> = [FormRow { key: "import", title: "Import", sub: "Snippets and quicklinks from $FROM_A, $FROM_B or a .json file", also: also.clone(), controls: [button("import", "Import…")] }]
+    if p.last.len() > 0u64 { rows.push(asking_row(s, .UndoImport, FormRow { key: "import_last", title: "Last import", sub: p.last.clone(), also: "raycast undo" }, "Undo", "Undo the last import?", "Undo")) }
+    rows.push(FormRow { key: "export", title: "Export", sub: "Snippets and quicklinks as files for $FROM_A and $FROM_B, in your Downloads folder", also: also.clone(), controls: [button("export", "Export")] })
+    FormGroup { title: "Import and Export", rows, foot: "You see what would change before anything does. The other launcher keeps everything." }
+}

@@ -1,0 +1,557 @@
+/// The user's language. Every text is English in the code, which also tells texts apart by it, and becomes the user's
+/// where it is shown: `Tongue.say` looks it up in what `scripts/texts.py` made of `languages/*.po`. A text that is not there,
+/// such as the name of a file, stays as it is.
+namespace bloodcast
+
+/// What stands in a gap of a text.
+@derive(Copy, Eq)
+priv enum Gap {
+    /// Something of the user's, which stays as it is.
+    Theirs
+    /// Words that are translated too.
+    Ours
+    Number
+    /// The name of a month within a date, or of a day before a time, which many languages bend there.
+    Month
+}
+
+/// An English text with gaps: `starts` and then, for each gap, what it holds and what follows it.
+priv struct Gapped {
+    starts: str
+    gaps: Vec<(Gap, u64, str)>
+    /// The line of its translation.
+    at: u64
+    /// The gap with the number that the form of the words goes by, or 0.
+    count: u64
+    /// The letters outside of its gaps.
+    letters: u64
+}
+
+pub struct Tongue {
+    /// Such as `pt-BR`. Empty for English.
+    pub code: str = ""
+    /// It is written from right to left.
+    pub right: bool = false
+    /// Someone who speaks it has read the translation.
+    pub checked: bool = true
+    /// Its words need wider menus.
+    pub wide: bool = false
+    /// The languages there are, by code, as each calls itself.
+    pub all: Vec<(str, str)> = []
+    /// The languages that the system is set to and that questions are understood in.
+    pub also: Vec<str> = []
+    /// What is known of these and of its own, see `learn_speeches`.
+    pub speeches: Vec<Speech> = []
+    /// How it counts, see `plural_form`.
+    rule: u64 = 0
+    /// Where the translation of a text without gaps is. For one that says `1 day`, `ones` knows it too.
+    whole: Map<str, u64> = Map.new<str, u64>()
+    ones: Map<str, u64> = Map.new<str, u64>()
+    gapped: Vec<Gapped> = []
+    said: Vec<str> = []
+}
+
+/// It counts as a letter that is written from right to left, and takes no room.
+priv const RIGHT_MARK: u32 = 0x200Fu32
+
+/// Between the forms of a text for different numbers.
+priv const FORMS: str = "\u{1f}"
+
+/// The place in the files of `scripts/texts.py` that `texts` and the language `lines` are read from. `None` when they do
+/// not belong together.
+pub fn tongue_of(code: str, texts: str, lines: str) -> Option<Tongue> {
+    let keys = texts.split("\n")
+    let said = lines.split("\n")
+    if keys.len() + 1u64 != said.len() || keys.len() < 2u64 { return .None }
+    let head = said[0].split("\t")
+    if head.len() != 5u64 { return .None }
+    let t = Tongue { code: code.clone(), right: head[1] == "1", rule: (std.num.parse_i64(head[2]) ?? 0).to_u64(), checked: head[3] == "1", wide: head[4] == "1" }
+    for i in 0..keys.len() {
+        let tab = keys[i].find("\t") ?? continue
+        t.said.push(said[i + 1u64].replace("\\n", "\n"))
+        if said[i + 1u64].len() == 0u64 { continue }
+        let mark = keys[i][0u64..tab].clone()
+        let key: str = keys[i][tab + 1u64..].clone().replace("\\n", "\n")
+        let one = mark.starts_with("1:")
+        let count = (std.num.parse_i64(if one { mark[2u64..].clone() } else { mark }) ?? 0).to_u64()
+        let parts = key.split("\u{1}")
+        if parts.len() > 1u64 {
+            let gaps: Vec<(Gap, u64, str)> = []
+            let letters = parts[0].len()
+            for p in parts[1u64..] {
+                if p.len() < 2u64 || p.byte(1u64) < 48u8 || p.byte(1u64) > 57u8 { return .None }
+                let gap: Gap = match p.byte(0u64) {
+                    116u8 => .Ours
+                    110u8 => .Number
+                    109u8 => .Month
+                    _ => .Theirs
+                }
+                gaps.push((gap, (p.byte(1u64) - 48u8).to_u64(), p[2u64..].clone()))
+                letters += p.len() - 2u64
+            }
+            t.gapped.push(Gapped { starts: parts[0].clone(), gaps, at: i, count: if one { 0u64 } else { count }, letters })
+        } else if one { t.ones.insert(key.clone(), i) } else { t.whole.insert(key.clone(), i) }
+    }
+    .Some(t)
+}
+
+/// `text` in the user's language.
+pub fn Tongue.say(t: Tongue, text: str) -> str {
+    if t.code.len() == 0u64 || text.len() == 0u64 { return text.clone() }
+    if t.find(text, 0u64) is .Some(said) { if t.right { from_right(said) } else { said } } else { text.clone() }
+}
+
+/// A line runs as its first letter does, so one that begins with a name in Latin letters is told to run from the right.
+priv fn from_right(move text: str) -> str {
+    for c in text.chars() {
+        if ui.bidi_class(c) == ui.bidi_class(RIGHT_MARK) || ui.bidi_class(c) == ui.bidi_class(0x627u32) { return text }
+        if ui.bidi_class(c) == ui.bidi_class(97u32) { return "\u{200F}$text" }
+    }
+    text
+}
+
+/// A date and a time, such as `Sep 6, 2026, 14:29`.
+pub fn Tongue.moment(t: Tongue, text: str) -> str {
+    let parts = text.split(", ")
+    let time = parts[parts.len() - 1u64]
+    if t.code.len() == 0u64 || parts.len() < 2u64 || (time.find(":") ?? 0u64) == 0u64 { return t.say(text) }
+    "${t.say(text[0u64..text.len() - time.len() - 2u64].clone())} $time"
+}
+
+/// The caps of a shortcut. The space bar is the only key that has a name and not a sign or an English word on it.
+pub fn Tongue.caps(t: Tongue, caps: Vec<str>) -> Vec<str> { [if c == "Space" { t.say(c) } else { c.clone() } for c in caps] }
+
+/// `text` where the same English has two meanings and other languages have two words: `about` tells which one it is here.
+pub fn Tongue.meant(t: Tongue, text: str, about: str) -> str {
+    if line_of(t.whole, "$text ($about)") is .Some(i) { t.said[i].clone() } else { t.say(text) }
+}
+
+/// The same for a word that stands alone, such as the kind of a file, where anything longer is the user's.
+pub fn Tongue.word(t: Tongue, text: str) -> str {
+    if line_of(t.whole, text) is .Some(i) { t.said[i].clone() } else { text.clone() }
+}
+
+priv fn Tongue.find(t: Tongue, text: str, deep: u64) -> Option<str> {
+    if line_of(t.whole, text) is .Some(i) { return .Some(t.said[i].clone()) }
+    if line_of(t.ones, text) is .Some(i) { return .Some(form_for(t, i, "1").replace(ONE_GAP, "1")) }
+    if deep > 4u64 || !has_letter(text) { return .None }
+    if said_time(t, text) is .Some(said) { return .Some(said) }
+    for g in t.gapped { if !of_clock(g, " AM") && !of_clock(g, " PM") { if fill_gaps(t, g, text, deep) is .Some(said) { return .Some(said) } } }
+    // Notes put side by side, of which some may be the user's.
+    if said_parts(t, text, "  ·  ", false, deep) is .Some(said) { return .Some(said) }
+    if said_parts(t, text, " · ", false, deep) is .Some(said) { return .Some(said) }
+    if said_parts(t, text, " › ", false, deep) is .Some(said) { return .Some(said) }
+    if said_parts(t, text, ". ", true, deep) is .Some(said) { return .Some(said) }
+    if said_and_more(t, text, deep) is .Some(said) { return .Some(said) }
+    if said_parts(t, text, ", ", true, deep) is .Some(said) { return .Some(said) }
+    if said_parts(t, text, " and ", true, deep) is .Some(said) { return .Some(said) }
+    if said_length(t, text) is .Some(said) { return .Some(said) }
+    // At the start of a line: `In 3 days`.
+    let b = text.byte(0u64)
+    if b < 65u8 || b > 90u8 || deep > 0u64 { return .None }
+    let rest = text[1u64..].clone()
+    if t.find("${lower_ascii(text[0u64..1u64])}$rest", 1u64) is .Some(said) { .Some(with_capital(said)) } else { .None }
+}
+
+/// With a large first letter, where the script has those.
+priv fn with_capital(text: str) -> str {
+    let out = ""
+    let first = true
+    for c in text.chars() {
+        let up = if (c >= 97u32 && c <= 122u32) || (c >= 0xE0u32 && c <= 0xFEu32 && c != 0xF7u32) || (c >= 0x3B1u32 && c <= 0x3C9u32 && c != 0x3C2u32) || (c >= 0x430u32 && c <= 0x44Fu32) { c - 32u32 } else if c >= 0x450u32 && c <= 0x45Fu32 { c - 80u32 } else { 0u32 }
+        std.text.push_scalar(mut out, if first && up > 0u32 { up } else { c })
+        first = false
+    }
+    out
+}
+
+priv fn line_of(lines: Map<str, u64>, text: str) -> Option<u64> { if lines.get_view_str(text) is .Some(i) { .Some(i.to_owned()) } else { .None } }
+
+priv const ONE_GAP: str = "{1}"
+
+priv fn has_letter(text: str) -> bool {
+    for i in 0..text.len() { if is_alpha(text.byte(i)) { return true } }
+    false
+}
+
+/// `text` with each part between `by` translated. When `every` one has to be, a part that is not ours means that none is.
+priv fn said_parts(t: Tongue, text: str, by: str, every: bool, deep: u64) -> Option<str> {
+    if !text.contains(by) { return .None }
+    let out: Vec<str> = []
+    let any = false
+    for part in text.split(by) {
+        if t.find(part, deep + 1u64) is .Some(said) {
+            any = true
+            out.push(said)
+        } else if every && has_letter(part) { return .None } else { out.push(part.clone()) }
+    }
+    if !any { return .None }
+    if by == " and " {
+        // The language's own word for it comes with the text for two things.
+        let both = t.word("and")
+        let gap = if is_wide(t) { "" } else { " " }
+        return .Some(std.text.join(out, "$gap$both$gap"))
+    }
+    .Some(std.text.join(out, if by == ", " { comma(t) } else if !is_wide(t) { by.clone() } else if by == ". " { "。" } else { by.clone() }))
+}
+
+/// A text of several sentences with another one after it.
+priv fn said_and_more(t: Tongue, text: str, deep: u64) -> Option<str> {
+    let from: u64 = 0
+    while find_from(text, ". ", from) is .Some(i) {
+        if line_of(t.whole, text[0u64..i + 1u64]) is .Some(at) {
+            if t.find(text[i + 2u64..], deep + 1u64) is .Some(said) { return .Some("${t.said[at]}${if is_wide(t) { "" } else { " " }}$said") }
+        }
+        from = i + 1u64
+    }
+    .None
+}
+
+/// Chinese and Japanese have no spaces between words, and signs with their own room.
+priv fn is_wide(t: Tongue) -> bool { t.code.starts_with("zh") || t.code == "ja" }
+
+/// `4:23 AM`, `16:23 Tuesday` or `4:23 PM tomorrow`. Other languages have the day first. Whether the clock has 12 hours or 24
+/// is up to the system.
+priv fn said_time(t: Tongue, text: str) -> Option<str> {
+    // After a date: `March 4, 2026, 7:00 PM`.
+    let parts = text.split(", ")
+    if parts.len() > 1u64 {
+        let time = parts[parts.len() - 1u64]
+        if !is_clock(time.split(" ")[0]) { return .None }
+        let day = t.find(text[0u64..text.len() - time.len() - 2u64], 1u64) ?? return .None
+        return .Some("$day${if is_wide(t) { " " } else { comma(t) }}${said_time(t, time) ?? time.clone()}")
+    }
+    let words = text.split(" ")
+    if words.len() > 3u64 || !is_clock(words[0]) { return .None }
+    let half = words.len() > 1u64 && (words[1] == "AM" || words[1] == "PM")
+    let clock = words[0].clone()
+    if half {
+        for g in t.gapped { if of_clock(g, " ${words[1]}") { clock = t.said[g.at].replace(ONE_GAP, words[0]) } }
+    }
+    let rest = if half { 2u64 } else { 1u64 }
+    if words.len() == rest { return if half { .Some(clock) } else { .None } }
+    if words.len() > rest + 1u64 { return .None }
+    let .Some(day) = line_of(t.whole, words[rest]) else { return .None }
+    .Some("${t.said[day]} $clock")
+}
+
+/// `8.4 GB`, which many write with a comma.
+priv fn said_size(t: Tongue, text: str, deep: u64) -> Option<str> {
+    let (count, unit) = word_and_text(text)
+    if is_count(count) && among(unit, "KB|MB|GB|TB") { t.find(text, deep + 1u64) } else { .None }
+}
+
+/// Whether `g` is the text for the hours before noon or after it.
+priv fn of_clock(g: Gapped, half: str) -> bool { g.starts.len() == 0u64 && g.gaps.len() == 1u64 && g.gaps[0].2 == half }
+
+/// `4:23`, `16:23` or `16:23:05`.
+priv fn is_clock(text: str) -> bool {
+    let parts = text.split(":")
+    if parts.len() < 2u64 || parts.len() > 3u64 || parts[0].len() > 2u64 { return false }
+    for i in 0..parts.len() {
+        if parts[i].len() == 0u64 || (i > 0u64 && parts[i].len() != 2u64) { return false }
+        for k in 0..parts[i].len() { if !is_digit(parts[i].byte(k)) { return false } }
+    }
+    true
+}
+
+/// A shortcut within a sentence, with the space bar by its name.
+pub fn said_keys(s: State, shortcut: str) -> str { s.os.shortcut(shortcut).replace("Space", s.tongue.say("Space")) }
+
+/// Between two of a list, with the room after it.
+priv fn comma(t: Tongue) -> str { if is_wide(t) { "、" } else if t.code == "ar" || t.code == "ur" { "، " } else { ", " } }
+
+/// `3 days 4 hours`: numbers, each with its word.
+priv fn said_length(t: Tongue, text: str) -> Option<str> {
+    let words = text.split(" ")
+    if words.len() < 2u64 || words.len() % 2u64 != 0u64 { return .None }
+    let out: Vec<str> = []
+    for i in 0..words.len() / 2u64 {
+        let word = lower_ascii(words[2u64 * i + 1u64])
+        if words[2u64 * i] != "1" && !word.ends_with("s") { word.push("s") }
+        let one = "${words[2u64 * i]} $word"
+        if !is_count(words[2u64 * i]) { return .None }
+        if t.find(one, 5u64) is .Some(said) { out.push(said) } else {
+            // Nothing deeper looks for gaps, so this does.
+            let found: Option<str> = .None
+            for g in t.gapped { if g.count == 1u64 && g.gaps.len() == 1u64 && found is .None { found = fill_gaps(t, g, one, 5u64) } }
+            let .Some(said) = found else { return .None }
+            out.push(said)
+        }
+    }
+    .Some(std.text.join(out, " "))
+}
+
+priv fn is_count(text: str) -> bool {
+    if text.len() == 0u64 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !is_digit(b) && (b != 44u8 && b != 46u8 && b != 58u8 || text.len() == 1u64) { return false }
+    }
+    true
+}
+
+/// The translation of `g` with what stands in the gaps of `text`, or none when that is another text.
+priv fn fill_gaps(t: Tongue, g: Gapped, text: str, deep: u64) -> Option<str> {
+    let last = g.gaps[g.gaps.len() - 1u64].2
+    if text.len() < g.letters || !text.starts_with(g.starts) || !text.ends_with(last) { return .None }
+    let found: Vec<str> = []
+    if !match_gaps(t, g, text, g.starts.len(), 0u64, mut found, deep) { return .None }
+    let count = "1"
+    for i in 0..found.len() { if g.gaps[i].1 == g.count { count = found[i].clone() } }
+    let form = if g.count > 0u64 { form_for(t, g.at, count) } else { t.said[g.at].clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < form.len() {
+        let b = form.byte(i)
+        if b == 123u8 && i + 2u64 < form.len() && form.byte(i + 2u64) == 125u8 && is_digit(form.byte(i + 1u64)) {
+            let number = (form.byte(i + 1u64) - 48u8).to_u64()
+            for k in 0..found.len() { if g.gaps[k].1 == number { out.push(found[k]) } }
+            i += 3u64
+            continue
+        }
+        let from = i
+        i += 1
+        while i < form.len() && form.byte(i) != 123u8 { i += 1 }
+        out.push(form[from..i])
+    }
+    .Some(out)
+}
+
+/// Reads gap `n` and all after it from `at` on. A gap ends at the first place where the rest fits as well.
+priv fn match_gaps(t: Tongue, g: Gapped, text: str, at: u64, n: u64, mut found: Vec<str>, deep: u64) -> bool {
+    if n == g.gaps.len() { return at == text.len() }
+    let (gap, _, after) = g.gaps[n]
+    let whole = n + 1u64 == g.gaps.len()
+    let from = at
+    while from <= text.len() {
+        let end = if whole { if text.len() < at + after.len() { return false } else { text.len() - after.len() } } else { find_from(text, after, from) ?? return false }
+        let held = text[at..end].clone()
+        // The notes before the last one.
+        let notes = after.starts_with("  ·  ") && (gap == .Theirs || (gap == .Ours && held.contains("  ·  ")))
+        let shown: Option<str> = if notes { .Some(t.find(held, deep + 1u64) ?? held) } else { hold(t, gap, held, g.letters, deep) }
+        if shown is .Some(said) {
+            found.push(said)
+            if match_gaps(t, g, text, end + after.len(), n + 1u64, mut found, deep) { return true }
+            found.truncate(n)
+        }
+        if whole || after.len() == 0u64 { return false }
+        from = end + 1u64
+    }
+    false
+}
+
+priv fn find_from(text: str, what: str, from: u64) -> Option<u64> {
+    let i = from
+    while i + what.len() <= text.len() {
+        if text.is_char_boundary(i) && text[i..].starts_with(what) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+/// What a gap shows for `text`, or none when that does not belong there.
+priv fn hold(t: Tongue, gap: Gap, text: str, letters: u64, deep: u64) -> Option<str> {
+    match gap {
+        // Notes beside each other are looked up one by one.
+        .Theirs => if text.contains("  ·  ") { .None } else { .Some(said_time(t, text) ?? said_size(t, text, deep) ?? text.clone()) }
+        .Number => if is_count(text) { .Some(text.clone()) } else { .None }
+        .Month => if line_of(t.whole, "of $text") is .Some(i) { .Some(t.said[i].clone()) } else if line_of(t.whole, "on $text") is .Some(i) { .Some(t.said[i].clone()) } else if line_of(t.whole, text) is .Some(i) { .Some(t.said[i].clone()) } else { .None }
+        .Ours => {
+            if text.len() == 0u64 || !has_letter(text) { return .Some(text.clone()) }
+            // Those are notes beside each other, of which only the last one is meant.
+            if text.contains(" · ") { return .None }
+            let said = t.find(text, deep + 1u64)
+            // A short text around it, such as `in {1}`, says too little to tell whose words these are.
+            if said is .None && letters >= 8u64 {
+                // Names of apps and the like, which are two or more after `Stopped `.
+                let and = t.word("and")
+                .Some(text.replace(" and ", if is_wide(t) { and } else { " $and " }))
+            } else { said }
+        }
+    }
+}
+
+/// The form of the text at `at` for a number.
+priv fn form_for(t: Tongue, at: u64, number: str) -> str {
+    let forms = t.said[at].split(FORMS)
+    let i = plural_form(t.rule, number)
+    forms[if i < forms.len() { i } else { forms.len() - 1u64 }].clone()
+}
+
+/// Which form of a word goes with a number, after the rules of Unicode's CLDR. `scripts/texts.py` has them under the same
+/// numbers.
+pub fn plural_form(rule: u64, number: str) -> u64 {
+    let digits = ""
+    for i in 0..number.len() { if is_digit(number.byte(i)) { digits.push(number[i..i + 1u64]) } }
+    let n = (std.num.parse_i64(digits) ?? 0).to_u64()
+    // Half an hour and the like.
+    if number.contains(".") {
+        return match rule {
+            0 => 0
+            2 => if number.starts_with("0") || number.starts_with("1.") { 0 } else { 1 }
+            5 => 5
+            8 => 2
+            11 => 2
+            12 => if number.starts_with("0") || (std.num.parse_f64(number) ?? 0.0) == 1.0 { 0 } else { 1 }
+            _ => 1
+        }
+    }
+    let (ones, tens) = (n % 10u64, n % 100u64)
+    let few = ones >= 2u64 && ones <= 4u64 && (tens < 10u64 || tens >= 20u64)
+    match rule {
+        1 => if n == 1u64 { 0 } else { 1 }
+        2 => if n > 1u64 { 1 } else { 0 }
+        3 => if ones == 1u64 && tens != 11u64 { 0 } else if few { 1 } else { 2 }
+        4 => if n == 1u64 { 0 } else if few { 1 } else { 2 }
+        5 => if n < 3u64 { n } else if tens >= 3u64 && tens <= 10u64 { 3 } else if tens >= 11u64 { 4 } else { 5 }
+        6 => if n == 1u64 { 0 } else if n >= 2u64 && n <= 4u64 { 1 } else { 2 }
+        8 => if n == 1u64 { 0 } else if n == 2u64 { 1 } else { 2 }
+        9 => if n == 1u64 { 0 } else if n == 0u64 || (tens > 0u64 && tens < 20u64) { 1 } else { 2 }
+        10 => if ones == 1u64 && tens != 11u64 { 0 } else if ones >= 2u64 && (tens < 10u64 || tens >= 20u64) { 1 } else { 2 }
+        11 => if tens == 1u64 { 0 } else if tens == 2u64 { 1 } else if tens == 3u64 || tens == 4u64 { 2 } else { 3 }
+        12 => if n > 1u64 { 1 } else { 0 }
+        _ => 0
+    }
+}
+
+/// The language to use, of the codes `have`: what `wanted` says, or else the first one that fits in `system`, the
+/// languages the user's system is set to, the most wanted first and separated by spaces. Empty for English.
+pub fn choose_tongue(wanted: str, system: str, have: Vec<str>) -> str {
+    tongue_for(if wanted == "auto" { system } else { wanted }, have) ?? ""
+}
+
+/// The first of `tags` that fits one of `have`, with `""` for English, or `None`.
+fn tongue_for(tags: str, have: Vec<str>) -> Option<str> {
+    for raw in tags.split(" ") {
+        let tag = raw.replace("_", "-")
+        let end = tag.find(".") ?? tag.find("@") ?? tag.len()
+        tag = tag[0u64..end].clone()
+        if tag.len() == 0u64 { continue }
+        let parts = tag.split("-")
+        let first = lower_ascii(parts[0])
+        if first == "en" || first == "c" || first == "posix" { return .Some("") }
+        // `zh-Hans-HK-u-ca-chinese`: how it is written, and where. What comes after a single letter is about something else.
+        let written = ""
+        let place = ""
+        for part in parts[1u64..] {
+            if part.len() == 1u64 { break }
+            if part.len() == 4u64 && !is_digit(part.byte(0u64)) { written = lower_ascii(part) } else if part.len() == 2u64 || (part.len() == 3u64 && is_digit(part.byte(0u64))) { place = lower_ascii(part) }
+        }
+        let old = match first {
+            "iw" => "he"
+            "in" => "id"
+            "no" | "nn" => "nb"
+            "cmn" | "yue" => "zh"
+            _ => first.clone()
+        }
+        let tries: Vec<str> = if old == "zh" {
+            // How it is written counts before the place: many in Hong Kong and Taiwan read simplified Chinese.
+            let near = place == "hk" || place == "mo" || (first == "yue" && place.len() == 0u64)
+            if written == "hans" { ["zh-Hans"] } else if written.len() > 0u64 && written != "hant" { [] } else if near { ["zh-HK", "zh-Hant"] } else if place == "tw" || written == "hant" || first == "yue" { ["zh-Hant"] } else { ["zh-Hans"] }
+        } else if old == "pt" { [if place == "br" || place.len() == 0u64 { "pt-BR" } else { "pt-PT" }, "pt-BR", "pt-PT"] } else if old == "es" { [if place == "es" || place.len() == 0u64 { "es" } else { "es-419" }, "es"] } else if old == "fr" { [if place == "ca" { "fr-CA" } else { "fr" }, "fr"] } else { [old.clone()] }
+        for code in tries { if have.contains(code) { return .Some(code.clone()) } }
+    }
+    .None
+}
+
+priv fn lower_ascii(text: str) -> str {
+    let out = ""
+    for i in 0..text.len() { std.text.push_scalar(mut out, ascii_lower(text.byte(i)).to_u32()) }
+    out
+}
+
+/// The title of a result. Names of files, notes, copies and the like are the user's.
+pub fn said_title(s: State, item: ResultItem) -> str {
+    match item.kind {
+        .System if item.action is .Hear { .. } => item.title.clone()
+        .System | .Setting | .Fallback | .Calculator | .Currency | .Timer => s.tongue.say(item.title)
+        .Command => if is_script(item) || is_extension(item) || item.action is .RunShell(_) | .ShowRun(_) | .RunInTerminal(_) { item.title.clone() } else { s.tongue.say(item.title) }
+        // The system names apps. Folders are listed among them.
+        .File if item.key.starts_with("dir:") => s.tongue.word(item.title)
+        .App => if item.payload.ends_with(".app") || item.payload.ends_with(".desktop") { item.title.clone() } else { s.tongue.word(item.title) }
+        _ => item.title.clone()
+    }
+}
+
+/// The heading above it.
+pub fn said_section(s: State, item: ResultItem) -> str {
+    match item.kind {
+        .MenuItem => item.section.clone()
+        // An extension speaks for itself.
+        .Extended if item.section != "Results" => item.section.clone()
+        .Window if item.section == "Open" => s.tongue.meant("Open", "windows")
+        .Command if item.key.starts_with(SHORTCUT_KEY) => s.tongue.meant(item.section, "app")
+        _ => s.tongue.say(item.section)
+    }
+}
+
+/// What it says about itself.
+pub fn said_note(s: State, item: ResultItem) -> str {
+    if item.key.starts_with(SHORTCUT_KEY) { return s.tongue.meant(item.note, "app") }
+    match item.kind {
+        .File | .Bookmark => s.tongue.word(item.note)
+        .Project | .Window | .App | .MenuItem | .Event | .Extended => item.note.clone()
+        _ => s.tongue.say(item.note)
+    }
+}
+
+/// The language that settings.txt `asks` for, as one of those that there are. One that nobody knows adds a line to `problems`.
+fn known_language(asks: str, have: Vec<str>, mut problems: Vec<str>) -> str {
+    if eq_ci(asks, "auto") { return "auto" }
+    if tongue_for(asks, have) is .Some(fit) { return if fit.len() == 0u64 { "en" } else { fit } }
+    problems.push("settings.txt: language should be auto or a code such as de or pt-BR")
+    "auto"
+}
+
+/// Take the language that the settings or the system ask for, or `forced`.
+fn load_tongue(mut s: State, forced: str) needs { Native, std.sys.Fs } {
+    let told = text_from(4096u64) { mut out => Native.tongues(mut out) }
+    let at = told.find("\n") ?? return
+    let folder = told[0u64..at].clone()
+    let all: Vec<(str, str)> = []
+    for line in load_text(std.path.join(folder, "languages")).lines() {
+        let tab = line.find("\t") ?? continue
+        all.push((line[0u64..tab].clone(), line[tab + 1u64..].clone()))
+    }
+    let have = [a.0.clone() for a in all]
+    if s.prefs.language != "auto" && forced.len() == 0u64 {
+        let bad: Vec<str> = []
+        s.prefs.language = known_language(s.prefs.language, have, mut bad)
+        for problem in bad {
+            complain(mut s, problem)
+            s.problems.push(problem.clone())
+        }
+    }
+    let code = choose_tongue(if forced.len() > 0u64 { forced.clone() } else { s.prefs.language.clone() }, told[at + 1u64..].clone(), have)
+    if code != s.tongue.code || code.len() == 0u64 {
+        s.tongue = if code.len() == 0u64 { Tongue {} } else { tongue_of(code, load_text(std.path.join(folder, "texts")), load_text(std.path.join(folder, code))) ?? Tongue {} }
+        let words = ""
+        for w in s.tongue.whole.entries() { words.push("${w.0}\t${s.tongue.said[w.1].replace("\n", " ")}\n") }
+        for g in s.tongue.gapped {
+            words.push(g.starts)
+            for x in g.gaps { words.push("{${x.1}}${x.2}") }
+            words.push("\t${s.tongue.said[g.at].replace("\n", " ")}\n")
+        }
+        Native.words(words, if s.tongue.right { 1u64 } else { 0u64 }, code)
+        s.log.stale = true
+        s.emoji_names = if code.starts_with("zh") { load_text(std.path.join(folder, "emoji.$code")) } else { "" }
+        s.emoji = EmojiBook {}
+    }
+    s.tongue.all = all
+    s.tongue.also = also_spoken(told[at + 1u64..].clone())
+    s.tongue.speeches = []
+    if !s.pinyin.is_known() && needs_pinyin(s) { s.pinyin = pinyin_of(load_text(std.path.join(folder, "pinyin"))) }
+    if !s.romaji.is_known() && needs_romaji(s) { s.romaji = romaji_of(load_text(std.path.join(folder, "romaji"))) }
+}
+
+/// Whether there are Chinese names to find by how they are read. In Japanese the same characters are read differently.
+pub fn needs_pinyin(s: State) -> bool { s.tongue.code.starts_with("zh") || (s.tongue.code != "ja" && s.apps.any(|a| has_chinese(a.name))) }
+
+/// Whether there are Japanese names to find by how they are read in Latin letters.
+pub fn needs_romaji(s: State) -> bool { s.tongue.code == "ja" || s.apps.any(|a| has_kana(a.name)) }
+
+priv fn load_text(path: str) -> str needs { std.sys.Fs } {
+    let got: Option<str> = try std.sys.Fs.read_text(path)
+    got ?? ""
+}

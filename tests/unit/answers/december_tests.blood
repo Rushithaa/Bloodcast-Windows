@@ -1,0 +1,126 @@
+/// What people typed and got no answer to, or a wrong one: scales, angles, units, money by its code, weeks, cities.
+namespace bloodcast
+
+/// Wednesday, December 30, 2026, 4:46 PM in Bucharest, where the day comes first.
+priv fn in_bucharest() -> Moment { Moment { now: 1798642000, offset: 7200, zone: "Europe/Bucharest", style: .Some(DateStyle { month_first: false, twelve: false }) } }
+
+priv fn reply_to(query: str) -> str {
+    let m = in_bucharest()
+    let a = answer(query, m) ?? aside(query, m) ?? Answer { text: "none" }
+    if a.note.len() > 0u64 { "${a.text} | ${a.note}" } else { a.text }
+}
+
+priv fn wrong_replies(pairs: Vec<(str, str)>) -> str {
+    let wrong = ""
+    for (query, want) in pairs { if reply_to(query) != want { wrong.push("$query: ${reply_to(query)}, not $want\n") } }
+    wrong
+}
+
+test "lengths on a drawing and in reality" {
+    assert wrong_replies([("3.5 m at 1:50", "7 cm | On the drawing"), ("7 cm at 1:50 to real", "3.5 m | In reality"), ("12 m at 1:200", "6 cm | On the drawing"), ("1:50 3.5 m", "7 cm | On the drawing"), ("3.5 m 1:50", "7 cm | On the drawing")
+        ("3.5 m at 1:50 in mm", "70 mm | On the drawing"), ("20 cm at 1:100", "2 mm | On the drawing"), ("4 cm at 1:25000 in reality", "1 km | In reality"), ("5 mm at 2:1", "1 cm | On the drawing"), ("3,5 m at 1:50", "7 cm | On the drawing"), ("10 m at scale 1:100", "10 cm | On the drawing")]) == ""
+    for q in ["3.5 m at 1:0", "meet at 1:50", "at 1:50", "1:50", "3 kg at 1:50", "3.5 m at 1:50 in kg", "10 min 1:50", "3 m at 1:05", "3 m at 01:50", "3 m at 1:50 pm"] { assert on_drawing(q) is .None }
+}
+
+test "angles come back in degrees" {
+    assert wrong_replies([("atan(1) in deg", "45°"), ("atan(0.05) in degrees", "2.86241°"), ("asin(0.5) in deg", "30°"), ("acos(0) in °", "90°"), ("atan 1 in degrees", "45°"), ("atan(1) degrees", "45°"), ("atan(1)°", "45°"), ("atan(1) rad", "0.785398 rad"), ("atan(1)", "0.7853981634 | In radians · 45°"), ("atan(1)*180/pi", "45"), ("45 deg in rad", "0.785398 rad")
+        ("asin(1) in turns", "0.25 turns"), ("asin 1 to turns", "0.25 turns"), ("atan(1) in rad", "0.785398 rad"), ("atan2(1, 1) in radians", "0.785398 rad"), ("acos(1/2) in °", "60°"), ("atan((1+1)/2) in degrees", "45°")]) == ""
+    assert angle_in("atan(1) + 1 in deg") is .None && angle_in("atan(1) in cm") is .None && angle_in("asin(2) in turns") is .None && angle_in("sin(1) in deg") is .None && angle_in("atan(1) degrees and more") is .None && angle_in("asin(2) in deg") is .None && angle_in("atan( in deg") is .None && angle_in("atan)( in deg") is .None
+}
+
+test "units of building and of the home" {
+    assert wrong_replies([("5 kn/m2 in kpa", "5 kPa"), ("10 are in m2", "1000 m²"), ("100 dm2 in m2", "1 m²"), ("1 dm3 in l", "1 L"), ("1 cm3 in ml", "1 mL"), ("1 hl in l", "100 L"), ("10 l/s in m3/h", "36 m³/h"), ("12000 btu/h in kw", "3.51685 kW"), ("2500 kg/m3 in g/cm3", "2.5 g/cm³"), ("1 ha in ares", "100 ares"), ("2 ha in m2", "20,000 m²"), ("5 kn in km/h", "9.26 km/h"), ("5 kn in n", "5000 N")
+        ("60 lpm in l/s", "1 L/s"), ("60 l/hr in l/min", "1 L/min"), ("36 m3/hr in l/s", "10 L/s"), ("1 kg/dm3 in kg/m3", "1000 kg/m³"), ("10 pcf in kg/m3", "160.185 kg/m³"), ("30 n/mm2 in mpa", "30 MPa"), ("100 m2 in ares", "1 are")]) == ""
+}
+
+test "sums of money by its code or its name" {
+    assert wrong_replies([("€100 + 19%", "€119"), ("100 eur + 19%", "€119"), ("100 usd + 19%", "$$119"), ("100 eur * 3", "€300"), ("100 eur + 50 eur", "€150"), ("100 lei + 50 lei", "150 RON"), ("100 RON - 10%", "90 RON"), ("20% of 50 usd", "$$10"), ("100 usd / 20 usd", "5"), ("5 pounds + 3 pounds", "8 lb"), ("2 * 40.50 eur", "€81"), ("100 eur / 3", "€33.33"), ("1/4 cup", "59.1471 mL")]) == ""
+    for q in ["100 eur", "100 eur + 50 usd", "euro 2024", "1 + 1 top", "2 - try", "eur + usd", "100 eur +"] { assert "$q ${(coded_answer(q) ?? Answer { text: "" }).text}" == "$q " }
+    // Two currencies need rates.
+    let k = Rates { each: [Rate { code: "EUR", per_euro: 1.0, day: 20000 }, Rate { code: "USD", per_euro: 1.25, day: 20000 }] }
+    let sums: Vec<(str, i64)> = [("€100 + 50 usd", 14000), ("100 eur + $$50", 14000), ("50 usd + 100 eur", 17500), ("100 eur + 50 usd + 10%", 15400)]
+    for (q, cents) in sums { assert coded_sum(q, k).map { move v => std.f64.round(v.0 * 100.0).to_i64() } == .Some(cents) }
+    let x = asked_money("100 eur * 3 to usd")
+    assert x is .Some(_) && (x ?? Exchange { amount: 0.0, from: "", to: "" }).amount == 300.0
+}
+
+test "a week by its number" {
+    assert wrong_replies([("week 12 2027", "22 Mar to 28 Mar | 2027 · In 82 days"), ("week 12", "22 Mar to 28 Mar | 2027 · In 82 days"), ("week 12 of 2027", "22 Mar to 28 Mar | 2027 · In 82 days"), ("start of week 12", "Monday, 22 March 2027 | In 82 days"), ("end of week 12 2027", "Sunday, 28 March 2027 | In 88 days")
+        ("week 53", "28 Dec to 3 Jan | 2026 · This week"), ("week 53 2026", "28 Dec to 3 Jan | 2026 · This week"), ("week 52", "27 Dec to 2 Jan | 2027 · In 362 days"), ("week 1", "4 Jan to 10 Jan | 2027 · In 5 days"), ("week 53 2027", "none"), ("week 1 2027", "4 Jan to 10 Jan | 2027 · In 5 days"), ("week 54", "none"), ("week 0", "none"), ("week number", "Week 53 | 28 Dec to 3 Jan")]) == ""
+    assert answer("week 12", in_bucharest()) is .None
+}
+
+test "more cities, also by the name they have there" {
+    for q in ["cluj", "cluj-napoca", "Cluj Napoca", "timisoara", "timișoara", "iasi", "constanta", "brasov", "sibiu", "bucuresti", "plovdiv", "romania"] { assert reply_to("time in $q").starts_with("16:46 | ") }
+    for q in ["graz", "szeged", "debrecen", "köln", "wroclaw"] { assert reply_to("time in $q").starts_with("15:46 | ") }
+    assert reply_to("time in cluj") == "16:46 | Cluj-Napoca · Wednesday, 30 December 2026 · same time as here"
+}
+
+test "an alarm that comes again does so" {
+    let m = in_bucharest()
+    let wrong = ""
+    let day = 24 * 3600
+    // Counted from this midnight.
+    let zero = 1798642000 - (16 * 3600 + 46 * 60 + 40)
+    let all: Vec<(str, i64, i64, str)> = [("alarm 7:30 every day", 127, day + 27000, ""), ("alarm 7:30 weekdays", 31, day + 27000, ""), ("alarm every weekday 7:30", 31, day + 27000, ""), ("remind me every monday at 9 to stretch", 1, 5 * day + 32400, "stretch"), ("remind me daily at 9am to stretch", 127, day + 32400, "stretch")
+        ("alarm 18:00 every day", 127, 64800, ""), ("alarm 7:30 on weekends", 96, 3 * day + 27000, ""), ("alarm 7:30 every monday and friday", 17, 2 * day + 27000, ""), ("alarm 7:30 every monday, tuesday and sunday", 67, 4 * day + 27000, ""), ("alarm 7:30 every monday to thursday", 15, day + 27000, ""), ("remind me every evening at 7 to read", 127, 68400, "read")
+        ("remind me to stretch every friday at 3pm", 16, 2 * day + 54000, "stretch"), ("remind me every monday to stretch", 1, 5 * day + 32400, "stretch"), ("remind me on tuesdays at 10:15 to call", 2, 6 * day + 36900, "call")]
+    for (q, days, ends, name) in all {
+        let got = asked_again(q, m) ?? []
+        if !(got.len() > 0u64 && got.any(|t| t.days == days && t.ends == zero + ends && t.name == name && t.secs == 0)) { wrong.push("$q: ${std.text.join(["${t.days} ${t.ends - zero} ${t.name}" for t in got], ", ")}\n") }
+    }
+    assert wrong == ""
+    // What is not understood sets no alarm at all, for one that rings once would be wrong.
+    for q in ["alarm 7:30 every second day", "alarm 7:30 every 2 weeks", "alarm 7:30 every", "remind me every month at 9 to pay"] { assert (asked_again(q, m) ?? [Timer { secs: 1 }]).len() == 0u64 }
+    for q in ["alarm 7:30", "remind me at 5pm to call every client", "remind me at 10:00 for the daily", "remind me in 5 min to do daily review", "every day", "timer 5 min"] { assert asked_again(q, m) is .None }
+}
+
+test "it rings at the same hour, on its days, also after the clocks changed" {
+    let s = State { now: 1798642000, utc_offset: 7200, zone: "Europe/Bucharest" }
+    let t = (asked_again("alarm 7:30 every day", moment_of(s)) ?? [])[0u64].clone()
+    set_timer(mut s, t, s.now)
+    let first = s.timers[0u64].ends
+    assert timers_up(mut s, first).len() == 1u64 && s.timers.len() == 1u64 && s.timers[0u64].ends == first + 86400 && s.timers[0u64].id > 0
+    // Clocks go forward on March 28, 2027. The computer slept until the evening before.
+    s.now = 1806170400
+    let _ = timers_up(mut s, 1806170400)
+    assert s.timers[0u64].ends == 1806208200
+    let read_back: Vec<Timer> = []
+    assert read_timers(timers_text(s.timers), mut read_back) && read_back == s.timers
+    for bad in ["1806208200 0*0*27000 x", "1806208200 0*31 x", "1806208200 0*31*90000 x", "1806208200 60*31*27000 x", "1806208200 0*200*27000 x"] {
+        let none: Vec<Timer> = []
+        assert !read_timers(bad, mut none)
+    }
+}
+
+test "what comes again says so in its row" {
+    assert again_text(127) == "Every day" && again_text(31) == "Weekdays" && again_text(96) == "Weekends" && again_text(17) == "Weekly · Monday, Friday" && again_text(0) == ""
+    let s = State { now: 1798642000, utc_offset: 7200, zone: "Europe/Bucharest" }
+    update(mut s, .SetQuery("alarm 7:30 weekdays"))
+    assert s.results[0u64].note == "Weekdays" && s.results[0u64].kind is .Timer
+}
+
+test "questions in Romanian" {
+    let wrong = ""
+    for (q, want) in [("cronometru 10 minute", "timer 10 minutes"), ("temporizator 10 minute", "timer 10 minutes"), ("temporizator o oră și jumătate pentru pâine", "timer 1 hours 30 minutes for pâine"), ("cronometru jumătate de oră", "timer 30 minutes"), ("aminteste-mi maine la 9 sa sun", "remind me tomorrow at 9 about sa sun"), ("amintește-mi să sun mâine la 9", "remind me tomorrow at 9 about să sun")
+        ("amintește-mi peste 20 de minute să plec", "remind me in 20 minutes about să plec"), ("amintește-mi în fiecare luni la 9 să alerg", "remind me at 9 every monday about să alerg"), ("alarmă la 7:30 în fiecare zi", "alarm at 7:30 every day"), ("trezește-mă la 7 dimineața", "alarm at 7am"), ("zile pana la 1 martie", "days until march 1"), ("câte zile mai sunt până la Crăciun?", "days until christmas"), ("zile până la Paști", "days until orthodox easter"), ("ora in tokyo", "time in tokyo"), ("cât e ceasul în Londra?", "time in london"), ("maine", "tomorrow"), ("cât fac 3 + 4", "3 + 4")] {
+        let got = asked_in_romanian(q, "ro") ?? "none"
+        if got != want { wrong.push("$q: $got, not $want\n") }
+    }
+    assert wrong == ""
+    for q in ["", "ora", "la", "cronometru pâine", "zile pana la", "cat", "?"] { assert asked_in_romanian(q, "ro") is .None }
+    assert asked_in_romanian("maine", "") is .None && asked_in_romanian("maine", "en") is .None
+    // All of them are answered.
+    let m = in_bucharest()
+    assert asked_alarms("remind me tomorrow at 9 about să sun", m)[0u64].name == "să sun" && asked_again("remind me at 9 every monday about să alerg", m) is .Some(_) && asked_timers("timer 1 hours 30 minutes for pâine")[0u64].name == "pâine" && asked_timers("remind me in 20 minutes about să plec")[0u64].secs == 1200
+}
+
+test "the seasons begin on their astronomical days" {
+    for (q, want) in [("when does spring begin", "Saturday, 20 March 2027 | In 80 days · week 11"), ("when does summer start", "Monday, 21 June 2027 | In 173 days · week 25"), ("when does autumn begin", "Thursday, 23 September 2027 | In 267 days · week 38"), ("when does winter begin", "Wednesday, 22 December 2027 | In 357 days · week 51"), ("first day of spring 2027", "Saturday, 20 March 2027 | In 80 days · week 11")] {
+        assert "$q ${reply_to(q)}" == "$q $want"
+    }
+    assert reply_to("when do the seasons begin") == "20 Mar, 21 Jun, 23 Sep, 22 Dec | 2027"
+    assert reply_to("days until summer") == "173 days | Monday, 21 June 2027 · 5 months 22 days"
+    for q in ["spring", "spring 2027", "summer 2027", "fall", "summer song"] { assert reply_to(q) == "none" }
+    assert answer("days until springtime", in_bucharest()) is .Some(_)
+}

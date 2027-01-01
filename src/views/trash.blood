@@ -1,0 +1,89 @@
+/// Moving an app to the Trash. Finder does it: it asks for the password that some apps need, and can put the app back.
+/// Other files go without it, see `Action.Trash`.
+namespace bloodcast
+
+/// How often the script looks whether the app has quit, twice a second: after it was asked to, and otherwise.
+priv const LOOKS_ASKED: u64 = 120
+priv const LOOKS: u64 = 4
+
+/// Whether the app at `path` may be offered for the Trash. Not one of macOS, not Bloodcast, and no link: Finder would
+/// follow it and take the app it leads to.
+priv fn can_trash_app(s: State, path: str) -> bool {
+    let low = std.text.ascii_lower_str(path)
+    s.os is .Mac && !low.starts_with("/system/") && low != "/applications/safari.app" && file_name(low) != "bloodcast.app" && !s.apps.any(|a| a.path == path && a.link)
+}
+
+/// The last row of a menu, for what can go to the Trash. `file` is that of a snippet or a note, or `""`. Those
+/// were written here, so they are asked about first, as an app is. A file is not: it goes as it would in Finder.
+pub fn trash_rows(s: State, item: ResultItem, file: str) -> Vec<MenuItem> {
+    let row = MenuItem { label: "Move to Trash", act: .Run(.Trash(file.clone())), danger: true }
+    if file.len() > 0u64 {
+        row.act = .AskFirst { question: "Move ${item.title} to the Trash?", act: .Trash(file.clone()) }
+        return [row]
+    }
+    let path = item.payload.clone()
+    if !(item.kind is .App) {
+        if !(item.kind is .File) || item.key.len() > 0u64 || holds_home(s, path) { return [] }
+        if !(s.os is .Mac && std.text.ascii_lower_str(path).ends_with(".app")) {
+            row.act = .Run(.Trash(path))
+            return [row]
+        }
+        // The disk of most Macs takes a path in other capitals too, and it is the same app.
+        if s.apps.find_index(|a| eq_ci(a.path, item.payload)) is .Some(i) { path = s.apps[i].path.clone() }
+    }
+    if !can_trash_app(s, path) { return [] }
+    // Only this very copy: another one of the same name is not what is asked about.
+    if s.running.any(|r| eq_ci(r, path)) { row.label = "Quit and Move to Trash" }
+    row.apart = item.running
+    row.act = .AskFirst { question: "Move ${name_of(s, path)} to the Trash?", act: .File { deal: .Trash, from: path.clone(), to: "" } }
+    [row]
+}
+
+/// The script that does it, after `looks` looks whether the app still runs. It ends with 17 when the app is gone, with 18
+/// when it is not for us to move, with 20 when it is open, and with 1 and what Finder said otherwise.
+pub fn trash_script(path: str, looks: u64) -> str {
+    let checks = "p=${shell_quoted(path)}; [ -d \"$$p\" ] || exit 17; [ ! -L \"$$p\" ] || exit 18; case $$(/usr/bin/stat -f %Sf \"$$p\") in *restricted*) exit 18;; esac; [ \"$$(/usr/bin/plutil -extract CFBundleIdentifier raw \"$$p/Contents/Info.plist\" 2>/dev/null)\" != io.github.chloevpin.bloodcast ] || exit 18"
+    // Another disk may have no Trash, and what goes there is gone for good.
+    let disk = "d=$$(/usr/bin/stat -f %d \"$$p\"); [ \"$$d\" = \"$$(/usr/bin/stat -f %d /Applications)\" ] || [ \"$$d\" = \"$$(/usr/bin/stat -f %d ~)\" ] || exit 18"
+    let waits = "-e 'on run a' -e 'set p to item 1 of a' -e 'set n to (item 2 of a) as integer' -e 'repeat while application p is running' -e 'if n < 1 then return \"open\"' -e 'set n to n - 1' -e 'delay 0.5' -e 'end repeat'"
+    let moves = "-e 'set f to (POSIX file p) as alias' -e 'with timeout of 900 seconds' -e 'tell application \"Finder\" to delete f' -e 'end timeout' -e 'return \"\"' -e 'end run'"
+    "$checks; $disk; out=$$(/usr/bin/osascript $waits $moves -- \"$$p\" $looks 2>&1) || { echo \"$$out\"; exit 1; }; [ \"$$out\" != open ] || exit 20; [ ! -e \"$$p\" ] || exit 18"
+}
+
+/// What to say when it ended with `code` and `why`, or `""` when the user gave up at the password.
+priv fn trash_problem(path: str, name: str, code: u64, why: str) -> str {
+    if code == 17u64 { return gone(path) }
+    if code == 20u64 { return "“$name” is open. Quit it, then try again" }
+    if why.contains("(-128)") { return "" }
+    if why.contains("(-1743)") { return "Allow Finder for Bloodcast in System Settings, Privacy & Security, Automation" }
+    "“$name” was not moved. Try it in Finder"
+}
+
+/// It is done, or ended with `code` and `why`. What the user kept about the app stays, for when it is put back.
+pub fn app_trashed(mut s: State, f: Filed, code: u64, why: str) {
+    let name = head_of(name_of(s, f.from), 40u64)
+    if code == 0u64 || code == 17u64 {
+        s.apps.retain(|a| a.path != f.from)
+        s.running.retain(|r| r != f.from)
+        s.look.found.retain(|x| x.path != f.from)
+        left_folder(mut s, f.from)
+    }
+    if code == 0u64 { s.told = "Moved “$name” to the Trash" } else {
+        s.notice = trash_problem(f.from, name, code, why)
+        if s.notice.len() > 0u64 { complain(mut s, s.notice.clone()) } else { say(mut s, "") }
+    }
+    s.dirty = true
+    rebuild_around(mut s)
+}
+
+fn trash_app(mut s: State, path: str) needs { Native } {
+    if s.filed.any(|f| f.from == path) { return }
+    let name = name_of(s, path)
+    // One in the menu bar has no other way to be told, and is not known to be open.
+    let run = Native.run(0u64, 1u64, trash_script(path.clone(), if Native.quit_there(path) > 0u64 { LOOKS_ASKED } else { LOOKS }))
+    if run == 0u64 { return complain(mut s, "Could not start it. Try again") }
+    started(mut s, run, name, .Filing)
+    s.filed.push(Filed { run, deal: .Trash, from: path.clone(), to: "" })
+    say(mut s, "Moving “${head_of(name, 40u64)}” to the Trash…")
+    s.dirty = true
+}

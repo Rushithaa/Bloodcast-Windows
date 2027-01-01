@@ -1,0 +1,73 @@
+/// How well what something is called fits, and what else it goes by.
+namespace bloodcast
+
+/// As much as being called what was typed by one of the other names, such as Turn Off Screen for Sleep Displays: a little less than
+/// beginning with it. A page of the settings only has such a thing on it.
+const CALLED: i64 = 815
+const HOLDS: i64 = 550
+
+/// Whether one of `names`, which are apart by `, `, is the whole of what was typed.
+fn named_whole(f: Search, names: str) -> bool {
+    let from: u64 = 0
+    while find_ci(f.q, names, from) is .Some(at) {
+        let end = at + f.q.len()
+        if (at == 0u64 || names.byte(at - 1u64) == 32u8 && at > 1u64 && names.byte(at - 2u64) == 44u8) && (end == names.len() || names.byte(end) == 44u8) { return true }
+        from = end
+    }
+    false
+}
+
+/// The same for a text of Bloodcast's own, which has its name in the user's language and in English.
+fn own_score(f: Search, s: State, title: str, also: str, called: i64 = 0) -> i64 {
+    if f.q.len() == 0u64 { return 0 }
+    let said = s.tongue.word(title)
+    let fit = fit_score(f, s, title, also)
+    if fit > 0 && fit < called && named_whole(f, also) { fit = called }
+    if said == title { fit } else { std.num.max<i64>(fit, fit_score(f, s, said, "")) }
+}
+
+/// How far what an app is for stands behind what it is called.
+const WORDS_PENALTY: i64 = 300
+
+/// Whether a word of `name` begins with the letters of `q`, however both are parted: Microsoft To Do and Todoist for to-do.
+priv fn runs_in(q: str, name: str) -> bool {
+    if q.len() < 4u64 { return false }
+    for from in 0..name.len() {
+        if !is_boundary(name, from) { continue }
+        let i: u64 = 0
+        let at = from
+        let over = false
+        while i < q.len() && at < name.len() {
+            if q.byte(i) == 32u8 || q.byte(i) == 45u8 { i += 1u64 } else if name.byte(at) == 32u8 || name.byte(at) == 45u8 { at += 1u64; over = true } else if ascii_lower(q.byte(i)) == ascii_lower(name.byte(at)) { i += 1u64; at += 1u64 } else { break }
+        }
+        // Désacti is not in Configuration des actions.
+        if i == q.len() && (!over || at == name.len() || name.byte(at) == 32u8) { return true }
+    }
+    false
+}
+
+/// Whether `r` is an app that only goes by what was typed as well. Habits lift the ones that are used above that.
+fn is_also_called(r: ResultItem) -> bool { r.kind is .App && r.score == CALLED }
+
+/// Put these behind the apps and the user's own things that have the word in their name: Google Tasks before Reminders for tasks.
+fn own_names_first(mut out: Vec<ResultItem>) {
+    let least = CALLED
+    for r in out { if r.score > 700 && r.score < least && (r.kind is .App | .Snippet | .Note | .Bookmark || r.key.starts_with("cmd:")) { least = r.score } }
+    if least < CALLED { for r in mut out { if is_also_called(r) { r.score = least - 1 } } }
+}
+
+/// The best of an app's shown name, its file name and what it is for.
+fn app_score(f: Search, s: State, app: AppEntry) -> i64 {
+    let shown = if f.guess { guess_score(f.q, plain(app.name)) } else { std.num.max<i64>(score_name(f.q, app.name), std.num.max<i64>(pinyin_score(s.pinyin, f.q, app.name), romaji_score(s.romaji, f.q, app.name))) }
+    if shown < 740 && !f.guess && runs_in(f.q, plain(app.name)) { shown = 740 }
+    if shown >= 1000 || (!f.q.contains(" ") && app.file.len() == 0u64 && app.words.len() == 0u64) { return shown }
+    // Chat GPT, face time
+    if f.q.contains(" ") && eq_ci(f.q.replace(" ", ""), plain(app.name)) { return CALLED + 1 }
+    let file = if app.file.len() == 0u64 { -1i64 } else if f.guess { guess_score(f.q, plain(app.file)) } else { score_name(f.q, app.file) }
+    // Whatever is called that comes first. Only whole words and how they begin count here.
+    let what = if app.words.len() == 0u64 || f.guess || f.q.len() < 3u64 { -1i64 } else { score_words(f.q, app.words) }
+    let best = if file > shown { file } else { shown }
+    if best < CALLED && find_ci("apple ", f.q, 0u64) == .Some(0u64) && app.path.starts_with("/System/") && eq_ci(f.q[6u64..], plain(app.name)) { return CALLED + 1 }
+    if best < CALLED && named_whole(f, app.words) { return CALLED }
+    if what >= 700 && what - WORDS_PENALTY > best { what - WORDS_PENALTY } else { best }
+}

@@ -1,0 +1,468 @@
+/// The AppKit side of Bloodcast, implemented in `native/mac`.
+namespace bloodcast
+
+const SCRIM_ALPHA: f32 = 0.80
+/// The same when the user asked macOS for more contrast: hardly anything behind the palette shows through.
+const SCRIM_ALPHA_MORE: f32 = 0.95
+
+extern service Native {
+    fn turn() = "bloodcast_turn"
+    fn offscreen_turn() = "bloodcast_offscreen_turn"
+    fn rest(rest: u64) = "bloodcast_rest"
+    fn input_sources(mut out: [u8]) -> u64 = "bloodcast_input_sources"
+    fn prepare_input(name: [u8]) = "bloodcast_prepare_input"
+    fn focus_input() = "bloodcast_focus_input"
+    fn restore_input() = "bloodcast_restore_input"
+    fn recover_input() = "bloodcast_recover_input"
+    fn arrive() = "bloodcast_arrive"
+    fn leave() = "bloodcast_leave"
+    fn has_keys() = "bloodcast_has_keys"
+    fn keys_went() -> u64 = "bloodcast_keys_went"
+    fn settings_aside() = "bloodcast_settings_aside"
+    fn settings_back() = "bloodcast_settings_back"
+    fn less_motion() -> u64 = "bloodcast_less_motion"
+    fn more_contrast() -> u64 = "bloodcast_more_contrast"
+    fn announce(text: [u8]) = "bloodcast_announce"
+    fn start() = "bloodcast_start"
+    fn busy() -> u64 = "bloodcast_busy"
+    fn renew(keep: [u8]) -> u64 = "bloodcast_renew"
+    fn renewed() -> u64 = "bloodcast_renewed"
+    fn carried(mut out: [u8]) -> u64 = "bloodcast_carried"
+    fn reopened() -> u64 = "bloodcast_reopened"
+    fn wanted(mut out: [u8]) -> u64 = "bloodcast_wanted"
+    fn watch_key(id: u64, code: u64, mods: u64) -> u64 = "bloodcast_watch_key"
+    fn pressed_key() -> u64 = "bloodcast_pressed_key"
+    fn drop_keys() = "bloodcast_drop_keys"
+    fn palette_tall(tall: f32) = "bloodcast_palette_tall"
+    fn glass_sync(scrim_alpha: f32, fade_h: f32, edge: [f32], rects: [f32]) -> u64 = "bloodcast_glass_sync"
+    fn turn_frame(window: u64, width: f32, fields: [f32], quads: [ui.engine.QuadInst], tris: [ui.engine.TriInst], runs: [ui.engine.TextRun], strokes: [ui.engine.StrokeInst], images: [ui.engine.ImageInst], clips: [ui.engine.ClipRect]) = "bloodcast_turn_frame"
+    fn turn_back() = "bloodcast_turn_back"
+    fn set_menus(app: [u8], help: [u8], icon: [u8]) -> u64 = "bloodcast_set_menus"
+    fn menu_icon(show: u64) -> u64 = "bloodcast_menu_icon"
+    fn menu_choice() -> u64 = "bloodcast_menu_choice"
+    fn ask_latest(url: [u8]) = "bloodcast_ask_latest"
+    fn latest(mut out: [u8]) -> i64 = "bloodcast_latest"
+    fn ask_rates(url: [u8]) = "bloodcast_ask_rates"
+    fn rates(mut out: [u8]) -> i64 = "bloodcast_rates"
+    fn market_begin(place: [u8], home: [u8], recipe: [u8], expected: u64, change: u64) -> u64 = "bloodcast_market_begin"
+    fn market_trash(home: [u8], id: [u8]) -> u64 = "bloodcast_market_trash"
+    fn market_defer() -> u64 = "bloodcast_market_defer"
+    fn market_size() -> i64 = "bloodcast_market_size"
+    fn market_share() -> u64 = "bloodcast_market_share"
+    fn market_catalog() -> u64 = "bloodcast_market_catalog"
+    fn market_finish(keep: u64) -> i64 = "bloodcast_market_finish"
+    fn ask_log(url: [u8]) = "bloodcast_ask_log"
+    fn log_size() -> i64 = "bloodcast_log_size"
+    fn log(mut out: [u8]) -> u64 = "bloodcast_log"
+    fn shipped_log(mut out: [u8]) -> u64 = "bloodcast_shipped_log"
+    fn film_known(url: [u8]) -> u64 = "bloodcast_film_known"
+    fn films(urls: [u8], rects: [f32]) -> u64 = "bloodcast_films"
+    fn films_go(window: u64) = "bloodcast_films_go"
+    fn switches(lines: [u8], rects: [f32]) -> u64 = "bloodcast_switches"
+    fn switch_event(mut out: [u8]) -> u64 = "bloodcast_switch_event"
+    fn film_press(url: [u8]) = "bloodcast_film_press"
+    fn right_click() -> i64 = "bloodcast_right_click"
+    fn holds_command() -> u64 = "bloodcast_holds_command"
+    fn nudge() = "bloodcast_nudge"
+    fn grab_palette() -> u64 = "bloodcast_grab_palette"
+    fn holds_palette() -> u64 = "bloodcast_holds_palette"
+    fn drag_near(paths: [u8], picture: u64, pictured: u64) = "bloodcast_drag_near"
+    fn drag_out(kind: u64, picture: u64, what: [u8], name: [u8], box: [f32]) -> u64 = "bloodcast_drag_out"
+    fn drag_end() -> u64 = "bloodcast_drag_end"
+    fn drag_finish() = "bloodcast_drag_finish"
+    fn palette_x() -> f32 = "bloodcast_palette_x"
+    fn palette_y() -> f32 = "bloodcast_palette_y"
+    fn right_press(x: f32, y: f32, control: u64) = "bloodcast_right_press"
+    fn menu_press(row: u64) -> u64 = "bloodcast_menu_press"
+    fn menu_state() -> u64 = "bloodcast_menu_state"
+    fn form_open(text: [u8]) = "bloodcast_form_open"
+    fn form_show(text: [u8]) = "bloodcast_form_show"
+    fn form_close() = "bloodcast_form_close"
+    fn flow_start() -> u64 = "bloodcast_flow_start"
+    fn flow_reset() = "bloodcast_flow_reset"
+    fn flow_back() = "bloodcast_flow_back"
+    fn flow_state() -> u64 = "bloodcast_flow_state"
+    /// Whether something in the settings window has to be finished there first.
+    fn form_busy() -> u64 = "bloodcast_form_busy"
+    fn form_event(mut out: [u8]) -> u64 = "bloodcast_form_event"
+    fn form_choose_app() = "bloodcast_form_choose_app"
+    fn form_choose_folder() = "bloodcast_form_choose_folder"
+    fn form_record(on: u64) = "bloodcast_form_record"
+    fn desktop_colors() -> u64 = "bloodcast_desktop_colors"
+    /// Give every window the looks of `how`, 0 for the system's, 1 for light and 2 for dark. Returns 1 when that is light now.
+    fn appear(how: u64) -> u64 = "bloodcast_appear"
+    /// Play the opening. The search takes its place `right` and `down` from the middle of it. Returns 0 when it can't, 1 when it was seen, and 2 when it was cut short. Its last picture stays
+    /// until `opening_leaves`.
+    fn opening(light: u64, right: f32, down: f32, text: [u8]) -> u64 = "bloodcast_opening"
+    fn opening_leaves() = "bloodcast_opening_leaves"
+    /// Whether the palette is a window like any other (1), for the setup, or floats over all apps (0).
+    fn palette_plain(on: u64) = "bloodcast_palette_plain"
+    fn drag_window() = "bloodcast_drag_window"
+    fn fold_window(now: u64) -> u64 = "bloodcast_fold_window"
+    fn form_choose_export() = "bloodcast_form_choose_export"
+    /// Ask for the passphrase of an export in a sheet, which comes back as an event. Only on a Mac.
+    fn form_ask_words(name: [u8], wrong: u64) = "bloodcast_form_ask_words"
+    /// The small files in a backup, see `read_backup`.
+    fn backup_files(path: [u8], mut out: [u8]) -> u64 = "bloodcast_backup_files"
+    fn form_press(name: [u8]) -> u64 = "bloodcast_form_press"
+    fn form_key(ch: u64, code: u64, mods: u64) = "bloodcast_form_key"
+    fn form_state() -> u64 = "bloodcast_form_state"
+    /// Where the middle of the settings window is, and its top, both from the lower left. `NOWHERE` without one.
+    fn form_middle() -> f32 = "bloodcast_form_middle"
+    fn form_top() -> f32 = "bloodcast_form_top"
+    /// The room of the display it is on: its left (0), bottom (1), width (2) and height (3).
+    fn form_room(side: u64) -> f32 = "bloodcast_form_room"
+    fn reader() -> u64 = "bloodcast_reader"
+    fn look_for(what: [u8]) = "bloodcast_look_for"
+    fn found(mut out: [u8]) -> u64 = "bloodcast_found"
+    /// Make the own list of files now (1), so that macOS asks for its folders at once, or forget it (0). Only a Mac keeps one.
+    fn own_list(on: u64) = "bloodcast_own_list"
+    /// See far_apps.blood.
+    fn look_for_apps() = "bloodcast_look_for_apps"
+    fn apps_found(mut out: [u8]) -> u64 = "bloodcast_apps_found"
+    fn list_folder(dated: u64, path: [u8]) = "bloodcast_list_folder"
+    fn folder(mut out: [u8]) -> u64 = "bloodcast_folder"
+    fn texts_unread() -> u64 = "bloodcast_texts_unread"
+    fn texts_state() -> u64 = "bloodcast_texts_state"
+    fn texts_forget() = "bloodcast_texts_forget"
+    fn picture_copy(id: u64) -> u64 = "bloodcast_picture_copy"
+    fn kept_copy(name: [u8]) -> u64 = "bloodcast_kept_copy"
+    /// Make the picture `name` of an extension the background of the desktop. Bloodcast keeps a copy in `folder`.
+    fn wallpaper(name: [u8], folder: [u8]) -> u64 = "bloodcast_wallpaper"
+    /// Show a text as large as it fits on the display, until a key or a click.
+    fn show_large(text: [u8]) = "bloodcast_show_large"
+    fn clipboard_empty() -> u64 = "bloodcast_clipboard_empty"
+    fn pictures_keep(ids: [u8]) = "bloodcast_pictures_keep"
+    /// Copies on the disk, see `kept_copies.blood`: read them, write them with the pictures in `ids`, and what became of it.
+    fn copies_open(path: [u8]) -> u64 = "bloodcast_copies_open"
+    fn copies_opened(mut out: [u8]) -> u64 = "bloodcast_copies_opened"
+    fn copies_keep(path: [u8], text: [u8], ids: [u8]) -> u64 = "bloodcast_copies_keep"
+    fn copies_state() -> u64 = "bloodcast_copies_state"
+    fn copies_wait() = "bloodcast_copies_wait"
+    fn copies_drop(path: [u8]) -> u64 = "bloodcast_copies_drop"
+    fn read_picture(id: u64, path: [u8]) -> u64 = "bloodcast_read_picture"
+    /// Whether something is at a path, see `PATH_TYPED` in look.blood: 1 yes, 2 no, 0 not known yet, 3 no answer.
+    fn file_ready(why: u64, path: [u8]) -> u64 = "bloodcast_file_ready"
+    /// Where paths lead in truth, see `leads_to` below.
+    fn real_paths(paths: [u8], mut out: [u8]) -> u64 = "bloodcast_real_paths"
+    fn file_copy(path: [u8]) -> u64 = "bloodcast_file_copy"
+    fn extension_thumb(name: [u8], w: f32, h: f32, scale: f32, radius: f32, ink: u32, mut out: [u8]) -> u64 = "bloodcast_extension_thumb"
+    fn thumb(name: [u8], w: f32, h: f32, scale: f32, radius: f32, mut out: [u8]) -> u64 = "bloodcast_thumb"
+    fn facts_soon() = "bloodcast_facts_soon"
+    fn file_facts(path: [u8], mut out: [u8]) -> u64 = "bloodcast_file_facts"
+    fn openers(path: [u8], mut out: [u8]) -> u64 = "bloodcast_openers"
+    fn open_with(path: [u8], app: [u8]) -> u64 = "bloodcast_open_with"
+    fn trash(path: [u8]) -> u64 = "bloodcast_trash"
+    fn look(path: [u8]) = "bloodcast_look"
+    fn looking() -> u64 = "bloodcast_looking"
+    fn processes(mut out: [u8]) -> u64 = "bloodcast_processes"
+    /// The calendar, see events.blood: whether it may be read, asking for that, and reading so many days of it.
+    fn events_right() -> u64 = "bloodcast_events_right"
+    fn events_ask() = "bloodcast_events_ask"
+    fn events_read(days: u64) = "bloodcast_events_read"
+    fn events(mut out: [u8]) -> u64 = "bloodcast_events"
+    fn events_drop() = "bloodcast_events_drop"
+    fn stop_process(pid: i64, force: u64, path: [u8]) -> u64 = "bloodcast_stop_process"
+    fn ask_around() = "bloodcast_ask_around"
+    fn around(mut out: [u8]) -> u64 = "bloodcast_around"
+    fn quit_app(path: [u8]) -> u64 = "bloodcast_quit_app"
+    fn quit_there(path: [u8]) -> u64 = "bloodcast_quit_there"
+    fn hide_app(path: [u8]) -> u64 = "bloodcast_hide_app"
+    fn restart_app(path: [u8]) -> u64 = "bloodcast_restart_app"
+    fn end_app(anew: u64, path: [u8]) -> u64 = "bloodcast_end_app"
+    fn open(as_text: u64, what: [u8]) -> u64 = "bloodcast_open"
+    fn reveal(path: [u8]) -> u64 = "bloodcast_reveal"
+    fn run(own_rights: u64, keep: u64, command: [u8]) -> u64 = "bloodcast_run"
+    /// What an extension wants, in the order in which it is asked for, until the talk is closed. `talk_ready` is 1 once all is there.
+    fn talk_open() -> u64 = "bloodcast_talk_open"
+    fn talk_fetch(talk: u64, parts: [u8]) = "bloodcast_talk_fetch"
+    /// The same with files for a body: the folder that nothing is sent from, then a name, a text, a folder and the way to a file from there for each.
+    fn talk_send(talk: u64, parts: [u8]) = "bloodcast_talk_send"
+    /// With `lock` in the lock of the extension: its folders and the files that the user chose, `r` or `w` in front.
+    fn talk_tool(talk: u64, lock: [u8], parts: [u8]) = "bloodcast_talk_tool"
+    fn talk_script(talk: u64, parts: [u8]) = "bloodcast_talk_script"
+    /// Look at a picture, or make a copy of it. See altered.blood.
+    fn talk_image(talk: u64, parts: [u8]) = "bloodcast_talk_image"
+    /// Say and hear something on a line that stays open. See lines.blood.
+    fn talk_line(talk: u64, parts: [u8]) = "bloodcast_talk_line"
+    fn talk_ready(talk: u64) -> u64 = "bloodcast_talk_ready"
+    fn talk_close(talk: u64) = "bloodcast_talk_close"
+    /// What came at the place `at`: 0 for something that can be read, the status that a site refused it with, or 1. `talk_redo` has
+    /// the next one that is asked for answer there.
+    fn talk_failed(talk: u64, at: u64) -> u64 = "bloodcast_talk_failed"
+    fn talk_read(talk: u64, at: u64, mut out: [u8]) -> u64 = "bloodcast_talk_read"
+    fn talk_redo(talk: u64, at: u64) = "bloodcast_talk_redo"
+    /// The headers of it that were asked for, a line each. The program can be told others, and something else than a refusal said.
+    fn talk_head(talk: u64, at: u64, mut out: [u8]) -> u64 = "bloodcast_talk_head"
+    fn talk_change(talk: u64, at: u64, head: [u8], body: [u8]) = "bloodcast_talk_change"
+    /// Wait on `port` of this computer, or with 0 on any, for the browser that has `state`, and show it `page`. See signin.h.
+    fn signin_listen(port: u64, seconds: u64, state: [u8], page: [u8]) -> u64 = "bloodcast_signin_listen"
+    fn signin_answer(mut out: [u8]) -> i64 = "bloodcast_signin_answer"
+    fn signin_stop() = "bloodcast_signin_stop"
+    /// Start its program in its lock, with the folders that it needs, its own folder and what it is given, and the facts.
+    fn talk_start(talk: u64, folders: [u8], parts: [u8], facts: [u8]) -> u64 = "bloodcast_talk_start"
+    fn run_over() -> u64 = "bloodcast_run_over"
+    fn run_size(run: u64) -> u64 = "bloodcast_run_size"
+    fn run_read(run: u64, from: u64, mut out: [u8]) -> u64 = "bloodcast_run_read"
+    fn run_drop(run: u64) = "bloodcast_run_drop"
+    fn run_stop(run: u64, force: u64) -> u64 = "bloodcast_run_stop"
+    fn run_in_terminal(command: [u8]) -> u64 = "bloodcast_run_in_terminal"
+    fn run_failure() -> u64 = "bloodcast_run_failure"
+    fn clipboard_stamp() -> i64 = "bloodcast_clipboard_stamp"
+    /// Ask the app in front what is selected. `selected_text` tells it once that is ready.
+    fn selected_ask() = "bloodcast_selected_ask"
+    fn selected_ready() -> u64 = "bloodcast_selected_ready"
+    fn selected_drop() = "bloodcast_selected_drop"
+    fn selected_text(mut out: [u8]) -> i64 = "bloodcast_selected_text"
+    /// The files that are selected in Finder, after it told of no text, with a zero byte after each.
+    fn selected_files(mut out: [u8]) -> i64 = "bloodcast_selected_files"
+    /// Read in the background what is on the clipboard, with a picture up to `most` bytes. 1 once the next three can tell, 0 until then, and
+    /// 2 when the app that it was copied in keeps Bloodcast waiting for it.
+    fn clipboard_ready(stamp: i64, most: u64) -> u64 = "bloodcast_clipboard_ready"
+    /// The length is all that this and the next tell when `out` is too small.
+    fn clipboard_files(stamp: i64, mut out: [u8]) -> i64 = "bloodcast_clipboard_files"
+    fn clipboard_text(stamp: i64, mut out: [u8]) -> i64 = "bloodcast_clipboard_text"
+    /// Keep how the text on it looks, beside the pictures: its number, a tab and its bytes. Before `clipboard_text`, which hands over once. -2
+    /// while the app that it was copied in is still busy with it.
+    fn clipboard_style(stamp: i64, most: u64, mut out: [u8]) -> i64 = "bloodcast_clipboard_style"
+    /// Put `text` on it with how it looked. 0 when that is gone.
+    fn style_copy(style: u64, text: [u8]) -> u64 = "bloodcast_style_copy"
+    fn clipboard_picture(stamp: i64, mut out: [u8]) -> i64 = "bloodcast_clipboard_picture"
+    fn clipboard_denied() -> u64 = "bloodcast_clipboard_denied"
+    fn mark_secret() = "bloodcast_mark_secret"
+    fn lock_screen() -> u64 = "bloodcast_lock_screen"
+    fn window_powers() -> u64 = "bloodcast_window_powers"
+    /// Start something with a window, see `ASK_FRONT` in windows.blood, and give up what was asked for before.
+    fn window_ask(what: u64, id: u64, x: i64, y: i64, w: i64, h: i64) = "bloodcast_window_ask"
+    /// How that ended, once, or nothing while the app has not answered.
+    fn window_told(mut out: [u8]) -> u64 = "bloodcast_window_told"
+    fn window_drop() = "bloodcast_window_drop"
+    fn windows_ask() = "bloodcast_windows_ask"
+    fn windows_found(mut out: [u8]) -> u64 = "bloodcast_windows_found"
+    fn windows_forget() = "bloodcast_windows_forget"
+    /// How a change that took longer ended: which one, a tab, and what `volume` gives, or -4 when the device did not answer.
+    fn volume_told(mut out: [u8]) -> u64 = "bloodcast_volume_told"
+    /// The volume in percent after that, -1 for silent, -2 when it has none, or -3 when the change takes longer.
+    fn volume(what: u64, amount: u64) -> i64 = "bloodcast_volume"
+    /// Look for the sound devices, or with 1 play through the one that is known by `id`, and with 2 listen with it. `sounds_told` has the
+    /// answer once, or nothing until it is there: see `take_sounds` and `not_chosen`.
+    fn sounds_ask(what: u64, id: [u8]) = "bloodcast_sounds_ask"
+    fn sounds_told(mut out: [u8]) -> u64 = "bloodcast_sounds_told"
+    fn media(which: u64) -> u64 = "bloodcast_media"
+    fn stay_awake(on: u64) -> u64 = "bloodcast_stay_awake"
+    fn keep_time(on: u64) = "bloodcast_keep_time"
+    fn pick_color() -> u64 = "bloodcast_pick_color"
+    fn picked_color() -> i64 = "bloodcast_picked_color"
+    fn all_apps(what: u64) -> u64 = "bloodcast_all_apps"
+    fn login_item() -> u64 = "bloodcast_login_item"
+    fn set_login_item(on: u64) -> u64 = "bloodcast_set_login_item"
+    fn opened_at_login() -> u64 = "bloodcast_opened_at_login"
+    fn hand_over() -> u64 = "bloodcast_hand_over"
+    /// The folder of the languages, and in a new line the ones the system is set to, the most wanted first.
+    fn tongues(mut out: [u8]) -> u64 = "bloodcast_tongues"
+    /// Hand over the texts in the language that is used, for what the native side says itself.
+    fn words(text: [u8], right: u64, code: [u8]) = "bloodcast_words"
+    fn version(mut out: [u8]) -> u64 = "bloodcast_version"
+    fn app_name(path: [u8], mut out: [u8]) -> u64 = "bloodcast_app_name"
+    /// 1 once when another version took the place of this one on the disk.
+    fn replaced() -> u64 = "bloodcast_replaced"
+    /// Keep what is typed from the other apps, as for a password, while the palette has the keyboard.
+    fn hide_keys(on: u64) = "bloodcast_hide_keys"
+    fn utc_offset() -> i64 = "bloodcast_utc_offset"
+    fn machine(which: u64, mut out: [u8]) -> u64 = "bloodcast_machine"
+    fn meaning(word: [u8], mut out: [u8]) -> u64 = "bloodcast_meaning"
+    fn places(pages: [u8], mut out: [u8]) -> u64 = "bloodcast_places"
+    fn date_words(locale: [u8], mut out: [u8]) -> u64 = "bloodcast_date_words"
+    fn front_app(remember: u64, mut out: [u8]) -> u64 = "bloodcast_front_app"
+    /// Whether the app of `target` is still in front.
+    fn target_stays() -> u64 = "bloodcast_target_stays"
+    fn target() -> i64 = "bloodcast_target"
+    /// Whether something else was in front of it, so that the system does not go back to it by itself.
+    fn target_covered() -> u64 = "bloodcast_target_covered"
+    /// The app that something was copied in just now, and then in a line each what else that may be called, see `is_left_out`.
+    fn copied_in(mut out: [u8]) -> u64 = "bloodcast_copied_in"
+    fn paste_rights() -> u64 = "bloodcast_paste_rights"
+    fn can_paste() -> u64 = "bloodcast_can_paste"
+    fn ask_paste() -> u64 = "bloodcast_ask_paste"
+    fn step_aside() = "bloodcast_step_aside"
+    /// Opens the page of a permission and leads through it: 2 the whole disk, 4 the clipboard. The other two come with asking.
+    fn allow(what: u64) = "bloodcast_allow"
+    /// Paste into it, and say `sorry` when that does not work.
+    fn paste(back: i64, sorry: [u8]) = "bloodcast_paste"
+    fn tell(text: [u8]) = "bloodcast_tell"
+    /// The same with a sound and for longer: a timer is up.
+    fn ring(text: [u8]) = "bloodcast_ring"
+    /// 1 once when the letters lie on other keys than before.
+    fn keys_moved() -> u64 = "bloodcast_keys_moved"
+    fn key_code(ch: u64, cmd: u64, fallback: u64) -> u64 = "bloodcast_key_code"
+    fn typed_with_cmd(code: u64) -> u64 = "bloodcast_typed_with_cmd"
+    fn shortcut_taken(code: u64, mods: u64) -> u64 = "bloodcast_shortcut_taken"
+    fn shortcut_kept(code: u64, mods: u64) -> u64 = "bloodcast_shortcut_kept"
+    /// 1 on a desktop where the user has to add the shortcuts, as on many small ones for Linux.
+    fn shortcut_by_hand() -> u64 = "bloodcast_shortcut_by_hand"
+    fn scale(settings: u64) -> f32 = "bloodcast_scale"
+    fn name_key(name: [u8], mut out: [u8]) -> u64 = "bloodcast_name_key"
+    fn draw_icon(kind: u64, wait: u64, box: f32, pt: f32, scale: f32, ink: u32, name: [u8], mut out: [u8]) -> u64 = "bloodcast_draw_icon"
+    fn forget_icons() = "bloodcast_forget_icons"
+    fn icon_ahead(box: f32, scale: f32, name: [u8]) = "bloodcast_icon_ahead"
+    fn icon_kept(how: [u8], name: [u8], mut out: [u8]) -> u64 = "bloodcast_icon_kept"
+    fn icon_keep(how: [u8], name: [u8], px: [u8]) = "bloodcast_icon_keep"
+    fn icons_made(lines: [u8]) = "bloodcast_icons_made"
+    fn icons_asked(mut out: [u8]) -> u64 = "bloodcast_icons_asked"
+    fn begin() = "bloodcast_begin"
+    fn hurry() = "bloodcast_hurry"
+    fn check_icons() = "bloodcast_check_icons"
+    fn icons_outdated() -> u64 = "bloodcast_icons_outdated"
+    fn emoji_known(lines: [u8], mut out: [u8]) -> u64 = "bloodcast_emoji_known"
+    fn menus_read() -> u64 = "bloodcast_menus_read"
+    fn menus_found(mut out: [u8]) -> u64 = "bloodcast_menus_found"
+    fn menus_drop() = "bloodcast_menus_drop"
+    fn menus_choose(id: u64, sorry: [u8]) -> u64 = "bloodcast_menus_choose"
+    fn photograph(settings: u64, path: [u8]) -> u64 = "bloodcast_photograph"
+    // Only there where `GUIDES` is on, see guides.blood.
+    fn guide_frame(window: u64, width: f32, rects: [f32], parents: [u32], names: [u8], text: [u8], quads: [ui.engine.QuadInst], runs: [ui.engine.TextRun], images: [ui.engine.ImageInst]) = "bloodcast_guide_frame"
+    fn guide_picture(image: u64, wide: u64, tall: u64, least: u64, name: [u8], px: [u8]) = "bloodcast_guide_picture"
+    fn guide_save(path: [u8]) = "bloodcast_guide_save"
+    fn guide_form(name: [u8], text: [u8]) = "bloodcast_guide_form"
+}
+
+priv fn push_rect(mut out: Vec<f32>, w: ui.Scene<Msg>, id: ui.Id, radius: f32, shown: f32) {
+    let r = w.rect_of(id) ?? ui.Rect.zero()
+    out.push(r.x)
+    out.push(r.y)
+    out.push(r.w)
+    out.push(r.h)
+    out.push(radius)
+    out.push(shown)
+}
+
+fn scrim_alpha(s: State) -> f32 {
+    if s.more_contrast { return SCRIM_ALPHA_MORE }
+    // On Linux the user chooses, and 25 looks like a Mac. Never so little that words get lost.
+    if s.os is .Linux { 1.0 - slid(s, "glass", s.prefs.glass).to_f32() * 0.008 } else { SCRIM_ALPHA }
+}
+
+/// How far from the bottom the rows start to fade: over controls, or at the margin, and further up while more follow.
+fn rim_fade(s: State) -> f32 {
+    if strip_h(s) == FOOTER_H { return FOOTER_H }
+    let rest = list_end(s) + foot_h(s) - LIST_H - s.scroll
+    EDGE + std.f32.max(0.0, std.f32.min(MORE_FADE, rest))
+}
+
+/// Over how much of the top they fade: only under what is scrolled away.
+fn top_fade(s: State) -> f32 { if previewing(s) || !has_list(s) { 0.0 } else { std.f32.max(0.0, std.f32.min(TOP_FADE, s.scroll)) } }
+
+/// Move the native glass under the controls where the scene last laid them out. Returns false on
+/// systems without native glass, where `draw` paints its own scrim and controls instead.
+fn sync_glass(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
+    let rects: Vec<f32> = []
+    // A message takes the place of the key hints.
+    let left = if w.rect_of(footer_id().child("say")) is .Some(_) { "say" } else { "hints" }
+    let foot = covered(opened_now(w))
+    push_rect(mut rects, w, footer_id().child(left), FLOAT_RADIUS, foot)
+    push_rect(mut rects, w, footer_id().child("news").child("update"), FLOAT_RADIUS, foot)
+    let skin = w.rect_of(skin_id()) ?? ui.Rect.zero()
+    // A filter can be as wide as the menu. All buttons have the same height.
+    let grown = if skin.h > 0.0 { (skin.h - MORE_D) / ((if s.menu.open { menu_height(s.menu) } else { s.root.menu_h }) - MORE_D) } else { 0.0 }
+    push_rect(mut rects, w, face_id(s), MORE_D / 2.0, face_shown(s, skin.w > 0.0, grown, opened_now(w)))
+    push_rect(mut rects, w, skin_id(), skin_radius(grown), skin_shown(s, grown))
+    let list_w = if s.setup.on { 0.0 } else if is_reading(s) { LOG_W } else if s.mode.has_preview() && s.results.len() > 0u64 && !previewing(s) { NARROW_W } else { WIN_W }
+    let shape = shape_of(w)
+    let drop = drop_of(w)
+    let edge: Vec<f32> = [HEADER_H, top_fade(s), if strip_h(s) == FOOTER_H { FOOTER_H / 2.0 } else { 0.0 }, list_w, EDGE, shape[0], shape[1], drop[0], drop[1], drop[2], drop[3], if is_bar(s) { 1.0 } else { 0.0 }, come_now(w)]
+    for n in necks_of(s, w) { edge.push(n) }
+    let glass = Native.glass_sync(scrim_alpha(s), rim_fade(s), edge, rects) == 1u64
+    glass
+}
+
+/// Lay the switches of macOS over the second step of the setup, or take them away. Returns whether one of them moved, which
+/// shows with `Native.films_go`.
+fn sync_switches(s: State, w: ui.Scene<Msg>) -> bool needs { Native } {
+    if s.os is .Linux || s.headless { return false }
+    let lines: Vec<str> = []
+    let rects: Vec<f32> = []
+    if s.setup.on && s.setup.step == 1u64 {
+        let come = (w.rect_of(came_id()) ?? ui.Rect.zero()).w / CAME_W
+        for row in setup_rows(s) {
+            let .Flip { key, on, .. } = row else { continue }
+            let .Some(r) = w.rect_of(switch_id(key)) else { continue }
+            lines.push("$key\t${if on { "1" } else { "0" }}")
+            for n in [r.x, r.y, r.w, r.h, come] { rects.push(n) }
+        }
+    }
+    Native.switches(std.text.join(lines, "\n"), rects) == 1u64
+}
+
+/// Do what the user did with them.
+fn poll_switches(mut s: State) needs { Native } {
+    if s.os is .Linux || s.headless { return }
+    loop {
+        let event = text_from(256u64) { mut out => Native.switch_event(mut out) }
+        if event.len() == 0u64 { return }
+        let parts = event.split("\t")
+        if !s.setup.on || parts.len() != 2u64 { continue }
+        if pane_event(s, parts[0], parts[1]) is .Some(msg) { update(mut s, .Pane(msg)) }
+        s.dirty = true
+    }
+}
+
+/// Things move, unless the user asked macOS for less motion.
+fn motion_pref() -> ui.MotionPref needs { Native } { if Native.less_motion() == 1u64 { .Instant } else { .Full } }
+
+/// What `fill` wrote, as text. One name or title that is not written as UTF-8 does not cost the others.
+priv fn text_from(cap: u64, fill: |mut [u8]| -> u64) -> str {
+    let bytes = Vec.filled<u8>(cap, 0u8)
+    let n = fill(mut bytes)
+    std.text.from_utf8_lossy(bytes.view_of()[0u64..n])
+}
+
+/// Where each of `paths` leads in truth, in their order: `""` for one that leads to nothing. Nobody waits for a disk that does not
+/// answer. `.None` while that is not known, and in the end the paths as they are.
+fn leads_to(paths: Vec<str>) -> Option<Vec<str>> needs { Native } {
+    if paths.len() == 0u64 { return .Some([]) }
+    let asked = ""
+    for p in paths { asked.push("${p.replace("\n", " ")}\n") }
+    let told = text_from(asked.len() + paths.len() * 1025u64) { mut out => Native.real_paths(asked, mut out) }
+    if told.len() == 0u64 { return .None }
+    let real: Vec<str> = [p.clone() for p in told.split("\n")]
+    real.truncate(paths.len())
+    .Some(real)
+}
+
+/// The name of the app in front, or `""` when that is Bloodcast. With `remember`, it also becomes
+/// the app that `Native.paste` pastes into.
+fn front_app(remember: bool) -> str needs { Native } {
+    text_from(512u64) { mut out => Native.front_app(if remember { 1u64 } else { 0u64 }, mut out) }
+}
+
+/// Take what `Native.ask_around` found out, once: a line that says whether Bloodcast may paste and what it may do
+/// with windows, then the bundle paths of the running apps.
+fn poll_around(mut s: State) needs { Native } {
+    let nothing: Vec<u8> = []
+    let n = Native.around(mut nothing)
+    if n == 0u64 { return }
+    let lines = text_from(n) { mut out => Native.around(mut out) }.lines()
+    let rights = if lines.len() > 0u64 { lines[0].split("\t") } else { [] }
+    if rights.len() != 2u64 { return }
+    let powers = std.text.parse_u64(rights[1]) ?? s.windows.powers
+    if s.os is .Mac { note_pasting(mut s, powers & MUST_ASK == 0u64) }
+    take_around(mut s, rights[0] == "1", powers, [lines[i].clone() for i in 1..lines.len()])
+}
+
+/// Give freshly scanned `apps` the names that macOS shows. Those in `known` keep theirs, which saves asking.
+fn show_names(mut apps: Vec<AppEntry>, known: Vec<AppEntry>, home: str) needs { Native } {
+    // On Linux they are in the files the apps were found by.
+    if this_os() is .Linux { return note_letters(mut apps) }
+    let old: Map<str, str> = Map.new<str, str>()
+    for a in known { old.insert(a.path.clone(), a.name.clone()) }
+    let shown: Vec<str> = []
+    for a in apps {
+        let name = old.lookup_str(a.path) ?? ""
+        shown.push(if name.len() > 0u64 { name } else { text_from(512u64) { mut out => Native.app_name(a.path, mut out) } })
+    }
+    take_names(mut apps, shown, home)
+    note_letters(mut apps)
+}
+
+/// The app's version, or `""` when it runs outside its bundle.
+fn app_version() -> str needs { Native } { text_from(64u64) { mut out => Native.version(mut out) } }

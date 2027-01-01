@@ -1,0 +1,22 @@
+namespace kit
+
+test "a site is asked first, and then its answer is there or why not" {
+    let r = Rows {}
+    assert get(mut r, Ask {}, "https://a.b/", "A") is .None && r.text == "fetch https://a.b/\n"
+    let done = Rows {}
+    assert get(mut done, Ask { came: [.Text("x")] }, "https://a.b/", "A") == .Some("x") && done.text == ""
+    let bad = Rows {}
+    assert get(mut bad, Ask { came: [.Failed(429)] }, "https://a.b/", "A") is .None && bad.text == "nothing A was asked too often. Wait a moment\n"
+    let under = Rows {}
+    assert get(mut under, Ask { came: [.Failed(503)], facts: [("more", "2")] }, "https://a.b/", "A") is .None && under.text.starts_with("say A has")
+    assert trouble(1, "A").contains("not reachable") && trouble(503, "A").contains("later")
+}
+
+test "the words of a site are told when they are for people" {
+    assert reason("{\"message\":\"Name is taken\"}") == "Name is taken" && reason("{\"errors\":[{\"detail\":\"Too long,\\nsorry\"}]}") == "Too long, sorry"
+    assert reason("{\"error\":\"invalid_request\",\"error_description\":\"No such list\"}") == "No such list" && reason("Wrong date") == "Wrong date"
+    for none in ["", "<html>No", "{\"error\":\"invalid_request\"}", "{\"error\":7}", "{broken", "[]", "a b ".repeat(60u64)] { assert reason(none) == "" }
+    assert trouble_with(422, "A", "Wrong date") == "A says: Wrong date"
+    let plain: Vec<(i64, str)> = [(404, "{\"message\":\"Not Found\"}"), (401, "Bad key here"), (429, "Slow down there"), (500, "Stack trace here"), (1, "Not a site")]
+    for (code, said) in plain { assert trouble_with(code, "A", said) == trouble(code, "A") }
+}

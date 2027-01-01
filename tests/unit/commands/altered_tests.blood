@@ -1,0 +1,17 @@
+namespace bloodcast
+
+priv fn copy(path: str) -> Want { read_wants("image $path\nbeside Small\n")[0].clone() }
+
+test "a copy goes next to a picture only where that is allowed, or when the user does something with it" {
+    let s = State { home: "/Users/jo", own_dir: "/Users/jo/.bloodcast" }
+    let e = read_extension("one", "name One\nneeds images\nneeds selection\nneeds folder ~/Shots write\nneeds folder ~/Old\ncommand look Look\n") ?? Extension { id: "", name: "" }
+    let done = Thinking { parts: "do\0look\0\0", files: ["/Users/jo/a.jpg"] }
+    assert (altering_parts(s, e, copy("/Users/jo/a.jpg"), done) ?? "").ends_with("/Users/jo\0a Small\0new\0")
+    // Rows are only looked at, and while it rests nobody is there.
+    for t in [Thinking { parts: "rows\0look\0\0", files: done.files.clone() }, Thinking { rests: true, ..done.clone() }] {
+        assert altering_parts(s, e, copy("/Users/jo/a.jpg"), t) is .None && altering_parts(s, e, copy("~/Shots/b.png"), t) is .Some(_)
+    }
+    // To look at it leaves nothing there.
+    assert altering_parts(s, e, read_wants("image /Users/jo/a.jpg\n")[0], Thinking { parts: "rows\0look\0\0", files: done.files.clone() }) is .Some(_)
+    for path in ["~/Old/c.jpg", "~/Shots/../d.jpg", "/Users/jo/other.jpg"] { assert altering_parts(s, e, copy(path), done) is .None }
+}

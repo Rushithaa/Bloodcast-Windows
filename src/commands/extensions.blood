@@ -1,0 +1,708 @@
+/// Extensions: small programs that add something to the search, each in a folder of its own in `extensions`. Bloodcast
+/// starts one with what is typed, it prints what to show, and it ends. None is running while nobody looks at it.
+///
+/// What an extension says is lines of a word and a text. `\n` in a text begins a new line, and `\\` is a backslash.
+namespace bloodcast
+
+pub const EXTENSION_KEY: str = "ext:"
+/// As many as anybody could want, so that a folder of something else is not read for ever.
+priv const MOST_EXTENSIONS: u64 = 10000
+/// So many commands of extensions fit what is typed at most, the best of them. The empty search lists more.
+pub const MOST_FITTING: u64 = 100
+pub const MOST_LISTED: u64 = 500
+/// No score is higher, apart from an alias.
+priv const SCORES: u64 = 2048
+const MOST_EXTENDED: u64 = 1000
+/// A row has one thing that Return does and a menu for the others.
+const MOST_ACTS: u64 = 12
+priv const MOST_ABOUT: u64 = 65536
+priv const MOST_ICON: u64 = 900
+priv const SETTING_KINDS: [str; 11] = ["text", "secret", "switch", "site", "folder", "choice", "account", "file", "app", "browser", "long"]
+
+/// One thing to find in the search that an extension adds.
+@derive(Eq)
+pub struct ExtensionCommand {
+    /// What the program is given to tell it from the others.
+    pub id: str
+    pub name: str
+    pub about: str = ""
+    /// More words that find it.
+    pub words: str = ""
+    pub icon: str = ""
+    /// What its empty field says.
+    pub hint: str = ""
+    /// It makes its rows from what is typed. Those of the others are narrowed down by it.
+    pub live: bool = false
+    pub quiet: bool = false
+    /// When it is run by itself, if the user wants that (every.blood).
+    pub every: Every = Every {}
+    pub filters: Vec<(str, str)> = []
+    /// Made once for the search, which goes through all commands at every letter: its key, what else finds it, and which letters
+    /// are in all of that, see `letters_in`.
+    pub key: str = ""
+    pub also: str = ""
+    pub letters: u64 = 0
+}
+
+@derive(Eq)
+pub struct Extension {
+    /// The name of its folder.
+    pub id: str
+    pub name: str
+    pub about: str = ""
+    pub by: str = ""
+    pub version: str = ""
+    pub icon: str = "bloodcast"
+    /// What it uses beyond its own folder, such as `internet example.org`.
+    pub needs: Vec<str> = []
+    pub settings: Vec<ExtensionSetting> = []
+    pub commands: Vec<ExtensionCommand> = []
+    /// It came from the marketplace, which can bring a newer one. Another is somebody's own, also with the name of one there.
+    pub from_market: bool = false
+    /// The names of what the user allowed it while it ran (permits.blood).
+    pub allowed: Vec<str> = []
+    /// It runs by itself, as it is now (every.blood).
+    pub alone: bool = false
+}
+
+/// Something to fill in before or while an extension is used.
+@derive(Eq)
+pub struct ExtensionSetting {
+    pub id: str
+    pub name: str
+    pub about: str = ""
+    /// One of `SETTING_KINDS`.
+    pub kind: str = "text"
+    pub choices: Vec<(str, str)> = []
+    /// Where to get it.
+    pub link: str = ""
+    /// Nothing works without it.
+    pub must: bool = false
+    /// What it is set to. Of a secret and an account only `yes`, once there is one.
+    pub value: str = ""
+    /// Of a secret and an account: the sites that it belongs to, see bounds.blood.
+    pub sites: Vec<str> = []
+    /// What an account is, see account.blood.
+    pub account: Account = Account {}
+}
+
+/// A place in an extension: one of its commands, or what a row of it leads to.
+@derive(Eq)
+pub struct ExtensionPlace {
+    pub extension: str
+    pub command: str
+    pub title: str
+    /// What the row handed over, or `""` at the start.
+    pub value: str = ""
+    pub quiet: bool = false
+    /// Its settings are meant, or the one that `value` names.
+    pub setup: bool = false
+    /// What it was handed from another result, see handing.blood.
+    pub handed: Option<Handed> = Option.None
+}
+
+@derive(Copy, Eq, Show)
+pub enum ActKind {
+    Copy
+    /// A picture of its own, onto the clipboard.
+    Picture
+    /// Nothing is on the clipboard after it.
+    Clear
+    Paste
+    Open
+    Show
+    /// A picture of its own, as the background of the desktop.
+    Wallpaper
+    /// A text very large across the screen.
+    Large
+    /// Set an alarm.
+    Remind
+    /// Another list of the same extension.
+    Go
+    Page
+    /// The extension does it, and then its rows are made anew.
+    Do
+    /// Its settings, or one of them.
+    SetUp
+}
+
+@derive(Eq)
+pub struct ExtensionAct {
+    pub kind: ActKind
+    pub value: str
+    pub label: str = ""
+    /// It destroys something and asks first.
+    pub asks: bool = false
+    /// What it copies stays out of the history, and other apps are told so.
+    pub hidden: bool = false
+    /// The app that opens it (openers.blood).
+    pub with: str = ""
+    pub questions: Vec<Question> = []
+    /// What is done after it, in this order (series.blood).
+    pub then: Vec<ExtensionAct> = []
+}
+
+pub struct ExtensionRow {
+    pub title: str
+    /// What it is, right behind the title. What one compares is in the note, at the end.
+    pub beside: str = ""
+    pub note: str = ""
+    pub icon: str = ""
+    pub section: str = ""
+    pub picture: str = ""
+    /// More words that find it.
+    pub words: str = ""
+    pub acts: Vec<ExtensionAct> = []
+}
+
+/// What an extension printed.
+pub struct Told {
+    pub rows: Vec<ExtensionRow> = []
+    /// Said once, at the bottom.
+    pub say: str = ""
+    /// Why there is nothing, in place of the rows.
+    pub nothing: str = ""
+    pub failed: bool = false
+    pub again: u64 = 0
+    /// What the program is handed for the next page, or `""` when there is none (further.blood).
+    pub more: str = ""
+    pub tiles: bool = false
+    pub page: str = ""
+    pub actions: Vec<ExtensionAct> = []
+}
+
+/// The open extension.
+pub struct Extending {
+    /// The way to what is open, that last. Empty while none is.
+    pub way: Vec<ExtensionPlace> = []
+    pub told: Told = Told {}
+    /// What was said at the last visits, see `trial.blood`. It outlives the rest.
+    pub last: Vec<LastRows> = []
+    /// The question that `told` answers, or `""`.
+    pub answered: str = ""
+    /// Something for it to do, once.
+    pub errand: Option<ExtensionAct> = Option.None
+    /// What the user did not allow since it was opened (permits.blood).
+    pub refused: Vec<str> = []
+    /// Its rows have to be made again.
+    pub stale: bool = false
+    /// When the question on screen was first seen.
+    pub since: u64 = 0
+    pub seen: str = ""
+    pub view: ExtensionView = ExtensionView {}
+    /// What is selected in the app in front, once it told, and one more than `State.shows` when it was asked.
+    pub selected: Option<str> = Option.None
+    pub selected_files: Vec<str> = []
+    pub asked_for: u64 = 0
+    /// The apps that open a web page, with their names, once that was asked.
+    pub browsers: Option<Vec<(str, str)>> = Option.None
+}
+
+pub fn is_extending(s: State) -> bool { s.mode is .Extension && s.extending.way.len() > 0u64 }
+
+pub fn extension_of(s: State, id: str) -> Option<Extension> { if s.extensions.find_index(|e| e.id == id) is .Some(at) { s.extensions.get_cloned(at) } else { .None } }
+
+/// The place on screen. Only while one is open.
+pub fn extension_place(s: State) -> ExtensionPlace { s.extending.way[s.extending.way.len() - 1u64].clone() }
+
+fn command_at(s: State, p: ExtensionPlace) -> Option<ExtensionCommand> {
+    let e = extension_of(s, p.extension)?
+    let at = e.commands.find_index(|c| c.id == p.command)?
+    e.commands.get_cloned(at)
+}
+
+/// What the open extension is called.
+pub fn owner_name(s: State) -> str { if extension_of(s, extension_place(s).extension) is .Some(e) { e.name.clone() } else { "" } }
+
+pub fn not_finished(s: State) -> str { "Could not finish with “${owner_name(s)}”" }
+
+/// The sign of the open command.
+pub fn extension_symbol(s: State) -> str { if command_at(s, extension_place(s)) is .Some(c) { c.icon.clone() } else { s.mode.symbol() } }
+
+/// Whether the rows on screen are made from what is typed.
+pub fn is_live(s: State) -> bool { if command_at(s, extension_place(s)) is .Some(c) { c.live } else { false } }
+
+/// `text` with its signs for a new line as such.
+pub fn unwritten(text: str) -> str {
+    if !text.contains("\\") { return text.clone() }
+    let out = ""
+    let at: u64 = 0
+    let from: u64 = 0
+    while at + 1u64 < text.len() {
+        if text.byte(at) == 92u8 {
+            let b = text.byte(at + 1u64)
+            if b == 110u8 || b == 92u8 {
+                out.push(text[from..at])
+                out.push(if b == 110u8 { "\n" } else { "\\" })
+                at += 2u64
+                from = at
+                continue
+            }
+        }
+        at += 1u64
+    }
+    out.push(text[from..])
+    out
+}
+
+/// A line as its word and its text.
+pub fn word_and_text(line: str) -> (str, str) {
+    let l = line.trim()
+    let at: u64 = 0
+    while at < l.len() && l.byte(at) != 32u8 { at += 1u64 }
+    if at == l.len() { return (l, "") }
+    let word = l[0u64..at].clone()
+    let rest = l[at + 1u64..].trim()
+    (word, rest)
+}
+
+/// Whether `id` can be a folder of ours, or a word that a program is given.
+pub fn is_plain_id(id: str) -> bool {
+    if id.len() == 0u64 || id.len() > 60u64 || id.byte(0u64) == 45u8 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !((b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8) { return false }
+    }
+    true
+}
+
+/// Take a line of `about.txt` that is about a setting. Returns false for one that is not.
+priv fn read_setting(mut x: ExtensionSetting, word: str, said: str) -> bool {
+    match word {
+        "about" => x.about = said.clone()
+        "kind" => if SETTING_KINDS.any(|k| k == said) { x.kind = said.clone() }
+        "start" => x.value = said.clone()
+        "must" => x.must = true
+        "link" => x.link = said.clone()
+        "site" => x.sites.push(said.clone())
+        "choice" => {
+            let (value, name) = word_and_text(said)
+            x.choices.push((value.clone(), if name.len() > 0u64 { name } else { value }))
+        }
+        _ => return read_account(mut x.account, word, said)
+    }
+    true
+}
+
+/// Read `about.txt` of the extension in the folder `id`. `None` when it says too little to be used.
+pub fn read_extension(id: str, text: str) -> Option<Extension> {
+    let why = ""
+    read_about(id, text, mut why)
+}
+
+/// What the extension `id` lacks to be used.
+pub fn missing_part(id: str, line: str, place: str) -> str { "The extension “$id” lacks “$line” in $place" }
+
+priv fn refused_line(id: str, number: u64, mut why: str) -> Option<Extension> {
+    why = "The extension “$id” has a mistake in line $number of about.txt"
+    .None
+}
+
+/// The same as `read_extension`, with `why` it can't be used.
+pub fn read_about(id: str, text: str, mut why: str) -> Option<Extension> {
+    if !is_plain_id(id) {
+        why = "The folder “${head_of(id, 60u64)}” can only have a-z, 0-9 and - in its name"
+        return .None
+    }
+    let out = Extension { id: id.clone(), name: "" }
+    let first: Vec<(str, str)> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1u64
+        let (word, rest) = word_and_text(line)
+        let said = one_line(rest, 400u64)
+        if word == "command" {
+            let (cid, name) = word_and_text(said)
+            if !is_plain_id(cid) || name.len() == 0u64 || out.commands.any(|c| c.id == cid) { return refused_line(id, number, mut why) }
+            out.commands.push(ExtensionCommand { id: cid, name, filters: std.mem.take(mut first) })
+            continue
+        }
+        let n = out.commands.len()
+        if word == "setting" && n == 0u64 {
+            let (sid, name) = word_and_text(said)
+            if !is_plain_id(sid) || name.len() == 0u64 || out.settings.any(|x| x.id == sid) { return refused_line(id, number, mut why) }
+            out.settings.push(ExtensionSetting { id: sid, name })
+            continue
+        }
+        if n == 0u64 && out.settings.len() > 0u64 {
+            if read_setting(mut out.settings[out.settings.len() - 1u64], word, said) { continue }
+        }
+        if n == 0u64 {
+            match word {
+                "name" => out.name = said
+                "about" => out.about = said
+                "by" => out.by = said
+                "version" => out.version = said
+                "icon" => out.icon = one_line(rest, MOST_ICON)
+                "needs" => out.needs.push(said)
+                "filter" => add_filter(mut first, said)
+                // A newer Bloodcast may know more words.
+                _ => {}
+            }
+            continue
+        }
+        match word {
+            "about" => out.commands[n - 1u64].about = said
+            "words" => out.commands[n - 1u64].words = said
+            "icon" => out.commands[n - 1u64].icon = one_line(rest, MOST_ICON)
+            "hint" => out.commands[n - 1u64].hint = said
+            "filter" => add_filter(mut out.commands[n - 1u64].filters, said)
+            "quiet" => out.commands[n - 1u64].quiet = true
+            "live" => out.commands[n - 1u64].live = true
+            "every" => out.commands[n - 1u64].every = read_every(said)
+            _ => {}
+        }
+    }
+    let missing = if out.name.len() == 0u64 { "name" } else if out.commands.len() == 0u64 { "command" } else if out.settings.any(|x| x.kind == "account" && !whole_account(out, x.account)) { "sign-in" } else { "" }
+    if missing.len() > 0u64 {
+        why = missing_part(id, missing, "about.txt")
+        return .None
+    }
+    // Only the user chooses a file, or an app.
+    for x in mut out.settings { if x.kind is "file" | "account" | "secret" | "app" | "browser" { x.value = "" } }
+    out.settings = with_client_settings(out.settings)
+    for c in mut out.commands {
+        if c.icon.len() == 0u64 { c.icon = out.icon.clone() }
+        c.key = "$EXTENSION_KEY${out.id}/${c.id}"
+        c.also = plain("${out.name} ${c.about} ${c.words}")
+        c.letters = letters_in(c.name) | letters_in(c.also)
+    }
+    .Some(out)
+}
+
+fn act_kind(word: str) -> Option<ActKind> {
+    match word {
+        "copy" | "copy-secret" => .Some(.Copy)
+        "copy-picture" => .Some(.Picture)
+        "clear-clipboard" => .Some(.Clear)
+        "paste" => .Some(.Paste)
+        "open" => .Some(.Open)
+        "show" => .Some(.Show)
+        "wallpaper" => .Some(.Wallpaper)
+        "large" => .Some(.Large)
+        "remind" => .Some(.Remind)
+        "page" => .Some(.Page)
+        "go" => .Some(.Go)
+        "do" | "ask" => .Some(.Do)
+        "settings" => .Some(.SetUp)
+        _ => .None
+    }
+}
+
+/// Read what an extension printed.
+/// Only Bloodcast's own answers have a zero byte.
+pub fn read_told(printed: str) -> Told {
+    let text = if printed.contains("\0") { printed.replace("\0", "") } else { printed.clone() }
+    let out = Told {}
+    let section = ""
+    for line in text.lines() {
+        let (word, rest) = word_and_text(line)
+        if word == "tiles" && out.rows.len() == 0u64 { out.tiles = true }
+        if word == "again" { out.again = repeat_interval(rest) }
+        if word == "more" { out.more = read_further(rest) }
+        if word == "section" {
+            section = one_line(rest, 100u64)
+            continue
+        }
+        if word == "say" { out.say = one_line(unwritten(rest), 200u64) }
+        if word == "nothing" { out.nothing = one_line(unwritten(rest), 200u64) }
+        if word == "row" {
+            if out.rows.len() == MOST_EXTENDED { break }
+            out.rows.push(ExtensionRow { title: one_line(unwritten(rest), 400u64), section: section.clone() })
+            continue
+        }
+        let n = out.rows.len()
+        if n == 0u64 {
+            if word == "page" { out.page = unwritten(rest) } else { read_act(mut out.actions, word, rest) }
+            continue
+        }
+        match word {
+            "picture" => out.rows[n - 1u64].picture = unwritten(rest)
+            "beside" => out.rows[n - 1u64].beside = one_line(unwritten(rest), 300u64)
+            "note" => out.rows[n - 1u64].note = one_line(unwritten(rest), 200u64)
+            "icon" => out.rows[n - 1u64].icon = one_line(rest, MOST_ICON)
+            "words" => out.rows[n - 1u64].words = one_line(rest, 400u64)
+            _ => read_act(mut out.rows[n - 1u64].acts, word, rest)
+        }
+    }
+    // Return does something on every row: one that only tells something can be copied.
+    for i in 0..out.rows.len() { if out.rows[i].acts.len() == 0u64 { out.rows[i].acts.push(ExtensionAct { kind: .Copy, value: out.rows[i].title.clone() }) } }
+    out
+}
+
+/// What macOS and Linux only show or play, by the end of its name.
+priv const DOCUMENTS: str = " png jpg jpeg gif webp heic tiff svg pdf txt md csv tsv json xml yaml log html mp3 m4a wav aac flac mp4 m4v mov webm epub ics vcf doc docx xls xlsx ppt pptx odt ods odp pages numbers key "
+
+/// Whether an extension may hand `to` to macOS as an address. Other apps' links work; a scheme that carries a script, a
+/// file, or a shortcut that runs by itself does not.
+priv fn safe_address(to: str) -> bool {
+    for i in 0..to.len() { let b = to.byte(i); if b < 32u8 || b == 127u8 { return false } }
+    let low = to.lower()
+    if low.starts_with("file:") || low.starts_with("javascript:") || low.starts_with("data:") || low.starts_with("vbscript:") { return false }
+    // Shortcuts has three names, and more than one way to say that a shortcut is to run.
+    let at = std.text.find(low, ":") ?? return true
+    let app = low[0u64..at].clone()
+    let rest = low[at + 1u64..].clone()
+    !["shortcuts", "shortcuts-production", "workflow"].any(|a| a == app) || ["//", "//create-shortcut", "//gallery"].any(|r| r == rest) || rest.starts_with("//open-shortcut?")
+}
+
+/// Open `what` for an extension. It can write files, and some start a program when they are opened. So of files it opens documents,
+/// and the apps that are installed. Any other is shown in its folder, where the user sees what it is.
+fn opening_of(s: State, what: str) -> Action {
+    let to = open_target(what, s.home)
+    if !to.starts_with("/") { return if safe_address(to) { .Open(to) } else { .None } }
+    let name = (to.split("/")[to.split("/").len() - 1u64]).lower()
+    let kind = name.split(".")[name.split(".").len() - 1u64]
+    let app = !to.contains("/..") && if s.os is .Linux { to.starts_with("/usr/share/applications/") && kind == "desktop" } else { kind == "app" && (["/Applications/", "/System/Applications/", "/System/Library/CoreServices/"].any(|p| to.starts_with(p)) || (std.text.strip_prefix(to, s.home) ?? "").starts_with("/Applications/")) }
+    if app || (name.contains(".") && DOCUMENTS.contains(" $kind ")) { .Open(to) } else { .Reveal(to) }
+}
+
+/// What `act` does, for the row called `title`.
+fn action_for(s: State, act: ExtensionAct, title: str) -> Action {
+    if act.then.len() > 0u64 { return .Errand(act.clone()) }
+    match act.kind {
+        .Copy => .Copy(act.value.clone())
+        .Paste => if s.can_paste { .Paste(act.value.clone()) } else { .Copy(act.value.clone()) }
+        .Open => opening(s, extension_place(s).extension, act)
+        .Picture => copying_kept(s, extension_place(s).extension, act.value)
+        .Wallpaper => onto_desktop(s, extension_place(s).extension, act.value)
+        .Large => .ShowLarge(act.value.clone())
+        .Clear => .EmptyClipboard
+        .Remind => reminding(act.value, s.now)
+        .Show => .Reveal(act.value.clone())
+        .Go | .SetUp => {
+            let here = extension_place(s)
+            .Enter(ExtensionPlace { extension: here.extension.clone(), command: here.command.clone(), title: title.clone(), value: act.value.clone(), setup: act.kind is .SetUp })
+        }
+        .Do | .Page => .Errand(act.clone())
+    }
+}
+
+/// What `act` is called where the extension gives it no name.
+fn act_label(s: State, act: ExtensionAct) -> str {
+    if act.label.len() > 0u64 { return act.label.clone() }
+    match act.kind {
+        .Copy | .Picture => "Copy"
+        .Clear => "Clear Clipboard"
+        .Wallpaper => "Set Wallpaper"
+        .Large => "Show Large"
+        .Remind => "Remind Me"
+        .Paste => paste_label(s)
+        .Open | .Go | .Page => "Open"
+        .Show => s.os.show_label()
+        .Do => "Run"
+        .SetUp => "Settings"
+    }
+}
+
+/// What Return does with a row of an extension, in words, or `""` when it does nothing.
+pub fn extended_label(s: State, item: ResultItem) -> str { if s.extending.told.rows.get_view(item.source) is .Some(r) { if r.acts.len() > 0u64 { act_label(s, r.acts[0]) } else { "" } } else { "" } }
+
+/// What more there is to do with it.
+pub fn extended_actions(s: State, item: ResultItem) -> Vec<MenuItem> {
+    let .Some(r) = s.extending.told.rows.get_view(item.source) else { return [] }
+    let out = act_menu(s, r)
+    add_setup(mut out, s, extension_place(s))
+    out
+}
+
+fn act_menu(s: State, r: ExtensionRow) -> Vec<MenuItem> {
+    let out: Vec<MenuItem> = []
+    for i in 0..r.acts.len() {
+        let a = r.acts[i]
+        let act = action_for(s, a, r.title)
+        let label = act_label(s, a)
+        out.push(MenuItem { label: label.clone(), act: if a.asks { .AskFirst { question: if a.kind is .Clear { "$label now?" } else { "$label ${head_of(r.title, 60u64)} now?" }, act } } else { .Run(act) }, danger: a.asks, apart: a.asks && i > 0u64 })
+    }
+    out
+}
+
+/// The commands of extensions that fit, the best of them, or with `every` all.
+pub fn add_extensions(mut out: Vec<ResultItem>, s: State, f: Search, every: bool) {
+    let empty = f.q.len() == 0u64
+    let fits: Vec<(i64, u64, u64)> = []
+    let wanted = letters_in(f.q)
+    // A letter of another script is found in more than one way, and one that is wrong is not there.
+    if wanted == ALL_LETTERS || f.guess { wanted = 0 }
+    for i in 0..s.extensions.len() {
+        for n in 0..s.extensions[i].commands.len() {
+            let c = s.extensions[i].commands[n]
+            if (c.letters & wanted) != wanted && (f.aliases.len() == 0u64 || !f.aliases.contains(c.key)) { continue }
+            if rank(f, if empty { 0 } else { fit_score(f, s, c.name, c.also) }, -10, c.key) is .Some(score) { fits.push((score, i, n)) }
+        }
+    }
+    if !every {
+        // What is used is always there.
+        if empty && fits.len() > MOST_LISTED { for x in mut fits { if s.favorites.contains(s.extensions[x.1].commands[x.2].key) || f.heats.contains(s.extensions[x.1].commands[x.2].key) { x.0 = 1 } } }
+        keep_best(mut fits, if empty { MOST_LISTED } else { MOST_FITTING })
+    }
+    for (score, i, n) in fits {
+        let e = s.extensions[i]
+        let c = e.commands[n]
+        add(mut out, ResultItem {
+            kind: .Command, title: c.name.clone(), note: if e.name == c.name { "Extension" } else { e.name.clone() }, payload: c.icon.clone()
+            action: .Enter(ExtensionPlace { extension: e.id.clone(), command: c.id.clone(), title: c.name.clone(), quiet: c.quiet }), score: if empty { 0 } else { score }, key: c.key.clone(), section: "Commands"
+        })
+    }
+}
+
+priv fn score_place(score: i64) -> u64 { std.num.min<u64>(std.num.max<i64>(score, 0).to_u64(), SCORES - 1u64) }
+
+/// Keep the `most` with the highest score, in their order. Counting how many have each score is enough for that, and much faster than
+/// to sort thousands at every letter.
+pub fn keep_best(mut fits: Vec<(i64, u64, u64)>, most: u64) {
+    if fits.len() <= most { return }
+    let count: Vec<u64> = [0u64 for _ in 0..SCORES]
+    for x in fits { count[score_place(x.0)] += 1u64 }
+    // From the best down, until no more go in. Of the last score only the first ones do.
+    let least = SCORES
+    let room = most
+    while least > 0u64 && count[least - 1u64] <= room {
+        least -= 1u64
+        room -= count[least]
+    }
+    let out: Vec<(i64, u64, u64)> = []
+    for x in fits {
+        let at = score_place(x.0)
+        if at >= least { out.push(x) } else if at + 1u64 == least && room > 0u64 {
+            out.push(x)
+            room -= 1u64
+        }
+    }
+    fits = out
+}
+
+pub fn is_extension(item: ResultItem) -> bool { item.key.starts_with(EXTENSION_KEY) }
+
+/// The rows of the open extension.
+pub fn add_extended(mut out: Vec<ResultItem>, s: State, f: Search) {
+    if !is_extending(s) { return }
+    let live = is_live(s)
+    let icon = if command_at(s, extension_place(s)) is .Some(c) { c.icon.clone() } else { "" }
+    for i in 0..s.extending.told.rows.len() {
+        let r = s.extending.told.rows[i]
+        // It has chosen them for what is typed already.
+        let fit: Option<i64> = if live { .Some(0) } else { rank(f, fit_score(f, s, r.title, "${r.beside} ${r.note} ${r.words}"), 0, "") }
+        let .Some(score) = fit else { continue }
+        add(mut out, ResultItem {
+            kind: .Extended, title: r.title.clone(), note: r.note.clone(), payload: if r.icon.len() > 0u64 { r.icon.clone() } else { icon.clone() }
+            action: if r.acts.len() > 0u64 { action_for(s, r.acts[0], r.title) } else { .None }, confirm: r.acts.len() > 0u64 && r.acts[0].asks, score, source: i
+            section: if f.q.len() > 0u64 && !live { "Results" } else if r.section.len() > 0u64 { r.section.clone() } else { extension_place(s).title }
+        })
+    }
+}
+
+/// What an extension is asked now, as the parts that its program is started with.
+pub fn extension_question(s: State) -> str {
+    let p = extension_place(s)
+    "rows\0${p.command}\0${p.value}\0${if is_live(s) && !is_asking(s) && s.extending.view.from_row is .None { typed_for(s) } else { "" }}\0"
+}
+
+/// Go to `p`, from the search or from a row of the same extension.
+pub fn enter_extension(mut s: State, p: ExtensionPlace, inside: bool) {
+    if !inside {
+        s.extending = Extending { last: s.extending.last.clone() }
+        if command_at(s, p) is .Some(c) {
+            s.extending.view.filters = c.filters.clone()
+            if c.filters.len() > 0u64 { s.only = c.filters[0].0.clone() }
+        }
+    }
+    // Who goes there wants it after all.
+    s.extending.refused = []
+    s.extending.way.push(ExtensionPlace { value: if p.setup { "" } else { p.value.clone() }, ..p.clone() })
+    forget_told(mut s)
+    stand_in(mut s)
+}
+
+/// Do what a row of an extension does to the search itself. Returns false for everything else.
+pub fn goes_on_extending(mut s: State, act: Action) -> bool {
+    if act is .Answer(answer) && (takes_permit(mut s, answer) || takes_every(mut s, answer) || takes_sign_in(mut s, answer) || opens_folder(mut s, answer) || finish_extension_questions(mut s, answer)) { return true }
+    if act is .Errand(what) {
+        if what.then.len() > 0u64 { begin_series(mut s, what) } else if what.kind is .Page { read_row(mut s, what.value) } else { ask_extension(mut s, what) }
+    }
+    if act is .Enter(p) {
+        let inside = is_extending(s)
+        if inside && p.setup { return fill_settings(mut s, p, true) }
+        if p.quiet && !p.setup && !lacks_settings(s, p) { queue_quiet(mut s, p); return true }
+        s.query = typed_at_first(p)
+        enter(mut s, .Extension)
+        if inside { s.views += 1 }
+        enter_extension(mut s, p, inside)
+        if inside || !fill_settings(mut s, p, false) { restart(mut s) }
+    }
+    act is .Errand(_) | .Enter(_)
+}
+
+/// One step back within the extension. Returns false at its start.
+pub fn leave_place(mut s: State) -> bool {
+    if !is_extending(s) || s.extending.way.len() < 2u64 { return false }
+    s.extending.way.truncate(s.extending.way.len() - 1u64)
+    if s.extending.way.len() == 1u64 { s.query = typed_at_first(s.extending.way[0]) }
+    forget_told(mut s)
+    stand_in(mut s)
+    true
+}
+
+priv fn forget_told(mut s: State) {
+    clear_extension_page(mut s)
+    s.extending.told = Told {}
+    s.extending.answered = ""
+    s.extending.errand = .None
+    s.extending.view.answers = []
+    s.extending.view.pages = 0
+    s.extending.view.anew = []
+    s.extending.stale = false
+}
+
+/// Whether nothing is there yet, and something is to come.
+pub fn extension_pending(s: State) -> bool { is_extending(s) && s.extending.answered.len() == 0u64 }
+
+/// Whether its program is at work on what is on screen. Rows that are only made anew say nothing: they are there.
+pub fn extension_works(s: State) -> bool {
+    if !is_extending(s) || is_asking(s) || s.extending.view.from_row is .Some(_) { return false }
+    s.extending.errand is .Some(_) || s.extending.answered != asked_of(s) || (s.delivery.owner.len() > 0u64 && s.delivery.owner == extension_place(s).extension)
+}
+
+/// Ask it once more, after it failed.
+fn extension_again(mut s: State) { forget_told(mut s) }
+
+/// Take what the program that was asked `asked` printed. It ended with `code`.
+pub fn take_told(mut s: State, asked: str, text: str, code: u64, errand: bool) {
+    if !errand && (!is_extending(s) || is_asking(s) || s.extending.view.from_row is .Some(_) || asked != asked_of(s)) { return }
+    let told = read_told(text)
+    s.dirty = true
+    if errand { return finish_errand(mut s, told, code) }
+    if code != 0u64 {
+        told.failed = true
+        if told.nothing.len() == 0u64 { told.nothing = if told.say.len() > 0u64 { told.say.clone() } else { not_finished(s) } }
+    }
+    let words = told.say.clone()
+    allow_pictures(s, mut told)
+    if code != 0u64 { told.again = 0 }
+    s.extending.view.heard = 0
+    if code == 0u64 && begins_anew(mut s, told, asked) { return }
+    s.extending.view.pages = 0
+    s.extending.view.anew = []
+    keep_rows(mut s, asked, told)
+    s.extending.told = told
+    s.extending.answered = asked.clone()
+    show_extension_reply(mut s)
+    if words.len() > 0u64 && code == 0u64 { say(mut s, words) }
+}
+
+pub fn extension_hint(s: State) -> str {
+    if !is_extending(s) { return "Search" }
+    if s.extending.way.len() > 1u64 { return extension_place(s).title }
+    if command_at(s, extension_place(s)) is .Some(c) { if c.hint.len() > 0u64 { return c.hint.clone() } }
+    extension_place(s).title
+}
+
+pub fn extension_empty(s: State) -> (str, str) {
+    if s.extending.told.failed { return ("Nothing to show", s.extending.told.nothing.clone()) }
+    let q = s.query.trim()
+    if q.len() > 0u64 && s.extending.told.nothing.len() == 0u64 { return ("No results", "Nothing here matches “${head_of(q, 30u64)}”") }
+    (extension_place(s).title, s.extending.told.nothing.clone())
+}
+
+/// The question on screen, with whom it is for.
+pub fn asked_of(s: State) -> str { "${extension_place(s).extension}\0${extension_question(s)}${s.only}" }

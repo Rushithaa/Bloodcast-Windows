@@ -1,0 +1,35 @@
+namespace bloodcast
+
+priv fn with_far(typed: str) -> State {
+    let s = State { os: .Mac, home: "/Users/ann" }
+    assert take_far(mut s, "\n/Users/ann/Desktop/Draw.app\tDraw\n/Volumes/Disk/Paint.app\tPaint\n/Users/ann/Code/out/Test.app\tTest\n")
+    s.prefs.leave_out = ["~/Code"]
+    let apps = far_entries(s)
+    apps.push(AppEntry { name: "Draw", path: "/Applications/Tools/Old/Draw.app" })
+    s.apps = listed_apps(move apps, [], s.home)
+    update(mut s, .SetQuery(typed.clone()))
+    s
+}
+
+test "an app anywhere is found, after the installed one of that name, and not in a folder that was left out" {
+    let s = with_far("draw")
+    assert [r.payload.clone() for r in s.results if r.kind is .App] == ["/Applications/Tools/Old/Draw.app", "/Users/ann/Desktop/Draw.app"]
+    assert with_far("paint").results[0].payload == "/Volumes/Disk/Paint.app"
+    assert !with_far("test").results.any(|r| r.kind is .App)
+}
+
+test "where nothing is typed, only those are listed that are used" {
+    let s = with_far("")
+    assert !s.results.any(|r| r.payload.starts_with("/Volumes/"))
+    s.favorites = ["app:/Volumes/Disk/Paint.app"]
+    for mode in [Mode.All, Mode.Apps] {
+        s.mode = mode
+        rebuild(mut s)
+        assert [r.section.clone() for r in s.results if r.payload == "/Volumes/Disk/Paint.app"] == ["Favorites"]
+    }
+}
+
+test "the same apps again are nothing new" {
+    let s = State {}
+    assert take_far(mut s, "\n/a/B.app\tB\n") && !take_far(mut s, "\n/a/B.app\tB\n") && take_far(mut s, "\n") && s.far.all.len() == 0u64
+}

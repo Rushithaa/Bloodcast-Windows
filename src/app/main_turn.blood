@@ -1,0 +1,422 @@
+/// One turn of the main loop, in its parts. `run` in `main.blood` goes round with it until Bloodcast ends.
+namespace bloodcast
+
+/// What one turn leaves for the next.
+struct Turns {
+    /// The language a check asks for, or nothing.
+    forced: str
+    /// The shortcuts are off while a new one is recorded.
+    unregistered: bool = false
+    /// The text in screenshots was wanted at the last turn.
+    reads: bool = true
+    /// Who looked for files at the last turn, see `files_by`.
+    finder: str = ""
+    /// How this Mac writes dates is known.
+    styled: bool = false
+    /// What VoiceOver was told last.
+    said: str = ""
+    /// The problem and note last read aloud, so that the same text is read again when it happens again.
+    status_turn: u64 = 0
+    note_turn: u64 = 0
+    expired_at: i64
+    /// When a window was open last.
+    used_at: u64
+    /// The time the palette opened when the user's files were read again last.
+    read_at: u64
+    /// A check cannot go on.
+    failed: bool = false
+}
+
+// Read the files of the user again: when that is asked for, and when they may have been edited since.
+priv fn turn_reload(mut s: State, mut p: PaletteWindow, mut t: Turns) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if s.need_reload {
+        s.need_reload = false
+        if !s.sandbox { reload_all(mut s) }
+        change_tongue(mut s, mut p.sh, t.forced)
+        distrust_shortcuts(mut s)
+        let bad = problem_summary(s)
+        if bad.len() > 0u64 { complain(mut s, bad) } else { say(mut s, "Reloaded") }
+        pane_note(mut s, if bad.len() > 0u64 { "Reloaded, with problems. The Search page lists them" } else { "Reloaded" }, bad.len() > 0u64)
+        if s.pane.importing.said.len() > 0u64 {
+            let text = s.pane.importing.said.clone()
+            pane_note(mut s, text, s.pane.importing.said_bad)
+            s.pane.importing.said = ""
+        }
+        apply_hotkeys(mut s, mut p.sh)
+        sync_menus(s)
+        s.dirty = true
+    }
+    let late = p.visible && !s.sandbox && std.sys.Clock.now() - p.shown_at >= RESCAN_AFTER_NS
+    if (s.edited && p.visible && s.shows != t.read_at) || (late && files_changed(mut s)) {
+        // The user may have saved something in their editor since.
+        t.read_at = s.shows
+        let lines = s.row_lines.clone()
+        reload_files(mut s)
+        // Nobody asked for this, so what stands in the rows stays there.
+        s.row_lines = lines_left(s, lines, true)
+        let bad = problem_summary(s)
+        if bad.len() > 0u64 { complain(mut s, bad) }
+        apply_hotkeys(mut s, mut p.sh)
+        sync_menus(s)
+        s.dirty = true
+    }
+}
+
+// Do what the search and the settings window ask for.
+priv fn turn_action(mut c: SelfCheck, mut s: State, mut p: PaletteWindow) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let act = next_action(mut s, p.lost_at > 0u64)
+    let tell = s.tell.clone()
+    s.tell = ""
+    if s.sandbox && !(act is .None | .OpenSettings | .Reload) {
+        c.dropped += 1u64
+    } else if !(act is .None) {
+        // With the palette hidden, a global shortcut asked for it, and a problem brings the palette.
+        if !p.visible { say(mut s, "") }
+        let copied = s.copied.clone()
+        s.copied = ""
+        let row = s.results.get_cloned(s.sel)
+        let reads_image = act is .CopyWords { .. }
+        let leaves = !(setup_stays(s))
+        execute_action(mut s, mut p.sh, move act)
+        // The browser comes in front of the setup.
+        if !leaves { stay(mut s) }
+        if s.want_hide && p.visible && copied.len() > 0u64 { stay_copied(mut s, row, if reads_image { "Reading the text…" } else { copied }) }
+        if s.want_hide && tell.len() > 0u64 { Native.tell(s.tongue.say(tell)) }
+        if !p.visible && s.status_bad {
+            s.notice = s.status.clone()
+            s.summon = true
+        }
+    }
+    let pane_act = s.pane.action.clone()
+    s.pane.action = .None
+    if s.sandbox && !(pane_act is .None | .Reload) {
+        c.dropped += 1u64
+    } else if !(pane_act is .None) {
+        // An older problem has nothing to do with this button.
+        if s.status_bad { say(mut s, "") }
+        execute_action(mut s, mut p.sh, move pane_act)
+        // That was for the settings window: it stays, and speaks for itself.
+        stay(mut s)
+        if s.status_bad && s.status.len() > 0u64 {
+            let text = s.status.clone()
+            pane_note(mut s, text, true)
+        }
+    }
+}
+
+// Whether it starts at login, the setup and its opening, and what they leave to the search.
+priv fn turn_setup(mut s: State, mut p: PaletteWindow) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if s.pane.want_login is .Some(on) {
+        s.pane.want_login = .None
+        if !s.sandbox { s.pane.login = Native.set_login_item(if on { 1u64 } else { 0u64 }) }
+        if login_refused(on, s.pane.login) { pane_note(mut s, s.os.pick(if on { "macOS did not allow it. Add Bloodcast in System Settings, General, Login Items & Extensions" } else { "macOS did not take that" }, "Could not write to ~/.config/autostart"), true) }
+        s.dirty = true
+    }
+    if !p.visible { setup_at_last(mut s) }
+    if s.setup.film && !s.pane.open && !s.sandbox {
+        // Asked for in Settings, or it waited for the search to open.
+        save_changes(mut s)
+        drop_hotkeys(mut s, mut p.sh)
+        if p.visible { p.hide(mut s) }
+        let left = p.play(mut s)
+        apply_hotkeys(mut s, mut p.sh)
+        stay(mut s)
+        p.show(mut s)
+        if left { Native.opening_leaves() }
+    }
+    setup_turn(mut s, std.sys.Clock.now())
+    // The search has its place again. Its menu bar goes when it does, or macOS would take the keyboard from it.
+    if p.visible && !s.headless {
+        let was_setup = p.plain
+        p.be_plain(s.setup.on)
+        if was_setup && !p.plain {
+            prepare_layout(s)
+            Native.focus_input()
+        } else if s.setup.on && p.had_focus {
+            // What is typed at its last step is searched for. The steps before it leave the layout alone.
+            if switches_layout(s) {
+                prepare_layout(s)
+                Native.focus_input()
+            } else { Native.restore_input() }
+        }
+    }
+}
+
+// Take a shortcut that was chosen, and let go of all while one is recorded.
+priv fn turn_shortcuts(mut s: State, mut p: PaletteWindow, mut t: Turns) needs { ui.WindowHost, Native } {
+    if s.setup.want.len() > 0u64 {
+        let want = s.setup.want.clone()
+        s.setup.want = ""
+        s.pane.record_for = ""
+        s.pane.try_hotkey = want.clone()
+        drop_hotkeys(mut s, mut p.sh)
+        try_hotkey(mut s, mut p.sh)
+        if s.prefs.hotkey != want { s.setup.refused = want }
+    }
+    if s.pane.recording && !t.unregistered {
+        Native.form_record(1u64)
+        // The present shortcuts must reach the window like any other key.
+        drop_hotkeys(mut s, mut p.sh)
+        t.unregistered = true
+    } else if !s.pane.recording && t.unregistered {
+        Native.form_record(0u64)
+        t.unregistered = false
+        if s.pane.try_hotkey.len() > 0u64 { try_hotkey(mut s, mut p.sh) } else { apply_hotkeys(mut s, mut p.sh) }
+    } else if !s.sandbox && !t.unregistered && Native.keys_moved() == 1u64 { apply_hotkeys(mut s, mut p.sh) }
+}
+
+// Write what changed.
+priv fn turn_save(mut s: State, mut p: PaletteWindow, mut t: Turns) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    let retry = (s.saving.left.len() > 0u64 || s.saving.keys.len() > 0u64) && is_past(wall_seconds(), s.saving.retry, SAVE_AGAIN_S)
+    if s.changed.len() > 0u64 || s.binding_edits.len() > 0u64 || s.saving.later || retry {
+        save_changes(mut s)
+        if s.want_tongue { change_tongue(mut s, mut p.sh, t.forced) }
+        sync_menus(s)
+    }
+    if s.want_tongue { change_tongue(mut s, mut p.sh, t.forced) }
+    if !s.prefs.read_screenshots && t.reads {
+        t.reads = false
+        if !s.sandbox { Native.texts_forget() }
+    }
+    t.reads = s.prefs.read_screenshots
+    let finder = files_by(s.prefs)
+    if t.finder != finder {
+        if t.finder.len() > 0u64 && !s.sandbox { Native.own_list(if s.prefs.own_files { 1u64 } else { 0u64 }) }
+        t.finder = finder
+    }
+    save_kinds(mut s, wall_seconds())
+    if s.log.show {
+        // Asked for from Settings, the menu bar or a link.
+        s.log.show = false
+        s.log.way = if s.pane.open { .Some(way_of(s.pane)) } else { .None }
+        read_log(mut s, "")
+        s.summon = true
+    }
+}
+
+// Settings has the place that the palette is wanted in, so it turns into that.
+priv fn turn_into_palette(mut s: State, mut p: PaletteWindow) -> bool needs { ui.WindowHost, Native } {
+    if !s.pane.open || s.sandbox && s.headless { return false }
+    if s.pane.turns { return true }
+    s.pane.turns = true
+    p.place(s)
+    Native.flow_back()
+    true
+}
+
+// The palette is wanted, and stands beside Settings only while something in that is not finished.
+priv fn open_palette(mut s: State, mut p: PaletteWindow) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    let busy = s.pane.importing.shows() || s.pane.editor.path.len() > 0u64 || Native.form_busy() == 1u64
+    if busy || !turn_into_palette(mut s, mut p) { p.show(mut s) }
+}
+
+// Show the palette, or let it go.
+priv fn turn_show(mut s: State, mut p: PaletteWindow) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if s.summon {
+        s.summon = false
+        s.toggle = false
+        stay(mut s)
+        if !p.visible {
+            setup_aside(mut s)
+            open_palette(mut s, mut p)
+        } else {
+            if !s.headless { p.sh.set_visible(true) }
+            if s.notice.len() > 0u64 {
+                let text = s.notice.clone()
+                s.notice = ""
+                complain(mut s, text)
+            }
+        }
+    }
+    if s.toggle {
+        s.toggle = false
+        if p.visible {
+            s.want_hide = true
+        } else {
+            stay(mut s)
+            open_palette(mut s, mut p)
+        }
+    }
+}
+
+// Open the settings window, or go from it back to the palette.
+priv fn turn_settings(mut s: State, mut p: PaletteWindow, mut panes: Vec<SettingsWindow>) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if s.pane.show {
+        s.pane.show = false
+        s.pane.turns = false
+        if s.pane.back { s.pane.back = false } else if p.visible || !s.pane.open { s.pane.came = p.visible }
+        if !p.visible {
+            // It opens where the palette would.
+            if !s.pane.open { p.place(s) }
+        } else if Native.flow_start() == 1u64 { p.hand_over(mut s) } else { p.hide(mut s) }
+        stay(mut s)
+        p.be_regular(true)
+        open_pane(mut s)
+        if s.os is .Linux {
+            if panes.len() == 0u64 {
+                if open_settings_window(mut s) is .Some(q) { panes.push(q) } else { s.pane.close = true }
+            }
+            for q in mut panes { q.sh.set_visible(true) }
+        }
+    }
+    if Native.flow_state() == 1u64 {
+        if !p.visible { p.show(mut s) }
+        s.pane.close = true
+    }
+    if s.pane.want_paste {
+        // Last, so that System Settings opens above our own window.
+        s.pane.want_paste = false
+        if !s.sandbox { s.pane.asked = .Some(Native.ask_paste() == 1u64) }
+        s.dirty = true
+    }
+}
+
+// Take in what was still to come, and say what is selected.
+priv fn turn_follow(mut s: State, mut p: PaletteWindow, mut t: Turns) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    if p.visible {
+        follow_path(mut s)
+        follow_walk(mut s)
+    }
+    poll_sources(mut s, p.visible)
+    if !s.sandbox { poll_color(s, mut p.sh) }
+    if p.visible { follow_file(mut s) }
+    if !s.sandbox && !t.styled && s.results.any(|r| r.kind is .Calculator | .Timer) {
+        // Not at the start, because opening would wait for it.
+        t.styled = true
+        if date_words(text_from(4096u64) { mut out => Native.date_words("", mut out) }) is .Some(w) {
+            s.style = .Some(style_in(w))
+            rebuild(mut s)
+            s.dirty = true
+        }
+    }
+    let now_said = if p.visible { spoken(s) } else if s.os is .Linux && s.pane.open { spoken_pane(s) } else { "" }
+    let again = s.status_bad && s.status_turn != t.status_turn || s.os is .Linux && s.pane.open && s.pane.note.len() > 0u64 && s.pane.note_turn != t.note_turn
+    if now_said != t.said || again {
+        t.said = now_said.clone()
+        t.status_turn = s.status_turn
+        t.note_turn = s.pane.note_turn
+        if !s.headless && t.said.len() > 0u64 { Native.announce(t.said) }
+    }
+}
+
+// Draw what changed, and look for new apps and shortcuts.
+priv fn turn_draw(mut s: State, mut p: PaletteWindow, mut panes: Vec<SettingsWindow>) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    p.after_look(mut s)
+    p.settle(mut s)
+    p.after_loss(mut s)
+    if Native.icons_outdated() == 1u64 {
+        s.art.drop_files(mut p.sh)
+        for q in mut panes { s.pane.art.drop_files(mut q.sh) }
+        s.dirty = true
+    }
+    poll_log(mut s, p.sh, wall_seconds())
+    let dirty = s.dirty
+    s.dirty = false
+    if p.visible {
+        follow_motion(mut p.w, mut s, std.sys.Clock.now(), if s.headless { ui.MotionPref.Instant } else { motion_pref() })
+        p.frame(mut s, dirty || s.dirty)
+    }
+    for q in mut panes { q.frame(mut s, dirty) }
+    if s.pane.open && dirty && panes.len() == 0u64 { Native.form_show(form(s)) }
+    if p.visible && !s.sandbox && is_past(wall_seconds(), s.scanned_at, RESCAN_S) && std.sys.Clock.now() - p.shown_at >= RESCAN_AFTER_NS {
+        s.scanned_at = wall_seconds()
+        let apps = scan_apps(s)
+        show_names(mut apps, s.apps, s.home)
+        take_apps(mut s, move apps)
+    }
+    if (p.visible || s.pane.open) && !s.sandbox && std.sys.Clock.now() - p.shown_at >= RESCAN_AFTER_NS { poll_shortcuts(mut s, wall_seconds()) }
+}
+
+// What was done in the settings window, and its end.
+priv fn turn_window(mut s: State, mut p: PaletteWindow, mut panes: Vec<SettingsWindow>) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let paused = s.paused
+    let _ = poll_pane(mut s)
+    if s.paused != paused { sync_menus(s) }
+    poll_import(mut s)
+    poll_export(mut s)
+    if s.pane.leave {
+        s.pane.leave = false
+        if s.pane.close && s.pane.came && !p.visible && turn_into_palette(mut s, mut p) { s.pane.close = false }
+    }
+    if s.pane.close {
+        if s.setup.film { p.takes_over(mut s, if panes.len() > 0u64 { panes[0].sh.window_display() } else { .None }) }
+        for q in mut panes { q.sh.close() }
+        panes.clear()
+        close_pane(mut s)
+        // Without a window, give the keyboard back. The opening comes at once, and takes it.
+        if !p.visible && !s.setup.film {
+            let _ = p.sh.hide_to_app(0i32)
+            p.be_regular(false)
+        }
+    }
+}
+
+// What is looked at now and then, and the rest that Bloodcast takes when nobody uses it.
+priv fn turn_rest(mut s: State, mut p: PaletteWindow, mut t: Turns) needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env } {
+    if !s.sandbox { poll_around(mut s) }
+    // Return has to do something even when macOS does not answer.
+    if s.unsure && std.sys.Clock.now() - p.shown_at >= UNSURE_NS { go_on(mut s) }
+    poll_printed(mut s, mut p.sh, p.visible)
+    poll_failures(mut s, p.visible)
+    poll_menus(mut s)
+    poll_news(mut s, wall_seconds())
+    poll_rates(mut s, wall_seconds())
+    poll_rights(mut s)
+    poll_calendar(mut s)
+    poll_kept(mut s, wall_seconds(), false)
+    if s.prefs.clip_hours > 0 && is_past(wall_seconds(), t.expired_at, 60) {
+        t.expired_at = wall_seconds()
+        s.now = t.expired_at
+        expire_clips(mut s)
+    }
+    if p.visible || has_window(s) {
+        t.used_at = std.sys.Clock.now()
+    } else if std.sys.Clock.now() - t.used_at >= REST_AFTER_NS {
+        renew(s)
+    }
+}
+
+// Go round once. Returns whether there is another turn.
+fn one_turn(mut c: SelfCheck, mut s: State, mut p: PaletteWindow, mut panes: Vec<SettingsWindow>, mut t: Turns) -> bool needs { ui.WindowHost, Native, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random } {
+    Native.turn()
+    p.dress(mut s)
+    if s.headless { Native.offscreen_turn() } else { poll_wanted(mut s) }
+    if s.sandbox { check_tick(mut c, mut p, mut s) }
+    editor_turn(mut s)
+    turn_reload(mut s, mut p, mut t)
+    turn_action(mut c, mut s, mut p)
+    // Before what they ask for is done, or one would go back for a moment.
+    poll_switches(mut s)
+    turn_setup(mut s, mut p)
+    turn_shortcuts(mut s, mut p, mut t)
+    turn_save(mut s, mut p, mut t)
+    turn_show(mut s, mut p)
+    if s.headless && (s.render_failed || s.pane.show) {
+        std.sys.Stdio.eprintln("bloodcast: offscreen drawing failed or requested a native window")
+        t.failed = true
+        return false
+    }
+    turn_settings(mut s, mut p, mut panes)
+    if s.want_hide {
+        s.want_hide = false
+        if p.visible { p.hide(mut s) }
+        if s.want_paste && !s.sandbox { Native.paste(s.paste_back, s.tongue.say("Copied. Press ${s.os.press("⌘V")} to paste it")) }
+        s.want_paste = false
+        s.paste_back = 0
+    }
+    if s.want_quit { return false }
+    if !s.sandbox { Native.hide_keys(if p.visible && secret_question(s) { 1u64 } else { 0u64 }) }
+    turn_follow(mut s, mut p, mut t)
+    turn_draw(mut s, mut p, mut panes)
+    let soon = !s.sandbox && poll_clipboard(mut s)
+    let rest = turn_ms(s, p.visible)
+    let wait = if soon && rest > TURN_SOON_MS { TURN_SOON_MS } else { rest }
+    let holding = p.hand.back_at > 0u64 || panes.any(|q| q.holding_back())
+    if (p.lost_at > 0u64 || holding) && wait > TURN_LOSS_MS { wait = TURN_LOSS_MS }
+    if s.headless { wait = headless_wait(c, wait) }
+    if !p.listen(mut s, wait) { return false }
+    for q in mut panes { if !q.listen(mut s) { s.pane.close = true } }
+    if s.pane.open { turn_window(mut s, mut p, mut panes) }
+    turn_rest(mut s, mut p, mut t)
+    true
+}

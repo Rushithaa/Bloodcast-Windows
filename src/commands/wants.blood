@@ -1,0 +1,206 @@
+/// Getting what an extension wants from the web, a tool or another app. A token that runs out is renewed on the way, once, and what
+/// a site refused for it is asked again. The program hears of none of that.
+namespace bloodcast
+
+/// How much it can want at once, and how often in a row.
+priv const MOST_WANTS: u64 = 6
+priv const MOST_ROUNDS: u64 = 8
+/// How sandbox-exec ends when macOS does not start the program.
+priv const NOT_STARTED: u64 = 71
+
+/// A token that is being renewed. It goes on when nobody waits for it any more: the service may take the old word only once.
+@derive(Eq)
+pub struct Renewal {
+    pub extension: str
+    pub account: str
+    /// The word that it is renewed with.
+    pub old: str
+    pub talk: u64
+}
+
+/// The program that thinks ended with `code` and printed `text`: get what it wants, or take what it says.
+fn extension_ended(mut s: State, text: str, code: u64) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let t = std.mem.replace(mut s.thinking, Thinking {})
+    let wants = if code == 0u64 { read_wants(text) } else { [] }
+    if wants.len() == 0u64 {
+        if t.talk > 0u64 { Native.talk_close(t.talk) }
+        let why = if code == NOT_STARTED && text.len() == 0u64 { for_its_author(s, t, "The extension “${t.extension}” did not start. Its “run” has to be a program, not a script") } else { "" }
+        heard_from(mut s, t, if why.len() > 0u64 { why } else { text }, code)
+        return
+    }
+    if wants.len() > MOST_WANTS || t.rounds >= MOST_ROUNDS { return refuse_wants(mut s, t) }
+    let all = [i for i in 0u64..wants.len()]
+    send_wants(mut s, Thinking { run: 0, wants, left: all, waits: true, rounds: t.rounds + 1u64, ..t })
+}
+
+/// Whether `e` gets `w`. A script can make macOS ask for something, and while Bloodcast rests nobody is there who asked for that.
+pub fn may_send(e: Extension, w: Want, rests: bool) -> bool { may_have(e, w) && !(rests && w.kind is .Script) }
+
+/// `why` as `t` would say it itself, or `""` for one from the marketplace: whoever has that one can't change it.
+pub fn for_its_author(s: State, t: Thinking, why: str) -> str {
+    if why.len() == 0u64 || (extension_of(s, t.extension) ?? return "").from_market { "" } else { "${if t.asked.len() == 0u64 { "say" } else { "nothing" }} $why" }
+}
+
+/// The line that `e` would need for `w`, in words, or `""` when it is not for want of one.
+pub fn lacking_line(e: Extension, w: Want) -> str {
+    let need = if w.kind is .Fetch && lacking(e, w).len() > 0u64 { "internet ${host_to_ask(w.what) ?? ""}" } else { lacking(e, w) }
+    if need.len() == 0u64 || e.needs.contains(need) { "" } else { missing_part(e.id, "needs $need", "about.txt") }
+}
+
+/// It wants what it does not get.
+fn refuse_wants(mut s: State, t: Thinking, why: str = "") needs { Native } {
+    if t.talk > 0u64 { Native.talk_close(t.talk) }
+    heard_from(mut s, t, for_its_author(s, t, why), 1u64)
+}
+
+/// The accounts of `e` that stand in `w`.
+pub fn accounts_in(e: Extension, w: Want) -> Vec<str> {
+    [x.id.clone() for x in e.settings if x.kind == "account" && names_secret(w, x.id)]
+}
+
+/// Send what `t` has left to send. It waits first for a token that is about to run out.
+fn send_wants(mut s: State, t: Thinking) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let .Some(e) = extension_of(s, t.extension) else { return refuse_wants(mut s, t) }
+    let secrets = if e.allowed.len() > 0u64 || e.settings.any(|x| x.kind == "secret" || x.kind == "account") { kept_secrets(s, e.id) } else { [] }
+    if waits_for_permit(mut s, t, e, secrets) { return }
+    for i in t.left {
+        for id in accounts_in(e, t.wants[i]) {
+            if !t.renewed.contains(id) && runs_out(secrets, id, wall_seconds()) { return hold_for(mut s, t, e, id) }
+        }
+    }
+    let filled: Vec<Want> = []
+    let (whole, known) = (with_answered(e, t.typed), secrets.clone())
+    for p in pairs_answered(t.typed) { known.push(p.clone()) }
+    for i in t.left {
+        let .Some(w) = filled_want(whole, t.wants[i], known) else { return refuse_wants(mut s, t) }
+        filled.push(w)
+    }
+    if speaks_twice(filled) { return refuse_wants(mut s, t) }
+    let own = "${s.own_dir}/extensions/${e.id}"
+    let pieces: Vec<str> = []
+    for k in 0..filled.len() {
+        let w = filled[k].clone()
+        let .Some(all) = if w.kind is .Image { altering_parts(s, e, w, t) } else { sent_pieces(e, w, s.home, own, t.files) } else { return refuse_wants(mut s, t) }
+        if !may_send(e, w, t.rests) {
+            note_lacking(mut s, e, t.wants[t.left[k]])
+            return refuse_wants(mut s, t, lacking_line(e, t.wants[t.left[k]]))
+        }
+        if w.into.len() > 0u64 {
+            let .Some(to) = place_to_save(s, e, w, t) else {
+                note_locked_out(mut s, e, w)
+                return refuse_wants(mut s, t)
+            }
+            w.into = to.clone()
+            filled[k].into = to
+        }
+        pieces.push(all)
+    }
+    let next = Thinking { since: std.sys.Clock.now(), held: false, heavy: t.heavy || filled.any(|w| w.most > 0u64), ..t.clone() }
+    if next.talk == 0u64 { next.talk = Native.talk_open() }
+    let folder = "$own/kept"
+    for k in 0..filled.len() {
+        let w = filled[k]
+        note_allowed(mut s, e, w)
+        // One that is asked again answers in its old place.
+        if t.again { Native.talk_redo(next.talk, t.came + t.left[k]) }
+        match w.kind {
+            .Fetch => if pieces[k].len() > 0u64 { Native.talk_send(next.talk, "${w.what}\0${w.method}\0${std.text.join(w.with, "\n")}\0\0$folder\0${w.save}\0$own\0${beside_answer(w, pin_for(w, secrets))}\0${pieces[k]}") } else { Native.talk_fetch(next.talk, "${w.what}\0${w.method}\0${std.text.join(w.with, "\n")}\0${w.body}\0${if w.into.len() > 0u64 { w.into } else { folder }}\0${w.save}\0${beside_answer(w, pin_for(w, secrets))}\0") }
+            .Tool => Native.talk_tool(next.talk, if is_tool_locked(e, w.what) { lock_for_tool(e, s.home, folder, t.files) } else { "" }, "$folder\0${w.body}\0${w.what}\0${ended(w.with)}")
+            .Image => Native.talk_image(next.talk, pieces[k])
+            .Line => Native.talk_line(next.talk, "${w.what}\0${w.method}\0${ended(w.with)}")
+            .Script => Native.talk_script(next.talk, "${w.what}\0${ended([n[4u64..].clone() for n in e.needs if n.starts_with("app ")])}")
+        }
+    }
+    s.thinking = next
+}
+
+/// Whether `t` loads a large list that is still wanted: the search may be closed by now, but nothing else waits for its turn.
+pub fn goes_on_loading(s: State, t: Thinking, open: bool) -> bool {
+    t.heavy && t.asked.len() > 0u64 && (!open || (s.extending.errand is .None && extension_place(s).extension == t.extension))
+}
+
+/// Texts with a zero byte after each.
+priv fn ended(all: Vec<str>) -> str {
+    let out = ""
+    for x in all { out.push("$x\0") }
+    out
+}
+
+/// Keep `t` until the token of `account` is renewed. Another one that is renewed right now ends first.
+priv fn hold_for(mut s: State, t: Thinking, e: Extension, account: str) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let next = Thinking { held: true, waits: true, since: std.sys.Clock.now(), ..t.clone() }
+    if s.delivery.renewing is .None { begin_renewal(mut s, e, account) }
+    if s.delivery.renewing.clone() is .Some(r) { if r.extension == e.id && r.account == account { next.renewed.push(account.clone()) } } else { next.renewed.push(account.clone()) }
+    s.thinking = next
+}
+
+priv fn begin_renewal(mut s: State, e: Extension, account: str) needs { Native, std.sys.Fs } {
+    let secrets = kept_secrets(s, e.id)
+    let .Some(a) = filled_account(e, account, secrets) else { return }
+    let old = one_of(secrets, "$account.renew")
+    if old.len() == 0u64 { return }
+    let (head, body) = renewing_ask(a, old)
+    let talk = Native.talk_open()
+    Native.talk_fetch(talk, tokens_request(a, head, body))
+    s.delivery.renewing = .Some(Renewal { extension: e.id.clone(), account: account.clone(), old, talk })
+}
+
+/// Take the new token once it is there.
+fn poll_renewal(mut s: State) needs { Native, std.sys.Clock, std.sys.Fs } {
+    let .Some(r) = s.delivery.renewing.clone() else { return }
+    if Native.talk_ready(r.talk) == 0u64 { return }
+    let code = Native.talk_failed(r.talk, 0u64)
+    let text = if code == 0u64 { talk_text(r.talk, 0u64) } else { "" }
+    Native.talk_close(r.talk)
+    s.delivery.renewing = .None
+    // The user signed out or in again meanwhile.
+    if one_of(kept_secrets(s, r.extension), "${r.account}.renew") != r.old { return }
+    if read_tokens(text, wall_seconds()) is .Some(t) {
+        if t.renew.len() == 0u64 { t.renew = r.old.clone() }
+        if !keep_tokens(mut s, r.extension, r.account, .Some(t)) { errand_problem(mut s, unsaved(s.home, s.own_dir, "Could not save to ${own_folder(s)}")) }
+    } else if code == 400u64 || code == 401u64 {
+        // The service took it back. Without internet or when it is out of order, all stays.
+        let _ = keep_tokens(mut s, r.extension, r.account, .None)
+    }
+}
+
+/// Go on with what `t` waits for. Returns true once all of it came.
+fn go_on_waiting(mut s: State, t: Thinking) -> bool needs { Native, std.sys.Clock, std.sys.Fs } {
+    if t.held {
+        if s.delivery.renewing is .Some(_) { return false }
+        s.thinking = Thinking {}
+        if signed_off(mut s, t) { return false }
+        send_wants(mut s, t)
+        return false
+    }
+    if Native.talk_ready(t.talk) == 0u64 { return false }
+    s.thinking = Thinking {}
+    let .Some(e) = extension_of(s, t.extension) else { return true }
+    let secrets = kept_secrets(s, e.id)
+    for i in 0..t.wants.len() {
+        if Native.talk_failed(t.talk, t.came + i) != 401u64 { continue }
+        for id in accounts_in(e, t.wants[i]) {
+            if t.renewed.contains(id) || one_of(secrets, "$id.renew").len() == 0u64 { continue }
+            let left = [k for k in 0u64..t.wants.len() if Native.talk_failed(t.talk, t.came + k) == 401u64 && accounts_in(e, t.wants[k]).contains(id)]
+            hold_for(mut s, Thinking { left, again: true, ..t.clone() }, e, id)
+            return false
+        }
+    }
+    if meets_stranger(mut s, t, secrets) { return false }
+    for p in pairs_answered(t.typed) { secrets.push(p.clone()) }
+    mind_answers(t, secrets)
+    true
+}
+
+/// Whether the account that `t` waited for is signed out now. Then it asks to sign in again in place of going on.
+priv fn signed_off(mut s: State, t: Thinking) -> bool needs { Native } {
+    let .Some(e) = extension_of(s, t.extension) else { return false }
+    if !e.settings.any(|x| x.kind == "account" && x.value.len() == 0u64 && t.renewed.contains(x.id)) { return false }
+    if t.talk > 0u64 { Native.talk_close(t.talk) }
+    let problem = "Sign in to ${e.name} again"
+    if t.rests { return true }
+    if t.asked.len() == 0u64 { errand_problem(mut s, problem) } else { heard_from(mut s, t, "nothing $problem", 1u64) }
+    if is_extending(s) && !is_asking(s) && fill_settings(mut s, extension_place(s), false) { complain(mut s, problem) }
+    s.dirty = true
+    true
+}

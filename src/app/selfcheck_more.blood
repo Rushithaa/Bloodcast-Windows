@@ -1,0 +1,120 @@
+/// The steps of the self-check that came after its first hundred, up to the setup. A new feature gets its steps here.
+namespace bloodcast
+
+fn check_more(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if c.step < 130u64 {
+        check_bar(mut c, p, mut s)
+        return
+    }
+    if c.step < 135u64 {
+        check_drag(mut c, p, mut s)
+        return
+    }
+    if c.step < 139u64 {
+        check_apps(mut c, p, mut s)
+        return
+    }
+    if c.step < 141u64 {
+        check_trash(mut c, p, mut s)
+        return
+    }
+    if c.step < 145u64 {
+        check_filter(mut c, p, mut s)
+        return
+    }
+    if c.step < 148u64 {
+        check_ending(mut c, p, mut s)
+        return
+    }
+    if c.step < 151u64 {
+        check_drop(mut c, p, mut s)
+        return
+    }
+    if c.step < 153u64 {
+        check_written(mut c, p, mut s)
+        return
+    }
+    if c.step < 156u64 {
+        check_bubbles(mut c, p, mut s)
+        return
+    }
+    if c.step < 168u64 {
+        check_extension(mut c, p, mut s)
+        return
+    }
+    if c.step < 172u64 {
+        check_setup_of_one(mut c, p, mut s, c.step - 168u64)
+        return
+    }
+    if c.step < 180u64 {
+        check_market(mut c, p, mut s)
+        return
+    }
+    if c.step < 201u64 {
+        check_account(mut c, p, mut s)
+        return
+    }
+    if c.step < 215u64 {
+        check_abilities(mut c, p, mut s)
+        return
+    }
+    if c.step < 217u64 {
+        check_permissions(mut c, p, mut s, c.step == 215u64)
+        return
+    }
+    if c.step < 225u64 {
+        check_events(mut c, p, mut s)
+        return
+    }
+    if c.step < 232u64 {
+        check_handing(mut c, p, mut s)
+        return
+    }
+    if c.step < 235u64 {
+        check_sounds(mut c, p, mut s)
+        return
+    }
+    if GUIDES { tell_forms(mut s) }
+    begin_setup(mut s, false)
+    s.setup.step = 1
+    c.step = 122
+}
+
+/// A copy is dragged out of the list and let go over nothing. No other app gets anything here.
+priv fn check_drag(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    let row = p.w.rect_of(list_id().index(1u64)) ?? ui.Rect.zero()
+    let y = ((row.y + row.h / 2.0) * 16.0).to_i32()
+    let from = ((row.x + 100.0) * 16.0).to_i32()
+    match c.step {
+        130 => {
+            update(mut s, .SetQuery(""))
+            update(mut s, .SetMode(.Clipboard))
+            s.dirty = true
+        }
+        131 => {
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, from, y)
+            let _ = p.sh.post_event(ui.engine.EV_DOWN, 0u32, from, y)
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, from + 80, y)
+        }
+        132 => {
+            expect(mut c, "a press that shakes is no drag yet", !p.hand.carries && s.results.len() > 1u64)
+            let _ = p.sh.post_event(ui.engine.EV_MOVE, 0u32, from + 400, y)
+        }
+        133 => {
+            expect(mut c, "a copy can be dragged out", s.os is .Linux || p.hand.carries && s.sel == 1u64)
+            c.dropped = 0u64
+            if p.hand.carries { post_text(p.sh, "x") }
+            let _ = p.sh.post_event(ui.engine.EV_UP, 0u32, from + 400, y)
+        }
+        _ => expect(mut c, "and nothing is chosen or typed by that", !p.hand.carries && s.query == "" && (s.os is .Linux || c.dropped == 0u64 && !s.want_hide))
+    }
+}
+
+/// The timer keeps its width at every tick. Other text may use proportional digits.
+fn even_digits(sh: ui.Window, os: Os) -> bool needs { ui.WindowHost } {
+    let width = sh.measure_text("8888", 12.0, TYPE_NOTE, "")
+    for digits in ["0000", "1111", "2222", "3333", "4444", "5555", "6666", "7777", "9999"] {
+        if sh.measure_text(digits, 12.0, TYPE_NOTE, "") != width { return false }
+    }
+    os is .Linux || sh.measure_text("1111", 12.0, TYPE_TEXT, "") < sh.measure_text("8888", 12.0, TYPE_TEXT, "")
+}

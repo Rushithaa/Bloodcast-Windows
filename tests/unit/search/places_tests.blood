@@ -1,0 +1,109 @@
+namespace bloodcast
+
+/// What macOS could say: a page by its number, the place on it, a name and other words.
+priv const SOME_PLACES: str = "10\tnightShiftSection\tNight Shift options\tnight, shift, warm, sunset\n10\tambienceSection\tTrue Tone\tambient light, white balance\n10\tambienceSection\tDisplay Brightness\tdarken, dimming\n10\tx\tDisplays\t\n1\tAX_REDUCE\tReduce motion\tanimation\n1\tAX_NIGHT\tNight noises\t\nbroken line\n999\ta\tNowhere\t\n18\tAdvanced Ethernet\tFirewall advanced\tfire wall"
+
+priv fn with_places() -> State {
+    let s = State { os: .Mac, settings: settings_panes(.Mac) }
+    assert s.settings[10].name == "Displays" && s.settings[1].name == "Accessibility"
+    let panes = settings_panes(.Mac)
+    take_places(mut s, panes, SOME_PLACES)
+    s
+}
+
+test "a setting is found by its name and leads right to it" {
+    let s = with_places()
+    update(mut s, .SetQuery("night sh"))
+    assert s.results[0].title == "Night Shift options" && row_note(s.results[0]) == "Displays"
+    assert action_text(action_of(s, s.results[0])) == "x-apple.systempreferences:com.apple.Displays-Settings.extension?nightShiftSection"
+    // In any order, and by other words that macOS has for it.
+    for typed in ["shift night", "sunset", "displays sunset", "NIGHT"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results.any(|r| r.title == "Night Shift options")
+    }
+}
+
+test "what is damaged or called like its page is left out, and a space in a link is written out" {
+    let s = with_places()
+    assert s.places.all.len() == 6u64 && !s.places.all.any(|p| p.name == "Displays" || p.name == "Nowhere")
+    assert s.places.all.any(|p| p.link.ends_with("?Advanced%20Ethernet"))
+}
+
+test "two letters, or none, show no single settings" {
+    let s = with_places()
+    for typed in ["", "ni"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert !s.results.any(|r| r.key.contains("/"))
+    }
+}
+
+test "the ones that few people need show where nothing else is meant" {
+    let s = with_places()
+    update(mut s, .SetQuery("night"))
+    assert s.results.any(|r| r.title == "Night Shift options") && !s.results.any(|r| r.title == "Night noises")
+    update(mut s, .SetQuery("night noi"))
+    assert s.results.any(|r| r.title == "Night noises")
+    // Its other words count only where there is nothing at all.
+    update(mut s, .SetQuery("animation"))
+    assert s.results[0].title == "Reduce motion"
+}
+
+test "a setting can be a favorite, be hidden and be opened often" {
+    let s = with_places()
+    let key = "set:Displays/True Tone"
+    assert is_target(key)
+    s.favorites = [key.clone()]
+    rebuild(mut s)
+    assert s.results[0].title == "True Tone" && s.results[0].section == "Favorites"
+    assert find_target(s, key) is .Some(_)
+    s.favorites = []
+    s.hidden = [key.clone()]
+    update(mut s, .SetQuery("true tone"))
+    assert !s.results.any(|r| r.key == key)
+    s.hidden = []
+    s.habits = [Habit { key, heat: 5.0, at: s.now }]
+    update(mut s, .SetQuery(""))
+    assert s.results.any(|r| r.title == "True Tone" && r.section == "Suggestions")
+}
+
+test "with System Settings left out of the search, so are the single ones" {
+    let s = with_places()
+    s.prefs.panes = false
+    update(mut s, .SetQuery("true tone"))
+    assert !s.results.any(|r| r.kind is .Setting)
+}
+
+test "a search shows no more than a few of them" {
+    let s = with_places()
+    let lines = ""
+    for i in 0..40u64 { lines.push("10\tp$i\tTone number $i\t\n") }
+    let panes = settings_panes(.Mac)
+    take_places(mut s, panes, lines)
+    update(mut s, .SetQuery("tone"))
+    assert [r.key.clone() for r in s.results if r.key.contains("/")].len() == 4u64
+}
+
+test "a setting is called what macOS calls it, and its page is found in the user's language" {
+    let s = with_places()
+    let panes = settings_panes(.Mac)
+    take_places(mut s, panes, "10\tn\t夜览\t色温, 日落")
+    for typed in ["夜览", "日落", "色温 夜览"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results.any(|r| r.title == "夜览")
+    }
+}
+
+test "other words of a setting count only where nothing else is meant" {
+    let s = with_places()
+    let panes = settings_panes(.Mac)
+    take_places(mut s, panes, "4\ticloud\tiCloud\tmail, storage\n10\tcal\tDisplay colors and calibration\ttimer")
+    s.apps = [AppEntry { name: "Mail", path: "/System/Applications/Mail.app" }, AppEntry { name: "Calendar", path: "/System/Applications/Calendar.app" }]
+    update(mut s, .SetQuery("storage"))
+    s.settings = []
+    rebuild(mut s)
+    assert s.results.any(|r| r.title == "iCloud")
+    for typed in ["mail", "cal", "timer"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert !s.results.any(|r| r.key.contains("/") && r.kind is .Setting)
+    }
+}

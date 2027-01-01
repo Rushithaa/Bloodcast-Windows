@@ -1,0 +1,177 @@
+namespace bloodcast
+
+priv fn speak_state(code: str, second: bool) -> State {
+    let zone = match code {
+        "de" => "Europe/Berlin"
+        "fr" => "Europe/Paris"
+        "ro" => "Europe/Bucharest"
+        _ => "Europe/Madrid"
+    }
+    let tongue = if second { Tongue { also: [code.clone()] } } else { Tongue { code: code.clone() } }
+    let s = State { tongue, now: 1798642000, utc_offset: 3600, zone: zone.clone() }
+    learn_speeches(mut s)
+    s
+}
+
+priv fn speak_asked(code: str, pairs: Vec<(str, str)>) -> str {
+    let wrong = ""
+    for second in [false, true] {
+        let s = speak_state(code, second)
+        for (typed, want) in pairs {
+            for q in [typed.clone(), plain(typed)] {
+                let got = as_asked(s, q)
+                if plain(got) != plain(want) { wrong.push("${if second { "second" } else { "system" }} $q: $got, not $want\n") }
+            }
+        }
+    }
+    wrong
+}
+
+test "French numbers with four twenties and Swiss forms" {
+    assert speak_asked("fr", [
+        ("minuteur quatre-vingt minutes", "timer 80 minutes"),
+        ("minuteur quatre-vingts minutes", "timer 80 minutes"),
+        ("minuteur septante minutes", "timer 70 minutes"),
+        ("minuteur septante et une minutes", "timer 71 minutes"),
+        ("minuteur quatre-vingt-un minutes", "timer 81 minutes"),
+        ("minuteur quatre-vingt-une minutes", "timer 81 minutes"),
+        ("minuteur huitante minutes", "timer 80 minutes"),
+        ("minuteur nonante minutes", "timer 90 minutes"),
+        ("minuteur nonante-neuf minutes", "timer 99 minutes"),
+        ("minuteur vingt et une minutes", "timer 21 minutes"),
+        ("minuteur soixante-quinze minutes", "timer 75 minutes"),
+        ("1 000 euros en dollars", "1000 eur in usd"),
+        ("1 234,56 euros en dollars", "1234,56 eur in usd"),
+        ("mille euros en dollars", "1000 eur in usd"),
+    ]) == ""
+}
+
+test "Spanish feminine numbers and a thousand in words" {
+    assert speak_asked("es", [
+        ("temporizador veintiuna horas", "timer 21 hours"),
+        ("temporizador treinta y una horas", "timer 31 hours"),
+        ("mil euros en dólares", "1000 eur in usd"),
+    ]) == ""
+}
+
+test "a thousand in words in German" {
+    assert speak_asked("de", [("tausend euro in dollar", "1000 eur in usd")]) == ""
+}
+
+test "German quarters of the hour and the week before a weekday" {
+    assert speak_asked("de", [
+        ("wecker um viertel acht", "alarm at 7:15"),
+        ("wecker um dreiviertel neun", "alarm at 8:45"),
+        ("montag nächste woche", "next monday"),
+        ("nächste woche montag", "next monday"),
+        ("letzte woche montag", "last monday"),
+    ]) == ""
+}
+
+test "German time, weather and time difference wording" {
+    assert speak_asked("de", [
+        ("wie ist die uhrzeit", "time now"),
+        ("wie ist die uhrzeit in london", "time in london"),
+        ("zeitunterschied london new york", "time difference between london and new york"),
+        ("wie ist das wetter morgen in hamburg", "weather hamburg"),
+        ("wetter morgen in hamburg", "weather hamburg"),
+    ]) == ""
+}
+
+test "French date, leap year and weather phrases" {
+    assert speak_asked("fr", [
+        ("quelle est la date aujourd'hui", "today"),
+        ("2028 est-il bissextile", "is 2028 a leap year"),
+        ("quel jour est-on le 1er janvier 2027", "what day is january 1 2027"),
+        ("quelle heure est à new delhi", "time in new delhi"),
+        ("quelle heure est", "time now"),
+        ("météo demain à lyon", "weather lyon"),
+        ("quel temps fait-il demain à paris", "weather paris"),
+    ]) == ""
+}
+
+test "Spanish Mexican money, places and weather" {
+    assert speak_asked("es", [
+        ("100 pesos con 16% de iva", "100 mxn incl 16% vat"),
+        ("20 mil pesos en dólares", "20000 mxn in usd"),
+        ("a cuánto está el dólar", "1 usd"),
+        ("cuánto está el dólar", "1 usd"),
+        ("qué hora es en las islas canarias", "time in canary islands"),
+        ("qué tiempo hace mañana en madrid", "weather madrid"),
+    ]) == ""
+}
+
+test "holidays said by their date" {
+    assert speak_asked("de", [
+        ("wann ist der 1. mai", "what day is may 1")
+        ("wann ist weihnachten", "when is christmas"),
+        ("wann ist der 25. dezember", "what day is december 25"),
+        ("wann ist der 14. februar", "what day is february 14"),
+    ]) == ""
+    assert speak_asked("fr", [
+        ("quand est le 14 juillet", "when is july 14")
+        ("quand est noël", "when is christmas"),
+        ("quand est le 11 novembre", "when is november 11"),
+        ("quand est le 25 décembre", "when is december 25"),
+    ]) == ""
+    assert speak_asked("es", [
+        ("cuándo es el 6 de enero", "when is january 6")
+        ("cuándo es navidad", "when is christmas"),
+        ("cuándo es el 1 de mayo", "when is may 1"),
+        ("cuándo es el 25 de diciembre", "when is december 25"),
+    ]) == ""
+}
+
+test "VAT, discount and sums said in more words" {
+    assert speak_asked("de", [
+        ("rabatt 20% auf 150", "20% off 150"),
+        ("100 netto plus 19% mwst", "100 + 19% vat"),
+        ("die 20% von 50", "20% of 50"),
+        ("100 dollar in euro umrechnen", "100 usd in eur"),
+    ]) == ""
+    assert speak_asked("fr", [
+        ("le 20% de 50", "20% of 50"),
+        ("100 euros en dollars convertir", "100 eur in usd"),
+    ]) == ""
+    assert speak_asked("es", [
+        ("el 20% de 50", "20% of 50"),
+        ("100 euros en dólares convertir", "100 eur in usd"),
+    ]) == ""
+    let fr = speak_state("fr", false)
+    assert as_asked(fr, "la moitié de 80") == "half of 80" && as_asked(fr, "le double de 25") == "2 * 25"
+}
+
+test "metric horsepower is not imperial horsepower" {
+    let m = Moment { now: 1798642000, offset: 3600, zone: "Europe/Berlin" }
+    let want = "100 PS in kw"
+    let de = speak_state("de", false)
+    let fr = speak_state("fr", false)
+    let es = speak_state("es", false)
+    let ro = speak_state("ro", false)
+    assert as_asked(de, "100 ps in kw") == want && as_asked(fr, "100 cv en kw") == want && as_asked(es, "100 cv en kw") == want && as_asked(ro, "100 cp în kw") == want
+    let got = (answer(want, m) ?? Answer { text: "" }).text
+    assert got.starts_with("73.5") && (answer(as_asked(de, "100 ps in kw"), m) ?? Answer { text: "" }).text == got
+}
+
+test "a typo in settings is left alone" {
+    let s = speak_state("de", false)
+    for q in ["öchne die einstellungen", "meine einstellungen", "die einstellungen von gestern"] {
+        assert "$q ${as_asked(s, q)}" == "$q $q"
+    }
+    assert as_asked(s, "öffne die einstellungen") == "system settings" && as_asked(s, "öffne wlan einstellungen") == "wifi settings"
+    assert as_asked(s, "öffne photon") == "open photon"
+}
+
+test "English questions and fifty apps are not taken for these languages" {
+    let apps = ["Safari", "Chrome", "Firefox", "Mail", "Messages", "Notes", "Calendar", "Photos", "Music", "Maps", "Slack", "Discord", "Spotify", "Zoom", "Teams", "Word", "Excel", "PowerPoint", "Finder", "Terminal", "Calculator", "Settings", "Preview", "Steam", "Notion", "Obsidian", "VS Code", "Telegram", "WhatsApp", "Signal", "Figma", "Sketch", "Xcode", "Docker", "Dropbox", "Drive", "Trello", "Jira", "1Password", "Brave", "Edge", "Opera", "VLC", "GIMP", "Blender", "OBS", "Audacity", "iMovie", "GarageBand", "FaceTime", "Reminders", "Weather", "Books", "Podcasts", "App Store", "Activity Monitor", "QuickTime", "Adobe Photoshop", "Lightroom", "Premiere"]
+    let english = ["open notes", "quit slack", "find report", "play music", "volume 30", "weather in new york", "time in tokyo", "translate hello to french", "define serendipity", "timer 5 minutes", "days until christmas", "what day is march 1", "100 usd to eur", "3 pm today", "half past 3", "remove 19% from 119"]
+    for code in ["de", "fr", "es"] {
+        for second in [false, true] {
+            let s = speak_state(code, second)
+            let wrong = ""
+            for q in apps { if lower_word(as_asked(s, q)) != lower_word(q) { wrong.push("$q: ${as_asked(s, q)}\n") } }
+            for q in english { if as_asked(s, q) != q { wrong.push("$q: ${as_asked(s, q)}\n") } }
+            assert "$code $second $wrong" == "$code $second "
+        }
+    }
+}

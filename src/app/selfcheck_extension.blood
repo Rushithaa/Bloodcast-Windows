@@ -1,0 +1,141 @@
+/// The steps of the self-check in which an extension is open. None is started: what one would print is made up.
+namespace bloodcast
+
+/// What a made-up extension says of itself, and what it prints.
+priv const ABOUT_ONE: str = "name Color Shades\nabout Shades of a color\nicon M8 2.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11M8 2.5v11M11 4v8\ncommand shades Color Shades\nhint Type a color, such as #c8152f\nlive\n"
+priv const TOLD_ONE: str = "section Color\nrow #c8152f\nicon #c8152f\nbeside A deep, warm red\nnote Best with white text\ncopy #c8152f\ngo more\nlabel Similar Colors\nask gone\nlabel Forget Color\nsection Shades\nrow #ffe1df\nicon #ffe1df\nnote 100\ncopy x\nrow #ff9d98\nicon #ff9d98\nnote 300\ncopy x\nrow #e33b45\nicon #e33b45\nnote 500\ncopy x\nrow #a30022\nicon #a30022\nnote 700\ncopy x\nrow Dried\nbeside Almost black\nicon dot #30a46c\nnote 900\ncopy x\n"
+
+fn check_extension(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    match c.step {
+        156 => {
+            if read_extension("shades", ABOUT_ONE) is .Some(e) { s.extensions = [e] }
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery("color sh"))
+            s.dirty = true
+        }
+        157 => {
+            expect(mut c, "the search finds what an extension adds", s.results.len() > 0u64 && is_extension(s.results[0]))
+            save_palette(mut c, s, p, "91-extension-found")
+            update(mut s, .ActivateSelected)
+            let asked = if is_extending(s) { asked_of(s) } else { "" }
+            take_told(mut s, asked, TOLD_ONE, 0u64, false)
+            s.dirty = true
+        }
+        158 => {
+            expect(mut c, "an extension shows its rows", s.mode is .Extension && s.results.len() == 6u64 && s.results[1].section == "Shades")
+            save_palette(mut c, s, p, "92-extension")
+            update(mut s, .OpenActions)
+            s.dirty = true
+        }
+        159 => {
+            expect(mut c, "and its row has a menu", s.menu.open && s.menu.items.len() == 4u64 && s.menu.items[2].danger && s.menu.items[3].label == "Use In")
+            save_palette(mut c, s, p, "93-extension-actions")
+            update(mut s, .CloseMenu)
+            update(mut s, .SetMode(.All))
+            s.own_dir = make_extension_pictures()
+            if read_extension("palette", ABOUT_COLORS) is .Some(e) { s.extensions = [e] }
+            update(mut s, .SetQuery("landscapes"))
+            update(mut s, .ActivateSelected)
+            if is_extending(s) { take_told(mut s, asked_of(s), LANDSCAPES, 0u64, false) }
+            s.dirty = true
+        }
+        160 => {
+            update(mut s, .OpenFilter)
+            s.dirty = true
+        }
+        161 => {
+            expect(mut c, "the extension has a filter", s.menu.open && s.menu.items.len() == 3u64)
+            save_palette(mut c, s, p, "94-extension-filter")
+            update(mut s, .Pick(1u64))
+            expect(mut c, "the filter goes with what is asked", extension_facts(s) == "filter saved\n")
+            if is_extending(s) { take_told(mut s, asked_of(s), "tiles\n$LANDSCAPES", 0u64, false) }
+            s.dirty = true
+        }
+        162 => {
+            update(mut s, .Side(1))
+            s.dirty = true
+        }
+        163 => {
+            expect(mut c, "the extension shows small pictures on a grid", is_grid(s) && s.sel == 1u64 && s.results.len() == 6u64 && extension_picture(s, s.results[1]) is .Some(pic) && s.art.find(in_light(pic, is_light(s))) != ui.ImageId.none())
+            save_palette(mut c, s, p, "95-extension-tiles")
+            update(mut s, .ActivateSelected)
+            s.dirty = true
+        }
+        164 => {
+            expect(mut c, "the extension opens a page with a list of parts, and its title only in the field", extension_page(s) && s.log.page.parts.len() == 2u64 && s.log.page.parts[0].0 == "Colors")
+            save_palette(mut c, s, p, "96-extension-page")
+            update(mut s, .OpenActions)
+            s.dirty = true
+        }
+        165 => {
+            expect(mut c, "the page has the other actions", s.menu.open && s.menu.items.len() == 3u64 && s.menu.items[2].label == "Use In")
+            save_palette(mut c, s, p, "97-extension-page-menu")
+            update(mut s, .Pick(1u64))
+            s.dirty = true
+        }
+        166 => {
+            expect(mut c, "the extension asks for a choice", is_asking(s) && s.results.len() == 3u64)
+            save_palette(mut c, s, p, "98-extension-choice")
+            update(mut s, .ActivateSelected)
+            update(mut s, .SetQuery("example token"))
+            s.dirty = true
+        }
+        _ => {
+            expect(mut c, "a secret is hidden in the field and in speech", secret_question(s) && !search_text(s).contains("example") && !spoken(s).contains("example"))
+            save_palette(mut c, s, p, "99-extension-secret")
+            s.extensions = []
+            update(mut s, .ActivateSelected)
+            expect(mut c, "the command is told the answers once", extension_facts(s).starts_with("filter saved\nanswer format png\nanswer token {secret:answer:") && !extension_facts(s).contains("example"))
+            if s.own_dir.starts_with(std.path.join(std.sys.temp_dir(), "bloodcast-pictures-")) { expect(mut c, "the sample pictures were removed", (try std.sys.Fs.remove_tree(s.own_dir)) is .Ok) }
+            s.own_dir = ""
+            update(mut s, .SetMode(.All))
+        }
+    }
+}
+
+priv const ABOUT_COLORS: str = "name Landscapes\nicon image\ncommand browse Landscapes\nhint Find a landscape\nfilter all All landscapes\nfilter saved Saved\nfilter recent Recent"
+priv const LANDSCAPES: str = "row Last light\npicture 0.bmp\ncopy #f79070\nrow Blue hour\npicture 1.bmp\npage # Blue hour\\nThe few minutes after **sunset**, when the sky turns a deep blue and the brightest stars appear.\\n## Colors\\n- **Sky**  `#829fea`\\n- **Hills**  `#455796`\\n- **Shadows**  `#182343`\\n## In a painting\\nStart with the sky and work toward the foreground. Leave a little warmth at the horizon.\\n\\n[Read the field guide](https://example.org/guide)\ncopy #829fea\nlabel Copy Sky Color\ndo save\nlabel Save Palette\nquestion format File format\nkind choice\nchoice png Image\nchoice css Style sheet\nchoice json JSON\nstart png\nquestion token Access token\nkind secret\nrow Amber ridge\npicture 2.bmp\ncopy #ffc486\nrow High tide\npicture 3.bmp\ncopy #8fcaca\nrow Heather\npicture 4.bmp\ncopy #bb83c6\nrow Pine valley\npicture 5.bmp\ncopy #63b69c"
+
+/// Six made-up landscapes, as uncompressed bitmaps. The real native decoder reads them.
+fn make_extension_pictures() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let dir = std.path.join(std.sys.temp_dir(), "bloodcast-pictures-${std.sys.Clock.now()}")
+    if (try std.sys.Fs.create_dir_mode(dir, 448u32)) is .Err { return "" }
+    let folder = "$dir/extensions/palette/kept"
+    if (try std.sys.Fs.make_dir_all(folder)) is .Err { return dir }
+    let colors: Vec<[u32; 5]> = [
+        [0x9D425Bu32, 0xFFAE7A, 0xB75058, 0x762F4C, 0x361F38]
+        [0x354A9Fu32, 0xA6C8F7, 0x657FC4, 0x455796, 0x182343]
+        [0xE57946u32, 0xFFD992, 0xCE743C, 0x93412F, 0x4D232E]
+        [0x176680u32, 0xA1E2D8, 0x38899D, 0x19546A, 0x102D45]
+        [0x714095u32, 0xF3B4C7, 0xA768AF, 0x753E82, 0x382146]
+        [0x307664u32, 0xC3EAC3, 0x57A893, 0x2C705F, 0x17393C]
+    ]
+    for n in 0..colors.len() {
+        let b = std.bytes.Bytes.new()
+        b.reserve(365622u64)
+        b.push_u16_le(0x4D42u16)
+        for k in [365622u32, 0, 54, 40, 448, 272, 1572865, 0, 365568, 0, 0, 0, 0] { b.push_u32_le(k) }
+        let c = colors[n]
+        for y in 0..272u64 {
+            let sky: u32 = 0
+            for shift in [0u32, 8, 16] {
+                let low = (c[1] >> shift) & 255u32
+                let high = (c[0] >> shift) & 255u32
+                sky = sky | (((low * (272u32 - y.to_u32()) + high * y.to_u32()) / 272u32) << shift)
+            }
+            for x in 0..448u64 {
+                let dx = x.to_f64() - (if n % 2u64 == 0u64 { 315.0 } else { 134.0 })
+                let dy = y.to_f64() - 176.0
+                let rgb = if dx * dx + dy * dy < 1024.0 { 0xFFF1CDu32 } else { sky }
+                for i in 0..3u64 {
+                    let phase = n.to_f64() * 1.8 + i.to_f64() * 2.3
+                    let u = x.to_f64() / 52.0 + phase
+                    if y.to_f64() < 132.0 - 40.0 * i.to_f64() + 21.0 * std.f64.sin(u) + 9.0 * std.f64.cos(2.4 * u + phase) { rgb = c[i + 2u64] }
+                }
+                b.push_u24_le(rgb)
+            }
+        }
+        if (try std.sys.Fs.write("$folder/$n.bmp", b.into_vec())) is .Err { break }
+    }
+    dir
+}

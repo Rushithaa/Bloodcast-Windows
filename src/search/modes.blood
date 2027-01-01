@@ -1,0 +1,134 @@
+/// The views of the palette: what they are called, their signs, and how Tab goes through them.
+namespace bloodcast
+
+/// What the palette shows: the search over everything, or a view opened from it.
+@derive(Copy, Eq, Show)
+pub enum Mode {
+    All
+    Clipboard
+    Files
+    Screenshots
+    Snippets
+    Emoji
+    Apps
+    Windows
+    Menus
+    Bookmarks
+    Events
+    Projects
+    Processes
+    SoundOutput
+    SoundInput
+    Notes
+    Examples
+    Market
+    /// What an extension shows.
+    Extension
+    /// What can take the value of a result, see handing.blood.
+    Use
+}
+
+/// What the menu of the views has: those that Tab goes through, in its order, and All Apps, whose many large icons nobody
+/// should pass by. The others are found by name: going past them must not make macOS ask for something.
+pub const VIEWS: [Mode; 7] = [Mode.All, Mode.Clipboard, Mode.Files, Mode.Screenshots, Mode.Snippets, Mode.Emoji, Mode.Apps]
+
+/// Whether the mode shows the selected item beside the list.
+pub fn Mode.has_preview(m: Mode) -> bool { m is .Clipboard | .Files | .Snippets | .Notes }
+
+pub fn Mode.title(m: Mode) -> str {
+    match m {
+        .All => "Search"
+        .Clipboard => "Clipboard History"
+        .Files => "Files"
+        .Screenshots => "Screenshots"
+        .Snippets => "Snippets"
+        .Emoji => "Emoji & Symbols"
+        .Apps => "All Apps"
+        .Windows => "Open Windows"
+        .Menus => "Menu Items"
+        .Bookmarks => "Bookmarks"
+        .Events => "Upcoming Events"
+        .Projects => "Recent Projects"
+        .Processes => "Running Processes"
+        .SoundOutput => "Sound Output"
+        .SoundInput => "Sound Input"
+        .Notes => "Quick Notes"
+        .Examples => "What You Can Type"
+        .Market => "Extensions"
+        .Extension => "Extension"
+        .Use => "Use In"
+    }
+}
+
+pub fn Mode.symbol(m: Mode) -> str {
+    match m {
+        .All => "search"
+        .Clipboard => "clipboard"
+        .Files => "folder"
+        .Screenshots => "image"
+        .Snippets => "file-text"
+        .Emoji => "smile"
+        .Apps => "apps"
+        .Windows => "windows"
+        .Menus => "command"
+        .Bookmarks => "bookmark"
+        .Events => "calendar"
+        .Projects => "code"
+        .Processes => "activity"
+        .SoundOutput => "volume"
+        .SoundInput => "mic"
+        .Notes => "note"
+        .Examples => "idea"
+        .Market => "sparkles"
+        .Extension => "bloodcast"
+        .Use => "out"
+    }
+}
+
+/// What the empty search field says.
+pub fn Mode.hint(m: Mode) -> str {
+    match m {
+        .All => "Search, calculate, or convert"
+        .Clipboard => "Filter what you copied"
+        .Files => "Find files by name"
+        .Screenshots => "Find screenshots by their text or day"
+        .Snippets => "Filter snippets"
+        .Emoji => "Find an emoji or symbol"
+        .Apps => "Find an app"
+        .Windows => "Go to a window"
+        .Menus => "Find a menu item"
+        .Bookmarks => "Find a bookmark"
+        .Events => "Find an event or a day"
+        .Projects => "Open a project"
+        .Processes => "Find what is running"
+        .SoundOutput => "Choose the speakers"
+        .SoundInput => "Choose the microphone"
+        .Notes => "Find a note or write a new one"
+        .Examples => "Find something to try"
+        .Market => "Find an extension"
+        .Extension => "Search"
+        .Use => "Use In"
+    }
+}
+
+pub fn Mode.next(m: Mode) -> Mode {
+    match m {
+        .All => .Clipboard
+        .Clipboard => .Files
+        .Files => .Screenshots
+        .Screenshots => .Snippets
+        .Snippets => .Emoji
+        .Emoji | .Apps | .Windows | .Menus | .Bookmarks | .Events | .Projects | .Processes | .SoundOutput | .SoundInput | .Notes | .Examples | .Market | .Extension | .Use => .All
+    }
+}
+
+pub fn Mode.prev(m: Mode) -> Mode {
+    match m {
+        .All => .Emoji
+        .Clipboard | .Apps | .Windows | .Menus | .Bookmarks | .Events | .Projects | .Processes | .SoundOutput | .SoundInput | .Notes | .Examples | .Market | .Extension | .Use => .All
+        .Files => .Clipboard
+        .Screenshots => .Files
+        .Snippets => .Screenshots
+        .Emoji => .Snippets
+    }
+}

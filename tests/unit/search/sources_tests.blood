@@ -1,0 +1,447 @@
+namespace bloodcast
+
+test "a typed address is opened, and a name with a dot in it is not taken for one" {
+    for c in [
+        ("https://example.com/a?b=c", "https://example.com/a?b=c"), ("http://x", "http://x"), ("slack://open", "slack://open"), ("mailto:ann@example.com", "mailto:ann@example.com"), ("ann@example.com", "mailto:ann@example.com"), ("ann.b+news@mail.example.co.uk", "mailto:ann.b+news@mail.example.co.uk"), ("o'brien@example.ie", "mailto:o'brien@example.ie")
+        ("example.com", "https://example.com"), ("Example.co.uk", "https://Example.co.uk"), ("example.com/", "https://example.com/"), ("example.com/a", "https://example.com/a"), ("example.com?q=1", "https://example.com?q=1")
+        ("www.example.museum", "https://www.example.museum"), ("example.com:8080", "https://example.com:8080"), ("localhost:3000", "http://localhost:3000"), ("localhost/x", "http://localhost/x")
+        ("192.168.1.1", "http://192.168.1.1"), ("10.0.0.1:81/x", "http://10.0.0.1:81/x"), ("bücher.de", "https://bücher.de"), ("[::1]", "http://[::1]"), ("[::1]:8080", "http://[::1]:8080"), ("[::1]:8080/x", "http://[::1]:8080/x"), ("[2001:DB8::1]/", "http://[2001:DB8::1]/")
+    ] { assert typed_link(c.0) == .Some(c.1.clone()) }
+    for q in [
+        "", "a", "a b.com", "readme.md", "main.rs", "run.sh", "notes.txt", "photo.jpg", "version 1.2.3", "1.2.3", "1.2.3.4.5", "256.1.1.1", "3.14", "e.g.", "...", ".com", "example.", "a..com", "-a.com", "localhost", "ann@example", "@example.com", "ann@", "a@b@example.com", "git@github.com:foo/bar", "ann@10.0.0.1"
+        "file:///etc", "://x", "x://", "example.com:", "example.com:port", "10:30", "note: this", "node.js", "a_b.com", "mailto:ann", "vitamin.c", "C:/x"
+        "[]", "[abc]", "[::1", "[::1]:port", "[::1]x", "[fe80::xyz]"
+    ] { assert typed_link(q) is .None }
+}
+
+test "the user's folders are found like apps, and are not for the trash" {
+    let s = State { os: .Mac, home: "/Users/ann", apps: [AppEntry { name: "Music", path: "/System/Applications/Music.app" }], folders: mac_folders("/Users/ann") }
+    update(mut s, .SetQuery("music"))
+    assert s.results[0].kind is .App && s.results[1].payload == "/Users/ann/Music" && s.results[1].kind is .File
+    update(mut s, .SetQuery("downloads"))
+    // The search for files finds it too.
+    s.look.found = [Found { path: "/Users/ann/Downloads", kind: "" }, Found { path: "/Users/ann/Documents/downloads.txt", kind: "t" }]
+    rebuild(mut s)
+    assert [r.payload.clone() for r in s.results if r.kind is .File] == ["/Users/ann/Downloads", "/Users/ann/Documents/downloads.txt"] && s.results[0].action == Action.Open("/Users/ann/Downloads")
+    open_actions(mut s, .None)
+    assert !s.menu.items.any(|m| m.label == "Move to Trash") && s.menu.items.any(|m| m.label == "Add to Favorites")
+    // It can have a shortcut, and is left out of the search with the other files.
+    assert find_target(s, "dir:/Users/ann/Downloads") is .Some(_)
+    s.prefs.files = false
+    s.look.found.clear()
+    s.menu.open = false
+    update(mut s, .SetQuery("documents"))
+    assert !s.results.any(|r| r.kind is .File)
+}
+
+test "a typed path leads somewhere however it was copied" {
+    for c in [("~", "/home/ann"), ("~/Documents/", "/home/ann/Documents"), ("/usr/share", "/usr/share"), ("'/a b/c.txt'", "/a b/c.txt"), ("/a\\ b", "/a b"), ("file:///etc/hosts", "/etc/hosts"), ("\"/a b\"", "/a b")] { assert typed_path(c.0, "/home/ann") == c.1 }
+    for q in ["", "/", "a/b", "~ann", "//", "'", "2/3", "example.com/a"] { assert typed_path(q, "/home/ann") == "" }
+}
+
+test "parse_commands skips comments, blank lines, and malformed rows" {
+    let text = "# comment\n\nGitHub\turl\thttps://github.com\nBroken line\nNoKind\tweird\tvalue\nShell\t shell \t echo hi \n\turl\thttps://empty.name\n"
+    let bad: Vec<u64> = []
+    let rows = parse_commands(text, mut bad)
+    assert rows.len() == 2u64
+    assert rows[0u64].name == "GitHub" && rows[0u64].kind == "url" && rows[0u64].value == "https://github.com"
+    assert rows[1u64].name == "Shell" && rows[1u64].kind == "shell" && rows[1u64].value == "echo hi"
+    assert bad == [4u64, 5u64, 7u64]
+    bad.clear()
+    assert parse_commands("", mut bad).len() == 0u64
+    assert parse_commands(default_commands(.Mac, "~/.bloodcast"), mut bad).len() == 4u64 && bad.len() == 0u64
+}
+
+test "preview_of collapses whitespace and caps length" {
+    assert preview_of("  hello\n\tworld  ") == "hello world"
+    let long = ""
+    for _ in 0..80u64 {
+        std.text.push_byte(mut long, 97u8)
+    }
+    // 56 characters and a mark that something is missing, but no mark for blanks at the end.
+    assert preview_of(long).len() == 59u64 && preview_of(long).ends_with("…")
+    let fits = long[0u64..56u64].clone()
+    assert preview_of(fits) == fits && preview_of("$fits \n") == fits
+    assert preview_of("").len() == 0u64
+    assert preview_of("one two three").len() == 13u64
+}
+
+test "names are ordered whatever their case and accents" {
+    assert by_name("apple", "Banana") is .Less && by_name("Banana", "apple") is .Greater
+    assert by_name("same", "SAME") is .Equal && by_name("App", "Apple") is .Less
+    assert by_name("Éclair", "Eclipse") is .Less
+    let apps: Vec<AppEntry> = []
+    apps.push(AppEntry { name: "safari", path: "/A/safari.app" })
+    apps.push(AppEntry { name: "Notes", path: "/A/Notes.app" })
+    apps.push(AppEntry { name: "Mail", path: "/A/Mail.app" })
+    apps.push(AppEntry { name: "Calculator", path: "/A/Calculator.app" })
+    settle_apps(mut apps, "")
+    assert apps[0u64].name == "Calculator"
+    assert apps[1u64].name == "Mail"
+    assert apps[2u64].name == "Notes"
+    assert apps[3u64].name == "safari"
+}
+
+test "strip_suffix removes app and snippet extensions" {
+    assert (std.text.strip_suffix("Safari.app", ".app") ?? "x") == "Safari"
+    assert (std.text.strip_suffix("Reply.md", ".md") ?? "x") == "Reply"
+    assert (std.text.strip_suffix("plain", ".txt") ?? "none") == "none"
+}
+
+test "an address is a web address, another link or a path" {
+    for t in ["example.com", "https://a.example/{query}", "mailto:a@b.example", "localhost:3000", "{clipboard}", "https://a.example/{argument name=\"a b\" options=\"x, y\"}"] {
+        let m = own_address(" $t ")
+        assert m.bad == "" && m.kind == "url" && m.value == t
+    }
+    for t in ["~", "~/My Folder", "/Applications"] { assert own_address(t).kind == "app" && own_address(t).bad == "" }
+    for t in ["", "github", "two words", "see example.com"] { assert own_address(t).bad.starts_with("Type a web address") }
+    assert own_address("https://a.example/{browser-tab}").bad == "Bloodcast can’t fill in {browser-tab}"
+}
+
+test "only what an address can't hold is encoded" {
+    assert url_encode("a-b_c.d~e") == "a-b_c.d~e" && url_encode("a b&c/é") == "a%20b%26c%2F%C3%A9"
+}
+
+test "a new link gets a line of its own, whatever the file ends with" {
+    let a = CommandEntry { name: "A", kind: "url", value: "a.example" }
+    assert with_command("", a) == "A\turl\ta.example\n"
+    assert with_command("# mine\nB\turl\tb.example", a) == "# mine\nB\turl\tb.example\nA\turl\ta.example\n"
+    assert with_command("# mine\r\n", a) == "# mine\r\nA\turl\ta.example\r\n"
+}
+
+test "built-in sources are complete" {
+    let sys = builtin_system(.Mac, Desk {})
+    assert sys.len() == 38u64
+    for i in 0..sys.len() {
+        assert sys[i].name.len() > 0u64
+        assert (sys[i].command.len() > 0u64) != (sys[i].deed is .Some(_))
+        assert sys[i].symbol.len() > 0u64
+    }
+    let cmds = builtin_commands()
+    assert std.text.join([c.kind.clone() for c in cmds], " ") == "clipboard files screenshots snippets emoji apps windows menus bookmarks events projects processes sound-output sound-input notes downloads command new-note new-snippet new-link new-script settings import shortcuts market examples guide about reload"
+    for en in sys {
+        let ends = en.name == "Restart" || en.name == "Shut Down" || en.name == "Log Out" || en.name == "Empty Trash" || en.name.starts_with("Quit ") || en.name == "Clear Clipboard History"
+        assert en.confirm == ends
+    }
+}
+
+/// What `leads_to` finds out in the app.
+priv fn apps_there() -> Vec<AppEntry> needs { std.sys.Fs, std.sys.Env } {
+    let ways: Vec<str> = []
+    let all = apps_in_folders(mut ways)
+    add_linked(mut all, ways, [std.sys.Fs.resolve(w) ?? "" for w in ways])
+    let real: Vec<str> = []
+    for a in all {
+        if !a.link { continue }
+        let to: str = std.sys.Fs.resolve(a.path) ?? ""
+        real.push(if std.sys.Fs.exists(to) ?? false { to } else { "" })
+    }
+    listed_apps(move all, real, home_dir())
+}
+
+test "scan_apps indexes bundles, subfolders, and ignores plain files" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/Applications/Utilities")?
+        std.sys.Fs.make_dir_all("/Applications/Safari.app")?
+        std.sys.Fs.make_dir_all("/Applications/Utilities/Terminal.app")?
+        std.sys.Fs.make_dir_all("/System/Applications/Notes.app")?
+        std.sys.Fs.make_dir_all("/home/tester/Applications/Extra.app")?
+        std.sys.Fs.write("/Applications/readme.txt", [1u8])?
+        let apps = apps_there()
+        assert apps.len() == 4u64
+        assert apps[0u64].name == "Extra"
+        assert apps[1u64].name == "Notes"
+        assert apps[2u64].name == "Safari"
+        assert apps[3u64].name == "Terminal"
+        assert apps[3u64].path == "/Applications/Utilities/Terminal.app"
+    }
+}
+
+test "apps in a folder within a folder" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/Applications/Autodesk/AutoCAD 2027/AutoCAD 2027.app/Contents/Helper.app")?
+        std.sys.Fs.make_dir_all("/home/tester/Applications/Tools/New/Own.app")?
+        assert std.text.join([a.name.clone() for a in apps_there()], "|") == "AutoCAD 2027|Own"
+    }
+}
+
+test "load_commands seeds defaults and reloads edited files" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let bad: Vec<str> = []
+        let first = load_commands(mut bad)
+        assert first.len() == 4u64
+        assert load_commands(mut bad).len() == 4u64
+        std.sys.write_text("${tester()}/commands.tsv", "Mine\tshell\techo hi\n")?
+        let edited = load_commands(mut bad)
+        assert edited.len() == 1u64 && edited[0u64].name == "Mine" && edited[0u64].kind == "shell"
+        std.sys.write_text("${tester()}/commands.tsv", "NoKind\tx\nEmpty\turl\t\n")?
+        let many: Vec<str> = []
+        assert load_commands(mut many).len() == 0u64 && many.len() == 1u64 && many[0].contains("2 lines were skipped")
+    }
+}
+
+test "load_snippets seeds a welcome note and reads md and txt files" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let bad: Vec<str> = []
+        let first = load_snippets(mut bad)
+        assert first.len() == 1u64 && first[0u64].name == "Welcome"
+        std.sys.write_text("${tester()}/snippets/Reply.md", "Hello there\n")?
+        std.sys.write_text("${tester()}/snippets/Note.txt", "Plain text")?
+        std.sys.write_text("${tester()}/snippets/Empty.txt", "  \n")?
+        std.sys.write_text("${tester()}/snippets/ignore.json", "{}")?
+        let more = load_snippets(mut bad)
+        assert more.len() == 3u64
+        let seen_reply = false
+        let seen_note = false
+        for i in 0..more.len() {
+            if more[i].name == "Reply" {
+                seen_reply = true
+                assert more[i].body == "Hello there"
+            }
+            if more[i].name == "Note" {
+                seen_note = true
+                assert more[i].body == "Plain text"
+            }
+        }
+        assert seen_reply && seen_note
+    }
+}
+
+test "commands survive Windows line ends, a byte order mark, capitals and lined-up tabs" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        std.sys.write_text("${tester()}/commands.tsv", "\u{FEFF}Mail\tURL\tmailto:a@b.c\r\nBuild\t\tShell\t\tmake all\r\noops\r\n")?
+        let bad: Vec<str> = []
+        let rows = load_commands(mut bad)
+        assert rows.len() == 2u64
+        assert rows[0].name == "Mail" && rows[0].kind == "url" && rows[0].value == "mailto:a@b.c"
+        assert rows[1].kind == "shell" && rows[1].value == "make all"
+        assert bad.len() == 1u64 && bad[0].starts_with("commands.tsv: line 3 ")
+    }
+}
+
+test "snippets are found by any capitals, in order, and bad ones are named" {
+    assert snippet_name("Note.MD") == "Note" && snippet_name("a.b.txt") == "a.b"
+    assert snippet_name(".hidden.md") == "" && snippet_name("x.json") == "" && snippet_name(".md") == ""
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("${tester()}/snippets")?
+        std.sys.write_text("${tester()}/snippets/b.txt", "second")?
+        std.sys.write_text("${tester()}/snippets/A.MD", "first")?
+        std.sys.Fs.write("${tester()}/snippets/broken.md", [0xFFu8, 0xFEu8])?
+        let bad: Vec<str> = []
+        let got = load_snippets(mut bad)
+        assert got.len() == 2u64 && got[0].name == "A" && got[1].name == "b"
+        assert bad.len() == 1u64 && bad[0].contains("broken.md")
+        // An empty folder is the user's choice, so the welcome snippet does not come back.
+    }
+}
+
+test "snippets in folders are read too, but not what tools hide or keep there" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        for (file, text) in [("Top.md", "top"), ("work/Reply.md", "reply"), ("work/de/Antwort.txt", "antwort"), (".trash/Old.md", "old"), ("node_modules/Readme.md", "none"), ("a/b/c/d/e/Deep.md", "deep")] {
+            std.sys.Fs.make_dir_all(parent_of("${tester()}/snippets/$file"))?
+            std.sys.write_text("${tester()}/snippets/$file", text)?
+        }
+        let bad: Vec<str> = []
+        let got = load_snippets(mut bad)
+        assert bad.len() == 0u64
+        assert std.text.join(["${n.name} in ${n.file}" for n in got], ", ") == "Antwort in work/de/Antwort.txt, Reply in work/Reply.md, Top in Top.md"
+        assert snippet_file(State { own_dir: tester() }, got[1]) == "${tester()}/snippets/work/Reply.md"
+    }
+}
+
+test "a snippets folder that links back to itself or to its parent lists its files once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        let dir = "${tmp.path().clone()}/snip"
+        let _ = try std.sys.Fs.make_dir_all("$dir/work")
+        for file in ["A.md", "work/B.md"] { let _ = try std.sys.write_text("$dir/$file", "hello") }
+        let _ = try std.sys.Fs.symlink(dir, "$dir/loop")
+        let _ = try std.sys.Fs.symlink(tmp.path().clone(), "$dir/up")
+        let shut = false
+        let files = texts_below(dir, mut shut)
+        tmp.close_quiet()
+        files.sort_by { a, b => a.cmp(b) }
+        assert std.text.join(files, "|") == "A.md|work/B.md" && !shut
+    }
+}
+
+test "what a command line opens is understood" {
+    assert open_target("~/Documents", "/Users/me") == "/Users/me/Documents" && open_target("~", "/Users/me") == "/Users/me"
+    assert open_target("/Applications/Safari.app", "") == "/Applications/Safari.app"
+    assert open_target("github.com/a", "") == "https://github.com/a"
+    assert open_target("localhost:3000", "") == "http://localhost:3000"
+    for whole in ["https://a.b", "mailto:a@b.c", "x-apple.systempreferences:x", "tel:123", "obsidian://open"] { assert open_target(whole, "") == whole }
+}
+
+test "folders are short and only for real matches of the home folder" {
+    assert folder_of("/Users/me/Applications/A.app", "/Users/me") == "~/Applications"
+    assert folder_of("/Users/me/A.app", "/Users/me") == "~"
+    assert folder_of("/Users/meg/A.app", "/Users/me") == "/Users/meg"
+    assert folder_of("/A.app", "/Users/me") == "/" && folder_of("/Applications/A.app", "") == "/Applications"
+}
+
+test "of two apps with one name the copy in a subfolder comes second" {
+    let apps: Vec<AppEntry> = [AppEntry { name: "Probe", path: "/Applications/Old/Probe.app" }, AppEntry { name: "probe", path: "/Applications/Probe.app" }]
+    settle_apps(mut apps, "")
+    assert apps[0].place == "/Applications" && apps[1].place == "/Applications/Old"
+}
+
+test "apps go by the names macOS shows, and are found under both" {
+    let s = State {}
+    s.apps = [AppEntry { name: "VoiceMemos", path: "/System/Applications/VoiceMemos.app" }, AppEntry { name: "Books", path: "/System/Applications/Books.app" }]
+    take_names(mut s.apps, ["Sprachmemos", ""], "/Users/me")
+    assert s.apps[0u64].name == "Books" && s.apps[0u64].file == ""
+    assert s.apps[1u64].name == "Sprachmemos" && s.apps[1u64].file == "VoiceMemos"
+    for word in ["sprach", "voicememos", "voicemmeos"] {
+        update(mut s, .SetQuery(word.clone()))
+        assert s.results[0u64].title == "Sprachmemos"
+    }
+}
+
+test "two apps that macOS shows under one name are told apart by their files" {
+    let apps: Vec<AppEntry> = [AppEntry { name: "Siri", path: "/System/Applications/Siri.app" }, AppEntry { name: "Siri AI", path: "/System/Applications/Siri AI.app" }]
+    take_names(mut apps, ["Siri", "Siri"], "")
+    assert apps[0].name == "Siri" && apps[0].place == "Siri" && apps[1].name == "Siri" && apps[1].place == "Siri AI"
+}
+
+test "a shell command keeps the tabs in it, and a note after a link is not part of it" {
+    let bad: Vec<u64> = []
+    let rows = parse_commands("Cut\tshell\t\tprintf 'a\tb'\t| cut -f 2\nSite\turl\thttps://a.b\tmy note\nEmpty\tshell\t\t\n", mut bad)
+    assert rows.len() == 2u64 && rows[0].value == "printf 'a\tb'\t| cut -f 2" && rows[1].value == "https://a.b"
+    assert bad == [3u64]
+}
+
+test "a snippet does not start with a byte order mark" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("${tester()}/snippets")?
+        std.sys.write_text("${tester()}/snippets/a.txt", "\u{FEFF}Hello")?
+        let bad: Vec<str> = []
+        assert load_snippets(mut bad)[0].body == "Hello" && bad.len() == 0u64
+    }
+}
+
+test "a snippets folder that can't be read is reported" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all(tester())?
+        std.sys.write_text("${tester()}/snippets", "a file")?
+        let bad: Vec<str> = []
+        assert load_snippets(mut bad).len() == 0u64 && bad.len() == 1u64
+    }
+}
+
+test "digits after a scheme are a port only when they can be one" {
+    assert open_target("mybox:8080/a", "") == "http://mybox:8080/a"
+    for whole in ["facetime:15551234567", "mailto:1abc@b.c"] { assert open_target(whole, "") == whole }
+}
+
+test "an app and a link to it are one, and a link to nothing is none" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/Applications/Mail.app")?
+        std.sys.Fs.make_dir_all("/hidden/Safari.app")?
+        std.sys.Fs.make_dir_all("/home/tester/Applications")?
+        std.sys.Fs.symlink("/Applications/Mail.app", "/home/tester/Applications/Mail.app")?
+        std.sys.Fs.symlink("/hidden/Safari.app", "/Applications/Safari.app")?
+        std.sys.Fs.symlink("/gone/Old.app", "/Applications/Old.app")?
+        assert std.text.join([a.path.clone() for a in apps_there()], " ") == "/Applications/Mail.app /Applications/Safari.app"
+    }
+}
+
+/// Three links, the second one to nothing.
+priv fn apps_leading_to(real: Vec<str>) -> str {
+    let apps: Vec<AppEntry> = []
+    for (name, link) in [("Safari", true), ("Notes", false), ("Gone", true), ("Far", true)] { apps.push(AppEntry { name: name.clone(), path: "/Applications/$name.app", link }) }
+    std.text.join([a.name.clone() for a in listed_apps(move apps, real, "/home/me")], ", ")
+}
+
+test "apps in a linked folder are listed, unless macOS would ask before it is read" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/Users/me")
+        std.sys.Fs.make_dir_all("/nix/store/emacs/Emacs.app")?
+        std.sys.Fs.make_dir_all("/nix/store/all")?
+        std.sys.Fs.symlink("/nix/store/emacs/Emacs.app", "/nix/store/all/Emacs.app")?
+        std.sys.Fs.make_dir_all("/Applications/Utilities/Terminal.app")?
+        std.sys.Fs.make_dir_all("/Users/me/Applications")?
+        std.sys.Fs.make_dir_all("/Users/me/Downloads/Setup.app")?
+        std.sys.Fs.make_dir_all("/Volumes/Far/Game.app")?
+        for (to, at) in [("/nix/store/all", "/Applications/Nix Apps"), ("/Applications/Utilities", "/Applications/Tools"), ("/Users/me/Downloads", "/Users/me/Applications/Loads"), ("/Volumes/Far", "/Applications/Games"), ("/gone", "/Applications/Gone")] { std.sys.Fs.symlink(to, at)? }
+        assert [a.path.clone() for a in apps_there()] == ["/Applications/Nix Apps/Emacs.app", "/Applications/Utilities/Terminal.app"]
+        let apps: Vec<AppEntry> = []
+        add_linked(mut apps, ["/Applications/Nix Apps"], ["/Applications/Nix Apps"])
+        assert apps.len() == 0u64
+    }
+}
+
+test "all links to apps stay while a disk does not answer" {
+    assert apps_leading_to(["/System/Safari.app", "", "/Volumes/far/Far.app"]) == "Far, Notes, Safari"
+    assert apps_leading_to(["/System/Safari.app", "", "/Applications/Notes.app"]) == "Notes, Safari"
+    let unknown: Vec<str> = []
+    for silent in [unknown, ["/Applications/Safari.app", "/Applications/Gone.app", "/Applications/Far.app"]] { assert apps_leading_to(silent) == "Far, Gone, Notes, Safari" }
+}
+
+test "in its view a snippet is found by all of its text" {
+    let s = State {}
+    let body = "Hello, thank you for writing to us about your order. We will send the money back within 14 days"
+    s.snippets = [SnippetEntry { name: "Refund", preview: preview_of(body), body }, SnippetEntry { name: "Money back", preview: "x", body: "x" }]
+    update(mut s, .SetMode(.Snippets))
+    update(mut s, .SetQuery("money back"))
+    assert [r.title.clone() for r in s.results] == ["Money back", "Refund"]
+}
+
+test "a new link keeps the mark and line ends of commands.tsv" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let dir = tester()
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/commands.tsv", "\u{FEFF}# mine\r\nB\turl\thttps://b.example")?
+        let s = State { home: "/home/tester", own_dir: dir.clone() }
+        save_command(mut s, CommandEntry { name: "A", kind: "url", value: "a.example" })
+        assert (std.sys.Fs.read_text("$dir/commands.tsv") ?? "") == "\u{FEFF}# mine\r\nB\turl\thttps://b.example\r\nA\turl\ta.example\r\n"
+    }
+}
+
+test "of two apps with one name only the one with another file says which it is" {
+    let s = State { apps: [AppEntry { name: "Siri", path: "/System/Applications/Siri.app" }, AppEntry { name: "Siri AI", path: "/System/Applications/Siri AI.app" }] }
+    take_names(mut s.apps, ["Siri", "Siri"], "")
+    update(mut s, .SetQuery("siri"))
+    assert kind_name(s.results[0]) == "App" && kind_name(s.results[1]) == "Siri AI"
+}
+
+test "mail is found however it is written" {
+    let s = State { apps: [AppEntry { name: "Mail", path: "/System/Applications/Mail.app" }] }
+    name_known(mut s.apps)
+    for typed in ["mail", "email", "e-mail", "E-Mail"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results[0].title == "Mail"
+    }
+}
+
+test "a list of what is to do is in Reminders" {
+    let s = State { apps: [AppEntry { name: "Reminders", path: "/System/Applications/Reminders.app" }] }
+    name_known(mut s.apps)
+    for typed in ["todo", "to-do", "to do", "tasks"] {
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.results[0].title == "Reminders"
+    }
+}
+
+test "an app of macOS is found by what it is for, also where its file has another name" {
+    let s = State { os: .Mac }
+    s.apps = [AppEntry { name: n.clone(), path: "/System/Applications/$n.app" } for n in ["VoiceMemos", "FindMy", "Books", "Stickies", "Notes", "Maps"]]
+    name_known(mut s.apps)
+    take_names(mut s.apps, ["Voice Memos", "Find My", "", "", "", ""], "")
+    for c in [("voice recorder", "Voice Memos"), ("find my iphone", "Find My"), ("ebooks", "Books"), ("sticky notes", "Stickies"), ("directions", "Maps")] {
+        update(mut s, .SetQuery(c.0.clone()))
+        assert s.results[0].title == c.1
+    }
+}

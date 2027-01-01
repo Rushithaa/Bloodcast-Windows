@@ -1,0 +1,298 @@
+/// The units that Bloodcast knows, each with its names, and what it is made of.
+namespace bloodcast
+
+/// One unit: `names` are its accepted spellings, the first one shown. A value in the family's base
+/// unit is `value * factor + offset`, or `factor / value` for one that counts the other way round.
+priv struct Unit {
+    names: Vec<str>
+    family: str
+    factor: f64
+    offset: f64 = 0.0
+    inverse: bool = false
+}
+
+/// A name can be in several families: `pt` is a pint or a point, and what it is converted to tells.
+priv fn units() -> Vec<Unit> {
+    let all = common_units()
+    for more in [technical_units(), building_units()] { for u in more { all.push(u.clone()) } }
+    all
+}
+
+priv fn common_units() -> Vec<Unit> {
+    [
+        Unit { names: ["mm", "millimeter", "millimeters", "millimetre", "millimetres"], family: "length", factor: 0.001 }
+        Unit { names: ["cm", "centimeter", "centimeters", "centimetre", "centimetres"], family: "length", factor: 0.01 }
+        Unit { names: ["dm", "decimeter", "decimeters", "decimetre", "decimetres"], family: "length", factor: 0.1 }
+        Unit { names: ["m", "meter", "meters", "metre", "metres"], family: "length", factor: 1.0 }
+        Unit { names: ["km", "kilometer", "kilometers", "kilometre", "kilometres", "kms"], family: "length", factor: 1000.0 }
+        Unit { names: ["in", "inch", "inches", "\"", "''"], family: "length", factor: 0.0254 }
+        Unit { names: ["ft", "foot", "feet", "'"], family: "length", factor: 0.3048 }
+        Unit { names: ["yd", "yard", "yards", "yds"], family: "length", factor: 0.9144 }
+        Unit { names: ["mi", "mile", "miles"], family: "length", factor: 1609.344 }
+        Unit { names: ["µm", "um", "micrometer", "micrometers", "micrometre", "micrometres", "micron", "microns"], family: "length", factor: 1.0e-6 }
+        Unit { names: ["nm", "nanometer", "nanometers", "nanometre", "nanometres"], family: "length", factor: 1.0e-9 }
+        Unit { names: ["nmi", "NM", "nautical mile", "nautical miles"], family: "length", factor: 1852.0 }
+        Unit { names: ["mil", "mils", "thou"], family: "length", factor: 0.0000254 }
+        Unit { names: ["fathom", "fathoms"], family: "length", factor: 1.8288 }
+        Unit { names: ["furlong", "furlongs"], family: "length", factor: 201.168 }
+        Unit { names: ["au", "astronomical unit", "astronomical units"], family: "length", factor: 149597870700.0 }
+        Unit { names: ["ly", "light year", "light years", "lightyear", "lightyears", "light-year", "light-years"], family: "length", factor: 9460730472580800.0 }
+        Unit { names: ["pc", "parsec", "parsecs"], family: "length", factor: 3.0856775814913673e16 }
+        Unit { names: ["µg", "ug", "mcg", "microgram", "micrograms"], family: "mass", factor: 1.0e-6 }
+        Unit { names: ["mg", "milligram", "milligrams"], family: "mass", factor: 0.001 }
+        Unit { names: ["g", "gram", "grams", "gramme", "grammes"], family: "mass", factor: 1.0 }
+        Unit { names: ["kg", "kilogram", "kilograms", "kilo", "kilos", "kgs"], family: "mass", factor: 1000.0 }
+        Unit { names: ["oz", "ounce", "ounces"], family: "mass", factor: 28.349523125 }
+        Unit { names: ["lb", "lbs", "pound", "pounds"], family: "mass", factor: 453.59237 }
+        Unit { names: ["st", "stone", "stones"], family: "mass", factor: 6350.29318 }
+        Unit { names: ["t", "tonne", "tonnes", "metric ton", "metric tons", "metric tonne", "metric tonnes", "megagram", "megagrams"], family: "mass", factor: 1000000.0 }
+        Unit { names: ["short ton", "short tons", "ton", "tons", "us ton", "us tons"], family: "mass", factor: 907184.74 }
+        Unit { names: ["long ton", "long tons", "uk ton", "uk tons", "imperial ton", "imperial tons"], family: "mass", factor: 1016046.9088 }
+        Unit { names: ["ct", "carat", "carats"], family: "mass", factor: 0.2 }
+        Unit { names: ["gr", "grain", "grains"], family: "mass", factor: 0.06479891 }
+        Unit { names: ["ozt", "troy ounce", "troy ounces", "oz t", "troy oz"], family: "mass", factor: 31.1034768 }
+        Unit { names: ["mL", "milliliter", "milliliters", "millilitre", "millilitres", "cc"], family: "volume", factor: 0.001 }
+        Unit { names: ["µL", "ul", "microliter", "microliters", "microlitre", "microlitres"], family: "volume", factor: 1.0e-6 }
+        Unit { names: ["mm³", "mm3", "mm^3", "cubic millimeter", "cubic millimeters", "cubic millimetre", "cubic millimetres"], family: "volume", factor: 1.0e-6 }
+        Unit { names: ["cm³", "cm3", "cm^3", "cubic centimeter", "cubic centimeters", "cubic centimetre", "cubic centimetres", "cubic cm", "cu cm"], family: "volume", factor: 0.001 }
+        Unit { names: ["dm³", "dm3", "dm^3", "cubic decimeter", "cubic decimeters", "cubic decimetre", "cubic decimetres"], family: "volume", factor: 1.0 }
+        Unit { names: ["cL", "centiliter", "centiliters", "centilitre", "centilitres"], family: "volume", factor: 0.01 }
+        Unit { names: ["dL", "deciliter", "deciliters", "decilitre", "decilitres"], family: "volume", factor: 0.1 }
+        Unit { names: ["L", "liter", "liters", "litre", "litres"], family: "volume", factor: 1.0 }
+        Unit { names: ["m³", "m3", "m^3", "cubic meter", "cubic meters", "cubic metre", "cubic metres", "cubic m", "cu m", "cbm", "mc"], family: "volume", factor: 1000.0 }
+        Unit { names: ["hL", "hectoliter", "hectoliters", "hectolitre", "hectolitres"], family: "volume", factor: 100.0 }
+        Unit { names: ["fl oz", "floz", "fluid ounce", "fluid ounces", "oz", "ounce", "ounces"], family: "volume", factor: 0.0295735295625 }
+        Unit { names: ["tsp", "teaspoon", "teaspoons"], family: "volume", factor: 0.00492892159375 }
+        Unit { names: ["tbsp", "tablespoon", "tablespoons", "tbs"], family: "volume", factor: 0.01478676478125 }
+        Unit { names: ["cups", "cup"], family: "volume", factor: 0.2365882365 }
+        Unit { names: ["pt", "pint", "pints", "us pint", "us pints"], family: "volume", factor: 0.473176473 }
+        Unit { names: ["qt", "quart", "quarts"], family: "volume", factor: 0.946352946 }
+        Unit { names: ["gal", "gallon", "gallons", "us gallon", "us gallons"], family: "volume", factor: 3.785411784 }
+        Unit { names: ["UK pt", "uk pint", "uk pints", "imperial pint", "imperial pints", "british pint", "british pints"], family: "volume", factor: 0.56826125 }
+        Unit { names: ["UK gal", "uk gallon", "uk gallons", "imperial gallon", "imperial gallons"], family: "volume", factor: 4.54609 }
+        Unit { names: ["UK fl oz", "imperial fl oz", "imperial fluid ounce", "imperial fluid ounces"], family: "volume", factor: 0.0284130625 }
+        Unit { names: ["in³", "in3", "in^3", "cu in", "cubic inch", "cubic inches", "cubic in"], family: "volume", factor: 0.016387064 }
+        Unit { names: ["ft³", "ft3", "ft^3", "cu ft", "cubic foot", "cubic feet", "cuft", "cubic ft"], family: "volume", factor: 28.316846592 }
+        Unit { names: ["yd³", "yd3", "yd^3", "cu yd", "cubic yard", "cubic yards", "cubic yd"], family: "volume", factor: 764.554857984 }
+        Unit { names: ["bbl", "barrel", "barrels", "oil barrel", "oil barrels"], family: "volume", factor: 158.987294928 }
+        Unit { names: ["mm²", "mm2", "mm^2", "sq mm", "square millimeter", "square millimeters", "square millimetre", "square millimetres", "square mm"], family: "area", factor: 0.000001 }
+        Unit { names: ["cm²", "cm2", "cm^2", "sq cm", "square centimeter", "square centimeters", "square centimetre", "square centimetres", "square cm", "sq centimeters", "sq centimetres"], family: "area", factor: 0.0001 }
+        Unit { names: ["dm²", "dm2", "dm^2", "sq dm", "square decimeter", "square decimeters", "square decimetre", "square decimetres"], family: "area", factor: 0.01 }
+        Unit { names: ["m²", "m2", "m^2", "sqm", "sq m", "square meter", "square meters", "square metre", "square metres", "square m", "sq meter", "sq meters", "sq metre", "sq metres", "mp"], family: "area", factor: 1.0 }
+        Unit { names: ["ares", "are"], family: "area", factor: 100.0 }
+        Unit { names: ["ha", "hectare", "hectares"], family: "area", factor: 10000.0 }
+        Unit { names: ["km²", "km2", "km^2", "sq km", "square kilometer", "square kilometers", "square kilometre", "square kilometres", "square km", "sq kilometers", "sq kilometres"], family: "area", factor: 1000000.0 }
+        Unit { names: ["in²", "in2", "in^2", "sq in", "square inch", "square inches", "square in", "sq inch", "sq inches"], family: "area", factor: 0.00064516 }
+        Unit { names: ["ft²", "ft2", "ft^2", "sqft", "sq ft", "square foot", "square feet", "square ft", "sq foot", "sq feet"], family: "area", factor: 0.09290304 }
+        Unit { names: ["yd²", "yd2", "yd^2", "sq yd", "square yard", "square yards", "square yd", "sq yard", "sq yards"], family: "area", factor: 0.83612736 }
+        Unit { names: ["ac", "acre", "acres"], family: "area", factor: 4046.8564224 }
+        Unit { names: ["mi²", "mi2", "mi^2", "sq mi", "square mile", "square miles", "square mi", "sq mile", "sq miles"], family: "area", factor: 2589988.110336 }
+        Unit { names: ["ns", "nanosecond", "nanoseconds"], family: "time", factor: 1.0e-9 }
+        Unit { names: ["µs", "us", "microsecond", "microseconds"], family: "time", factor: 0.000001 }
+        Unit { names: ["ms", "millisecond", "milliseconds"], family: "time", factor: 0.001 }
+        Unit { names: ["s", "sec", "secs", "second", "seconds"], family: "time", factor: 1.0 }
+        Unit { names: ["min", "mins", "minute", "minutes", "m"], family: "time", factor: 60.0 }
+        Unit { names: ["h", "hr", "hrs", "hour", "hours"], family: "time", factor: 3600.0 }
+        Unit { names: ["d", "day", "days"], family: "time", factor: 86400.0 }
+        Unit { names: ["wk", "week", "weeks", "wks"], family: "time", factor: 604800.0 }
+        Unit { names: ["months", "month", "mo"], family: "time", factor: 2628000.0 }
+        Unit { names: ["years", "year", "yr", "yrs"], family: "time", factor: 31536000.0 }
+        Unit { names: ["decades", "decade"], family: "time", factor: 315360000.0 }
+        Unit { names: ["centuries", "century"], family: "time", factor: 3153600000.0 }
+        Unit { names: ["B", "byte", "bytes"], family: "data", factor: 1.0 }
+        Unit { names: ["kB", "kilobyte", "kilobytes"], family: "data", factor: 1000.0 }
+        Unit { names: ["MB", "megabyte", "megabytes"], family: "data", factor: 1000000.0 }
+        Unit { names: ["GB", "gigabyte", "gigabytes", "gigs", "gig"], family: "data", factor: 1000000000.0 }
+        Unit { names: ["TB", "terabyte", "terabytes"], family: "data", factor: 1000000000000.0 }
+        Unit { names: ["PB", "petabyte", "petabytes"], family: "data", factor: 1.0e15 }
+        Unit { names: ["KiB", "kibibyte", "kibibytes"], family: "data", factor: 1024.0 }
+        Unit { names: ["MiB", "mebibyte", "mebibytes"], family: "data", factor: 1048576.0 }
+        Unit { names: ["GiB", "gibibyte", "gibibytes"], family: "data", factor: 1073741824.0 }
+        Unit { names: ["TiB", "tebibyte", "tebibytes"], family: "data", factor: 1099511627776.0 }
+        Unit { names: ["bit", "bits"], family: "data", factor: 0.125 }
+        Unit { names: ["kbit", "Kb", "kilobit", "kilobits"], family: "data", factor: 125.0 }
+        Unit { names: ["Mbit", "Mb", "megabit", "megabits"], family: "data", factor: 125000.0 }
+        Unit { names: ["Gbit", "Gb", "gigabit", "gigabits"], family: "data", factor: 125000000.0 }
+        Unit { names: ["Tbit", "Tb", "terabit", "terabits"], family: "data", factor: 125000000000.0 }
+        Unit { names: ["kB/s", "KBps", "kilobytes per second"], family: "rate", factor: 1000.0 }
+        Unit { names: ["MB/s", "MBps", "megabytes per second"], family: "rate", factor: 1000000.0 }
+        Unit { names: ["GB/s", "GBps", "gigabytes per second"], family: "rate", factor: 1000000000.0 }
+        Unit { names: ["MiB/s"], family: "rate", factor: 1048576.0 }
+        Unit { names: ["kbit/s", "kbps", "Kbps", "Kb/s", "kilobits per second"], family: "rate", factor: 125.0 }
+        Unit { names: ["Mbit/s", "Mbps", "mbps", "Mb/s", "megabits per second"], family: "rate", factor: 125000.0 }
+        Unit { names: ["Gbit/s", "Gbps", "gbps", "Gb/s", "gigabits per second"], family: "rate", factor: 125000000.0 }
+        Unit { names: ["km/h", "kmh", "kph", "kmph", "kilometers per hour", "kilometres per hour"], family: "speed", factor: 1.0 }
+        Unit { names: ["mph", "mi/h", "miles per hour"], family: "speed", factor: 1.609344 }
+        Unit { names: ["m/s", "mps", "meters per second", "metres per second"], family: "speed", factor: 3.6 }
+        Unit { names: ["m/min", "meters per minute", "metres per minute"], family: "speed", factor: 0.06 }
+        Unit { names: ["cm/s"], family: "speed", factor: 0.036 }
+        Unit { names: ["mm/s"], family: "speed", factor: 0.0036 }
+        Unit { names: ["km/s"], family: "speed", factor: 3600.0 }
+        Unit { names: ["ft/min", "fpm", "feet per minute"], family: "speed", factor: 0.018288 }
+        Unit { names: ["ft/s", "fps", "feet per second"], family: "speed", factor: 1.09728 }
+        Unit { names: ["kn", "knot", "knots", "kt", "kts"], family: "speed", factor: 1.852 }
+        Unit { names: ["°C", "c", "celsius", "degrees c", "degrees celsius", "degree celsius", "deg c", "centigrade", "celcius", "degrees celcius"], family: "temperature", factor: 1.0 }
+        Unit { names: ["°F", "f", "fahrenheit", "degrees f", "degrees fahrenheit", "degree fahrenheit", "deg f", "farenheit", "fahrenheight", "farenheight", "degrees farenheit"], family: "temperature", factor: 0.5555555555555556, offset: -17.77777777777778 }
+        Unit { names: ["K", "kelvin", "kelvins", "degrees kelvin"], family: "temperature", factor: 1.0, offset: -273.15 }
+    ]
+}
+
+priv fn technical_units() -> Vec<Unit> {
+    [
+        Unit { names: ["J", "joule", "joules"], family: "energy", factor: 1.0 }
+        Unit { names: ["kJ", "kilojoule", "kilojoules"], family: "energy", factor: 1000.0 }
+        Unit { names: ["MJ", "megajoule", "megajoules"], family: "energy", factor: 1000000.0 }
+        Unit { names: ["mJ", "millijoule", "millijoules"], family: "energy", factor: 0.001 }
+        Unit { names: ["GJ", "gigajoule", "gigajoules"], family: "energy", factor: 1.0e9 }
+        Unit { names: ["cal", "calorie"], family: "energy", factor: 4.184 }
+        // What is called calories on food.
+        Unit { names: ["kcal", "Cal", "calories", "kilocalorie", "kilocalories"], family: "energy", factor: 4184.0 }
+        Unit { names: ["Wh", "watt hour", "watt hours"], family: "energy", factor: 3600.0 }
+        Unit { names: ["kWh", "kilowatt hour", "kilowatt hours"], family: "energy", factor: 3600000.0 }
+        Unit { names: ["MWh", "megawatt hour", "megawatt hours"], family: "energy", factor: 3600000000.0 }
+        Unit { names: ["mWh", "milliwatt hour", "milliwatt hours"], family: "energy", factor: 3.6 }
+        Unit { names: ["GWh", "gigawatt hour", "gigawatt hours"], family: "energy", factor: 3.6e12 }
+        Unit { names: ["BTU", "btus"], family: "energy", factor: 1055.05585262 }
+        Unit { names: ["eV", "electronvolt", "electronvolts"], family: "energy", factor: 1.602176634e-19 }
+        Unit { names: ["ft lb", "ft-lb", "ftlb", "foot pound", "foot pounds"], family: "energy", factor: 1.3558179483314004 }
+        Unit { names: ["W", "watt", "watts"], family: "power", factor: 1.0 }
+        Unit { names: ["kW", "kilowatt", "kilowatts"], family: "power", factor: 1000.0 }
+        Unit { names: ["MW", "megawatt", "megawatts"], family: "power", factor: 1000000.0 }
+        Unit { names: ["GW", "gigawatt", "gigawatts"], family: "power", factor: 1.0e9 }
+        // Behind the megawatt, which is what small letters mean.
+        Unit { names: ["mW", "milliwatt", "milliwatts"], family: "power", factor: 0.001 }
+        Unit { names: ["hp", "horsepower"], family: "power", factor: 745.6998715822702 }
+        Unit { names: ["PS", "metric horsepower"], family: "power", factor: 735.49875 }
+        Unit { names: ["BTU/h", "btu/hr", "btuh", "btu per hour", "btus per hour"], family: "power", factor: 0.29307107017222 }
+        Unit { names: ["Pa", "pascal", "pascals"], family: "pressure", factor: 1.0 }
+        Unit { names: ["hPa", "hectopascal", "hectopascals", "mbar", "millibar", "millibars"], family: "pressure", factor: 100.0 }
+        Unit { names: ["kPa", "kilopascal", "kilopascals"], family: "pressure", factor: 1000.0 }
+        Unit { names: ["MPa", "megapascal", "megapascals"], family: "pressure", factor: 1000000.0 }
+        Unit { names: ["mPa", "millipascal", "millipascals"], family: "pressure", factor: 0.001 }
+        Unit { names: ["GPa", "gigapascal", "gigapascals"], family: "pressure", factor: 1.0e9 }
+        Unit { names: ["N/m²", "n/m2", "n/m^2", "newtons per square meter", "newtons per square metre"], family: "pressure", factor: 1.0 }
+        Unit { names: ["kN/m²", "kn/m2", "kn/m^2", "kilonewtons per square meter", "kilonewtons per square metre"], family: "pressure", factor: 1000.0 }
+        Unit { names: ["N/mm²", "n/mm2", "n/mm^2"], family: "pressure", factor: 1000000.0 }
+        Unit { names: ["bar", "bars"], family: "pressure", factor: 100000.0 }
+        Unit { names: ["psi", "pounds per square inch", "lbf/in²", "lbf/in2", "lb/in2", "lb/in²"], family: "pressure", factor: 6894.757293168361 }
+        Unit { names: ["atm", "atmosphere", "atmospheres"], family: "pressure", factor: 101325.0 }
+        Unit { names: ["mmHg", "mm hg", "torr"], family: "pressure", factor: 133.322387415 }
+        Unit { names: ["inHg", "in hg"], family: "pressure", factor: 3386.389 }
+        Unit { names: ["N", "newton", "newtons"], family: "force", factor: 1.0 }
+        Unit { names: ["kN", "kilonewton", "kilonewtons", "KN"], family: "force", factor: 1000.0 }
+        Unit { names: ["MN", "meganewton", "meganewtons"], family: "force", factor: 1000000.0 }
+        Unit { names: ["mN", "millinewton", "millinewtons"], family: "force", factor: 0.001 }
+        Unit { names: ["daN", "decanewton", "decanewtons"], family: "force", factor: 10.0 }
+        Unit { names: ["lbf", "pound force", "pounds force"], family: "force", factor: 4.4482216152605 }
+        Unit { names: ["kgf", "kilogram force"], family: "force", factor: 9.80665 }
+        Unit { names: ["tf", "tonne force", "ton force"], family: "force", factor: 9806.65 }
+        Unit { names: ["kip", "kips"], family: "force", factor: 4448.2216152605 }
+        Unit { names: ["m³/h", "m3/h", "m^3/h", "m3/hr", "m³/hr", "cubic meters per hour", "cubic metres per hour", "mc/h"], family: "flow", factor: 1.0 }
+        Unit { names: ["m³/s", "m3/s", "m^3/s", "cubic meters per second", "cubic metres per second", "mc/s"], family: "flow", factor: 3600.0 }
+        Unit { names: ["L/s", "liters per second", "litres per second", "lps"], family: "flow", factor: 3.6 }
+        Unit { names: ["L/min", "lpm", "liters per minute", "litres per minute"], family: "flow", factor: 0.06 }
+        Unit { names: ["L/h", "l/hr", "liters per hour", "litres per hour"], family: "flow", factor: 0.001 }
+        Unit { names: ["mL/min", "milliliters per minute", "millilitres per minute"], family: "flow", factor: 0.00006 }
+        Unit { names: ["m³/min", "m3/min", "m^3/min"], family: "flow", factor: 60.0 }
+        Unit { names: ["m³/day", "m3/day", "m³/d", "m3/d"], family: "flow", factor: 0.041666666666666664 }
+        Unit { names: ["gpm", "gal/min", "gallons per minute"], family: "flow", factor: 0.22712470704 }
+        Unit { names: ["cfm", "ft³/min", "ft3/min", "cubic feet per minute", "cubic ft per minute"], family: "flow", factor: 1.69901079552 }
+        Unit { names: ["cfs", "ft³/s", "ft3/s", "ft^3/s", "cubic feet per second"], family: "flow", factor: 101.9406477312 }
+        Unit { names: ["kg/m³", "kg/m3", "kg/m^3", "kilograms per cubic meter", "kilograms per cubic metre", "kg/mc"], family: "density", factor: 1.0 }
+        Unit { names: ["g/cm³", "g/cm3", "g/cm^3", "g/ml", "grams per cubic centimeter", "grams per cubic centimetre", "g/cc"], family: "density", factor: 1000.0 }
+        Unit { names: ["kg/L", "kg/dm³", "kg/dm3", "kg/dm^3", "kilograms per liter", "kilograms per litre"], family: "density", factor: 1000.0 }
+        Unit { names: ["g/L", "grams per liter", "grams per litre"], family: "density", factor: 1.0 }
+        Unit { names: ["mg/L", "milligrams per liter", "milligrams per litre"], family: "density", factor: 0.001 }
+        Unit { names: ["g/m³", "g/m3", "g/m^3"], family: "density", factor: 0.001 }
+        Unit { names: ["mg/m³", "mg/m3", "mg/m^3"], family: "density", factor: 1.0e-6 }
+        Unit { names: ["lb/gal"], family: "density", factor: 119.82642731689663 }
+        Unit { names: ["t/m³", "t/m3", "t/m^3", "t/mc"], family: "density", factor: 1000.0 }
+        Unit { names: ["lb/ft³", "lb/ft3", "lb/ft^3", "pcf", "pounds per cubic foot"], family: "density", factor: 16.01846337396 }
+        Unit { names: ["Hz", "hertz"], family: "frequency", factor: 1.0 }
+        Unit { names: ["kHz", "kilohertz"], family: "frequency", factor: 1000.0 }
+        Unit { names: ["MHz", "megahertz"], family: "frequency", factor: 1000000.0 }
+        Unit { names: ["mHz", "millihertz"], family: "frequency", factor: 0.001 }
+        Unit { names: ["GHz", "gigahertz"], family: "frequency", factor: 1.0e9 }
+        Unit { names: ["rpm"], family: "frequency", factor: 0.016666666666666666 }
+        Unit { names: ["°", "deg", "degree", "degrees"], family: "angle", factor: 1.0 }
+        Unit { names: ["rad", "radian", "radians"], family: "angle", factor: 57.29577951308232 }
+        Unit { names: ["grad", "gradian", "gradians", "gon"], family: "angle", factor: 0.9 }
+        Unit { names: ["turns", "turn", "revolution", "revolutions"], family: "angle", factor: 360.0 }
+        Unit { names: ["arcmin", "arcminute", "arcminutes"], family: "angle", factor: 0.016666666666666666 }
+        Unit { names: ["arcsec", "arcsecond", "arcseconds"], family: "angle", factor: 0.0002777777777777778 }
+        Unit { names: ["L/100 km", "l/100km", "l per 100 km", "l per 100km", "liters per 100 km", "litres per 100 km"], family: "fuel", factor: 1.0 }
+        Unit { names: ["mpg", "miles per gallon", "us mpg", "mpg us"], family: "fuel", factor: 235.21458333333334, inverse: true }
+        Unit { names: ["UK mpg", "imperial mpg", "mpg uk", "mpg imperial"], family: "fuel", factor: 282.4809363318222, inverse: true }
+        Unit { names: ["km/L", "kpl", "kilometers per liter", "kilometres per litre"], family: "fuel", factor: 100.0, inverse: true }
+        // As in CSS, with 16 pixels to a rem.
+        Unit { names: ["px", "pixel", "pixels"], family: "css", factor: 1.0 }
+        Unit { names: ["rem", "rems"], family: "css", factor: 16.0 }
+        Unit { names: ["em", "ems"], family: "css", factor: 16.0 }
+        Unit { names: ["pt", "point", "points"], family: "css", factor: 1.3333333333333333 }
+        Unit { names: ["in", "inch", "inches"], family: "css", factor: 96.0 }
+        Unit { names: ["cm"], family: "css", factor: 37.79527559055118 }
+        Unit { names: ["mm"], family: "css", factor: 3.7795275590551185 }
+    ]
+}
+
+/// What stands on something, hangs from it or bends it. Kilograms are a mass first, and a weight where that is asked for.
+priv fn building_units() -> Vec<Unit> {
+    [
+        Unit { names: ["kg/m²", "kg/m2", "kg/m^2", "kg/mp", "kilograms per square meter", "kilograms per square metre"], family: "surface", factor: 1.0 }
+        Unit { names: ["g/m²", "g/m2", "g/m^2", "gsm", "grams per square meter", "grams per square metre"], family: "surface", factor: 0.001 }
+        Unit { names: ["t/m²", "t/m2", "t/m^2"], family: "surface", factor: 1000.0 }
+        Unit { names: ["kg/cm²", "kg/cm2", "kg/cm^2"], family: "surface", factor: 10000.0 }
+        Unit { names: ["lb/ft²", "lb/ft2", "lb/ft^2"], family: "surface", factor: 4.882427636383051 }
+        Unit { names: ["kg/m", "kilograms per meter", "kilograms per metre"], family: "line", factor: 1.0 }
+        Unit { names: ["g/m", "grams per meter", "grams per metre"], family: "line", factor: 0.001 }
+        Unit { names: ["t/m"], family: "line", factor: 1000.0 }
+        Unit { names: ["lb/ft", "pounds per foot"], family: "line", factor: 1.4881639435695537 }
+        Unit { names: ["kg/m²", "kg/m2", "kg/m^2", "kg/mp", "kgf/m2", "kgf/m²"], family: "pressure", factor: 9.80665 }
+        Unit { names: ["t/m²", "t/m2", "t/m^2"], family: "pressure", factor: 9806.65 }
+        Unit { names: ["kg/cm²", "kg/cm2", "kg/cm^2", "kgf/cm2", "kgf/cm²", "kgf/cm^2"], family: "pressure", factor: 98066.5 }
+        Unit { names: ["MN/m²", "mn/m2", "mn/m^2"], family: "pressure", factor: 1000000.0 }
+        Unit { names: ["mN/m²", "mN/m2", "mN/m^2"], family: "pressure", factor: 0.001 }
+        Unit { names: ["kN/cm²", "kn/cm2", "kn/cm^2"], family: "pressure", factor: 1.0e7 }
+        Unit { names: ["kN/mm²", "kn/mm2", "kn/mm^2"], family: "pressure", factor: 1.0e9 }
+        Unit { names: ["N/cm²", "n/cm2", "n/cm^2"], family: "pressure", factor: 10000.0 }
+        Unit { names: ["daN/m²", "dan/m2", "dan/m^2"], family: "pressure", factor: 10.0 }
+        Unit { names: ["daN/cm²", "dan/cm2", "dan/cm^2"], family: "pressure", factor: 100000.0 }
+        Unit { names: ["psf", "lb/ft²", "lb/ft2", "lb/ft^2", "lbf/ft²", "lbf/ft2", "pounds per square foot"], family: "pressure", factor: 47.88025898033584 }
+        Unit { names: ["ksi"], family: "pressure", factor: 6894757.293168361 }
+        Unit { names: ["N/m", "newtons per meter", "newtons per metre"], family: "load", factor: 1.0 }
+        Unit { names: ["kN/m", "kilonewtons per meter", "kilonewtons per metre"], family: "load", factor: 1000.0 }
+        Unit { names: ["MN/m"], family: "load", factor: 1000000.0 }
+        Unit { names: ["mN/m", "millinewtons per meter", "millinewtons per metre"], family: "load", factor: 0.001 }
+        Unit { names: ["daN/m"], family: "load", factor: 10.0 }
+        Unit { names: ["N/mm"], family: "load", factor: 1000.0 }
+        Unit { names: ["N/cm"], family: "load", factor: 100.0 }
+        Unit { names: ["kN/cm"], family: "load", factor: 100000.0 }
+        Unit { names: ["kg/m", "kgf/m"], family: "load", factor: 9.80665 }
+        Unit { names: ["t/m"], family: "load", factor: 9806.65 }
+        Unit { names: ["plf", "lbf/ft", "lb/ft", "pounds per foot"], family: "load", factor: 14.593902937206364 }
+        Unit { names: ["kip/ft", "klf"], family: "load", factor: 14593.902937206364 }
+        Unit { names: ["kN/m³", "kn/m3", "kn/m^3", "kn/mc", "kilonewtons per cubic meter", "kilonewtons per cubic metre"], family: "weight", factor: 1000.0 }
+        Unit { names: ["N/m³", "n/m3", "n/m^3"], family: "weight", factor: 1.0 }
+        Unit { names: ["MN/m³", "mn/m3", "mn/m^3"], family: "weight", factor: 1000000.0 }
+        Unit { names: ["mN/m³", "mN/m3", "mN/m^3"], family: "weight", factor: 0.001 }
+        Unit { names: ["kg/m³", "kg/m3", "kg/m^3", "kg/mc"], family: "weight", factor: 9.80665 }
+        Unit { names: ["t/m³", "t/m3", "t/m^3", "t/mc"], family: "weight", factor: 9806.65 }
+        Unit { names: ["pcf", "lb/ft³", "lb/ft3", "lbf/ft³", "lbf/ft3"], family: "weight", factor: 157.08746384624603 }
+        Unit { names: ["Nm", "N·m", "N m", "newton meter", "newton meters", "newton metre", "newton metres"], family: "moment", factor: 1.0 }
+        Unit { names: ["kNm", "kN·m", "kN m", "kilonewton meter", "kilonewton meters", "kilonewton metre", "kilonewton metres"], family: "moment", factor: 1000.0 }
+        Unit { names: ["MNm", "MN·m"], family: "moment", factor: 1000000.0 }
+        Unit { names: ["mNm", "mN·m", "millinewton meter", "millinewton meters", "millinewton metre", "millinewton metres"], family: "moment", factor: 0.001 }
+        Unit { names: ["Nmm", "N·mm"], family: "moment", factor: 0.001 }
+        Unit { names: ["Ncm", "N·cm"], family: "moment", factor: 0.01 }
+        Unit { names: ["kNcm", "kN·cm"], family: "moment", factor: 10.0 }
+        Unit { names: ["daNm"], family: "moment", factor: 10.0 }
+        Unit { names: ["kgfm", "kgf m", "kgf·m"], family: "moment", factor: 9.80665 }
+        Unit { names: ["tfm", "tf m"], family: "moment", factor: 9806.65 }
+        Unit { names: ["ft lb", "ft-lb", "ftlb", "lb ft", "lb-ft", "lbft", "ft lbf", "lbf ft", "foot pound", "foot pounds", "pound foot", "pound feet"], family: "moment", factor: 1.3558179483314004 }
+        Unit { names: ["in lb", "in-lb", "inlb", "lb in", "lbf in", "inch pound", "inch pounds"], family: "moment", factor: 0.1129848290276167 }
+        Unit { names: ["m/s²", "m/s2", "m/s^2", "meters per second squared", "metres per second squared"], family: "acceleration", factor: 1.0 }
+        Unit { names: ["ft/s²", "ft/s2", "ft/s^2"], family: "acceleration", factor: 0.3048 }
+        Unit { names: ["Ah", "amp hour", "amp hours", "ampere hour", "ampere hours"], family: "charge", factor: 1.0 }
+        Unit { names: ["mAh", "milliamp hour", "milliamp hours", "milliampere hours"], family: "charge", factor: 0.001 }
+    ]
+}

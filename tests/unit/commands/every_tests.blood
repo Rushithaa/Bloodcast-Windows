@@ -1,0 +1,132 @@
+namespace bloodcast
+
+test "it comes every so many minutes, or once a day where the user is" {
+    assert read_every("15") == Every { minutes: 15 } && read_every("09:30") == Every { minutes: 1440, at: 570 }
+    for bad in ["", "0", "4", "-15", "x", "24:00", "9:60", "1:2:3", "100000"] { assert read_every(bad) == Every {} && !read_every(bad).came(0, 1000000) }
+    let e = read_every("15")
+    assert !e.came(1500, 1514) && e.came(1514, 1515) && e.came(1501, 9000) && !e.came(1515, 1515) && !e.came(1515, 1500)
+    let day = read_every("09:30")
+    let nine: i64 = 20000 * 1440 + 570
+    assert day.came(nine - 1, nine) && !day.came(nine, nine + 1439) && day.came(nine, nine + 1440) && !day.came(nine - 500, nine - 1)
+}
+
+/// Two extensions that could, of which the user turned one on.
+priv fn watchers(hidden: str) -> State {
+    let s = State { home: "/Users/jo" }
+    for id in ["one", "two"] {
+        let e = read_extension(id, "name $id\nneeds clipboard\nsetting key Key\nmust\ncommand look Look\nquiet\nevery 15\ncommand list List\n") ?? Extension { id: "", name: "" }
+        read_settings(mut e, "key x\n", if id == "one" { hidden } else { "" })
+        s.extensions.push(e)
+    }
+    s
+}
+
+test "only what the user turned on runs by itself, and once for each time" {
+    let s = watchers("@every yes\n")
+    // What was due before the start is over.
+    assert !note_due(mut s, 1500) && !note_due(mut s, 1514) && note_due(mut s, 1530) && s.delivery.due.len() == 1u64 && note_due(mut s, 1530)
+    // The computer slept: it is not made up for one by one.
+    assert note_due(mut s, 9000) && s.delivery.due.len() == 1u64
+    let t = next_due(mut s) ?? Thinking {}
+    // It is not told what was copied.
+    assert t.extension == "one" && t.parts == "do\0look\0\0" && t.rests && t.given == "every yes\n" && next_due(mut s) is .None && !note_due(mut s, 9000)
+    let off = watchers("")
+    assert !note_due(mut off, 1500) && !note_due(mut off, 9000)
+    // Bloodcast starts anew only where no minute begins meanwhile.
+    assert misses_minute(s, 6000) && misses_minute(s, 6059) && !misses_minute(s, 6030) && !misses_minute(off, 6000)
+    // One that lacks something would only fail each time.
+    read_settings(mut s.extensions[0], "key \n", "@every yes\n")
+    s.extensions[0].settings[0].value = ""
+    assert !note_due(mut s, 9900)
+}
+
+test "all that it can do is to say something" {
+    let s = watchers("@every yes\n")
+    let t = Thinking { extension: "one", parts: "do\0look\0\0", rests: true }
+    heard_resting(mut s, "one", "copy secret\nopen https://a.b\nclear-clipboard\nsay It rains\n", 0u64)
+    // It can't speak in the name of another.
+    assert s.told == "one: It rains" && s.told_printed && s.delivery.actions.len() == 0u64
+    s.told = ""
+    heard_resting(mut s, "one", "say Oh\n", 1u64)
+    assert s.told == "" && !ask_permit(mut s, t, "example.com", "")
+}
+
+test "no script runs while nobody is there, and all else does" {
+    let e = read_extension("one", "name One\nneeds app Music\nneeds tool git\nneeds internet a.example\ncommand look Look\nquiet\nevery 15\n") ?? Extension { id: "", name: "" }
+    let wants = read_wants("script tell application \"Music\" to pause\n")
+    assert wants.len() == 1u64 && may_send(e, wants[0], false) && !may_send(e, wants[0], true)
+    for w in read_wants("run git\nfetch https://a.example/\n") { assert may_send(e, w, true) }
+}
+
+test "a new background comes by itself only where that was allowed" {
+    let s = watchers("@every yes\n")
+    s.own_dir = "/Users/jo/.bloodcast"
+    heard_resting(mut s, "one", "wallpaper a.jpg\nsay Done\n", 0u64)
+    assert s.delivery.backdrop == "" && s.told == "one: Done"
+    s.told = ""
+    s.extensions[0].needs.push("wallpaper")
+    for bad in ["../a.jpg", "/etc/a.jpg", ""] { heard_resting(mut s, "one", "wallpaper $bad\n", 0u64); assert s.delivery.backdrop == "" }
+    heard_resting(mut s, "one", "wallpaper a.jpg\nsay Done\n", 0u64)
+    assert s.delivery.backdrop.ends_with("/one/kept\na.jpg") && s.told == ""
+}
+
+test "the menu turns it on and off, and to forget addresses leaves it alone" {
+    let s = watchers("@every yes\n")
+    let items: Vec<MenuItem> = []
+    add_every(mut items, s, "one")
+    add_every(mut items, s, "two")
+    add_forget(mut items, s, "one")
+    assert [i.label.clone() for i in items] == ["Stop Running in the Background", "Run in the Background"]
+    if items[1].act is .Run(.Answer(a)) { assert takes_every(mut s, a) && s.delivery.turns == "two" && !takes_every(mut s, "two") } else { assert false }
+}
+
+test "a reminder is an alarm of Bloodcast's own" {
+    assert reminding("2000 Stand up\n now", 1000) == Action.StartTimer(Timer { name: "Stand up now", secs: 0, ends: 2000 })
+    for bad in ["", "x", "999 Late", "1000 Now", "99999999999 Far"] { assert reminding(bad, 1000) is .None }
+}
+
+test "an update that does more by itself waits until the user says yes to that" {
+    let about = "name One\nneeds internet a.example\ncommand look Look\nquiet\nevery 15\ncommand list List\n"
+    let old = read_extension("one", about) ?? Extension { id: "", name: "" }
+    let agreed = "@every ${std.text.strip_prefix(with_pair("", RUNS_ITSELF, .Some(alone_with(old))), "@every ") ?? ""}"
+    read_settings(mut old, "", agreed)
+    assert runs_itself(old)
+    for more in ["needs internet b.example\n", "needs tool git\n", "needs folder ~/Notes\n", "needs talk tcp://192.168.1.5:80\n", "needs clipboard\n"] {
+        let new = read_extension("one", about.replace("command look", "${more}command look")) ?? Extension { id: "", name: "" }
+        read_settings(mut new, "", agreed)
+        assert !runs_itself(new) && adds_alone(old, new)
+    }
+    // Another command that does so too.
+    let new = read_extension("one", "${about}quiet\nevery 30\n") ?? Extension { id: "", name: "" }
+    read_settings(mut new, "", agreed)
+    assert !runs_itself(new) && adds_alone(old, new)
+    // Less, or another text, is nothing to ask about.
+    let less = read_extension("one", about.replace("needs internet a.example\n", "").replace("List", "All")) ?? Extension { id: "", name: "" }
+    read_settings(mut less, "", agreed)
+    assert runs_itself(less) && !adds_alone(old, less) && !adds_alone(less, less)
+}
+
+test "what was turned on before that was noted goes on, and counts for what was there" {
+    let old = watchers("@every yes\n").extensions[0].clone()
+    assert runs_itself(old)
+    let new = Extension { needs: ["clipboard", "tool git"], ..old.clone() }
+    let hidden = after_update(old, new, "", "@every yes\n").1
+    read_settings(mut new, "", hidden)
+    assert hidden.contains("clipboard") && !runs_itself(new)
+}
+
+
+test "a wallpaper that failed says which" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let s = State { home: "/home/tester", own_dir: "/home/tester/own", os: .Mac }
+        assert wallpaper_problem(s, 0u64) == "The image is not there any more"
+        assert wallpaper_problem(s, 2u64) == "The image is too large"
+        assert wallpaper_problem(s, 4u64) == "macOS did not take that"
+        assert wallpaper_problem(s, 3u64) == "~/own/wallpapers is not there any more"
+        std.sys.Fs.make_dir_all("/home/tester/own/wallpapers")?
+        assert wallpaper_problem(s, 3u64) == "Could not save to ~/own"
+        s.os = .Linux
+        assert wallpaper_problem(s, 4u64) == "Your desktop did not take that"
+    }
+}

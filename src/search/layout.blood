@@ -1,0 +1,164 @@
+/// Where things are in the search: the sizes that hold in every view, which rows are in sight, and how far the list
+/// is scrolled.
+namespace bloodcast
+
+pub const WIN_W: f32 = 760.0
+pub const WIN_H: f32 = 500.0
+pub const HEADER_H: f32 = 56.0
+/// The one margin: rows, the sheet, the menu and the controls all end on the same line.
+pub const EDGE: f32 = 10.0
+/// All that can be read begins this far from the left of the window, and ends as far from its right: icons, labels, emoji,
+/// words, and the round button. The film in `native/opening.inc` has the same.
+pub const INSET: f32 = 24.0
+/// The same within what begins or ends at the margin: a row, the sheet beside the list, a menu, a pill at the bottom.
+pub const ROW_PAD: f32 = INSET - EDGE
+/// The round button that opens the menu of a result.
+pub const MORE_D: f32 = 24.0
+/// What can be clicked for it at the end of the selected row: as tall as the row and out to its edge.
+pub const MORE_W: f32 = 5.0 + MORE_D + ROW_PAD
+pub const MENU_W: f32 = 248.0
+/// The same in a language whose words need more.
+pub const MENU_WIDER: f32 = 304.0
+pub const MENU_PAD: f32 = 6.0
+/// The title. With the edge above it, it is as tall as a row, so that no choice lies over the button.
+pub const MENU_HEAD_H: f32 = ROW_H - ROW_GAP - MENU_PAD
+pub const MENU_ROW_H: f32 = 30.0
+/// A line between two groups of a menu, with the room around it.
+pub const MENU_APART_H: f32 = 11.0
+/// The strip at the bottom while controls stand in it. No row can be chosen there.
+pub const FOOTER_H: f32 = 52.0
+/// Over how much of the top the rows fade once some are scrolled away, and how much further than the margin at the bottom
+/// while more follow.
+pub const TOP_FADE: f32 = 28.0
+pub const MORE_FADE: f32 = 18.0
+/// From one row to the next. The last `ROW_GAP` of it stays empty, so that the selected row and the
+/// one under the pointer never touch.
+pub const ROW_H: f32 = 38.0
+pub const ROW_GAP: f32 = 4.0
+/// Lines that a command printed belong together.
+pub const LINE_H: f32 = 28.0
+/// The answer stands on a card of its own.
+pub const ANSWER_H: f32 = 76.0
+/// The list column's width when a preview pane sits beside it.
+pub const NARROW_W: f32 = 320.0
+pub const FIRST_SECTION_H: f32 = 28.0
+pub const SECTION_H: f32 = 34.0
+/// The list's height: it runs on beneath the footer glass, down to the panel's edge.
+pub const LIST_H: f32 = WIN_H - HEADER_H
+/// Pictures stand three to a line. A tile holds the picture, and under it a line with its name and the key.
+pub const TILES: u64 = 3
+pub const TILE_W: f32 = 236.0
+pub const TILE_GAP: f32 = 8.0
+/// Around the picture and its line. The picture is what stands at `INSET`, and the tile reaches further out.
+pub const TILE_PAD: f32 = 6.0
+/// What can be clicked for the menu at the end of a tile's line.
+pub const TILE_MORE_W: f32 = 5.0 + MORE_D + TILE_PAD
+pub const TILE_PIC_H: f32 = 136.0
+pub const TILE_FOOT_H: f32 = 32.0
+pub const TILE_H: f32 = TILE_PAD + TILE_PIC_H + TILE_FOOT_H + ROW_GAP
+
+/// Rows kept laid out beyond each edge of the list, so a fast scroll never shows a gap.
+pub const OVERSCAN: f32 = 380.0
+
+/// The results `first..end` near enough to the viewport to be drawn.
+pub fn drawn_rows(s: State) -> (u64, u64) { rows_within(s, if is_grid(s) { s.mode.grid().beyond } else { OVERSCAN }) }
+
+/// The results `first..end` that are in the viewport or at most `margin` away from it.
+pub fn rows_within(s: State, margin: f32) -> (u64, u64) {
+    let first = s.results.len()
+    let end = first
+    let y: f32 = 0.0
+    for i in 0..s.results.len() {
+        let top = y
+        y += section_height(s, i) + item_height(s, i)
+        if y >= s.scroll - margin && first == s.results.len() { first = i }
+        if top > s.scroll + LIST_H + margin {
+            end = i
+            break
+        }
+    }
+    // A line is drawn whole.
+    if is_grid(s) && first < s.results.len() { first -= s.results[first].col }
+    (first, end)
+}
+
+/// How much room the list leaves at the bottom. Without controls there, the rows go down to the edge.
+pub fn foot_h(s: State) -> f32 { if shows_hints(s) || newer_version(s).len() > 0u64 { FOOTER_H } else { EDGE } }
+
+/// How much of the bottom belongs to controls, for clicks. A message lies over the rows for a moment, and moves none.
+pub fn strip_h(s: State) -> f32 { if s.status.len() > 0u64 || foot_h(s) == FOOTER_H { FOOTER_H } else { 0.0 } }
+
+/// Whether there is anything to scroll through, and how tall it is.
+pub fn has_list(s: State) -> bool { s.results.len() > 0u64 || (is_reading(s) && s.log.page.lines.len() > 0u64) }
+pub fn list_end(s: State) -> f32 { if is_reading(s) { s.log.page.tall } else { item_top(s, s.results.len()) } }
+
+/// Keep the selection inside the results and the scroll inside the list.
+pub fn normalize(mut s: State) {
+    let n = s.results.len()
+    skip_offers(mut s)
+    if s.sel >= n { s.sel = if n == 0u64 { 0u64 } else { n - 1u64 } }
+    let most = list_end(s) + foot_h(s) - LIST_H
+    if s.scroll > most { scroll_to(mut s, if most > 0.0 { most } else { 0.0 }) }
+}
+
+pub fn scroll_to(mut s: State, y: f32) {
+    // The list jumps under the highlight, which then stands still on screen.
+    if y != s.scroll { s.rows += 1 }
+    s.scroll = y
+    s.scroll_push = true
+}
+
+/// Scroll just enough to show the selected row, with its header, clear of the footer and of where rows fade.
+pub fn reveal_selection(mut s: State) {
+    if s.results.len() == 0u64 { return }
+    let top = item_top(s, s.sel)
+    let bottom = top + section_height(s, s.sel) + cell_height(s, s.sel)
+    let room = LIST_H - foot_h(s)
+    let under = if foot_h(s) == FOOTER_H { 0.0 } else { MORE_FADE }
+    let most = item_top(s, s.results.len()) - room
+    if top < s.scroll + TOP_FADE && s.scroll > 0.0 {
+        scroll_to(mut s, std.f32.max(0.0, top - TOP_FADE))
+    } else if bottom > s.scroll + room - under && s.scroll < most {
+        scroll_to(mut s, std.f32.min(most, bottom - room + under))
+    }
+}
+
+/// Whether any of row `i` can be seen above the footer, and so clicked.
+fn row_in_view(s: State, i: u64) -> bool {
+    let top = item_top(s, i) + section_height(s, i)
+    top + cell_height(s, i) - ROW_GAP > s.scroll && top < s.scroll + LIST_H - foot_h(s)
+}
+
+/// Whether the middle of the selected row can be seen above the footer.
+pub fn selection_in_view(s: State) -> bool {
+    if s.sel >= s.results.len() { return false }
+    let middle = item_top(s, s.sel) + section_height(s, s.sel) + cell_height(s, s.sel) / 2.0
+    middle >= s.scroll && middle <= s.scroll + LIST_H - foot_h(s)
+}
+
+/// The result whose row is at (`x`, `y`) in the window. The strip with the footer's controls holds none, or
+/// missing a button would open what shows through beside it.
+pub fn row_at(s: State, x: f32, y: f32) -> Option<u64> {
+    // Below a bar are none, however tall its window is just now.
+    if previewing(s) || is_bar(s) { return .None }
+    let grid = is_grid(s)
+    let g = s.mode.grid()
+    let width = if s.mode.has_preview() { NARROW_W } else { WIN_W }
+    if x < EDGE || x >= width - EDGE || y < HEADER_H || y >= WIN_H - strip_h(s) { return .None }
+    let at = y - HEADER_H + s.scroll
+    let top: f32 = 0.0
+    for i in 0..s.results.len() {
+        top += section_height(s, i)
+        if at < top { return .None }
+        if grid {
+            let left = tile_x(g, s.results[i].col)
+            if at < top + g.h - ROW_GAP && x >= left && x < left + g.w { return .Some(i) }
+            top += item_height(s, i)
+            continue
+        }
+        let end = top + item_height(s, i)
+        if at < end { return if at < end - ROW_GAP { .Some(i) } else { .None } }
+        top = end
+    }
+    .None
+}

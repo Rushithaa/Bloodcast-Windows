@@ -1,0 +1,93 @@
+namespace bloodcast
+
+priv const DAYS_ABOUT: str = "name Days\nneeds internet api.example.com\nsetting account Example Account\nabout To see your days\nkind account\nsign-in https://accounts.example.com/auth\ntokens https://api.example.com/token\nlink https://console.example.com/\nmust\ncommand days My Days\ncommand next Next Day\nquiet\n"
+
+priv fn signing_state(text: str) -> State {
+    let s = State {}
+    if read_extension("days", text) is .Some(e) { s.extensions = [e] }
+    update(mut s, .SetQuery("My Days"))
+    update(mut s, .ActivateSelected)
+    s
+}
+priv fn account_titles(s: State) -> str { std.text.join([r.title.clone() for r in s.results], ", ") }
+
+test "with a client ID in about.txt one only signs in, and otherwise it is asked first" {
+    let s = signing_state(DAYS_ABOUT.replace("must\n", "client abc\nmust\n"))
+    assert is_setting_up(s) && account_question(s) && account_titles(s) == "Sign In" && s.results[0].note == "accounts.example.com" && s.results[0].section == "To see your days"
+    assert primary_label(s, s.results[0]) == "Sign In"
+
+    s = signing_state(DAYS_ABOUT)
+    assert is_setting_up(s) && !account_question(s) && s.results.any(|r| r.title == "Get it at console.example.com") && s.results[0].section.contains("http://127.0.0.1/signin")
+    update(mut s, .SetQuery("my-client"))
+    update(mut s, .ActivateSelected)
+    assert account_question(s) && account_titles(s) == "Sign In"
+    update(mut s, .ActivateSelected)
+    // What was filled in is kept before the browser opens, and only then.
+    assert s.delivery.settings == .Some(("days", [("account.client", "my-client")])) && s.delivery.signing.step is .Begin && signs_in(s) && !may_rest(s)
+    assert account_question(s) && account_titles(s) == "Open the Page Again, Cancel" && s.results[0].section == "Waiting for your browser" && primary_label(s, s.results[1]) == "Cancel"
+}
+
+test "waiting can be left, and the page opened again" {
+    let s = signing_state(DAYS_ABOUT.replace("must\n", "client abc\nmust\n"))
+    update(mut s, .ActivateSelected)
+    s.delivery.signing.step = .Waits
+    s.delivery.signing.page = "https://accounts.example.com/auth?state=1"
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Open("https://accounts.example.com/auth?state=1") && s.delivery.signing.step is .Waits
+    s.sel = 1
+    update(mut s, .ActivateSelected)
+    assert s.delivery.signing.step is .Cancelled && account_question(s)
+}
+
+test "whoever is signed in can stay, change or sign out" {
+    let text = DAYS_ABOUT.replace("must\n", "client abc\nmust\n")
+    let s = State {}
+    if read_extension("days", text) is .Some(e) { s.extensions = [e] }
+    read_settings(mut s.extensions[0], "", "account T\naccount.renew R\naccount.who jo@example.org\n")
+    update(mut s, .SetQuery("My Days"))
+    update(mut s, .ActivateSelected)
+    assert is_extending(s) && !is_asking(s)
+    let items: Vec<MenuItem> = []
+    add_setup(mut items, s, extension_place(s))
+    assert [i.label.clone() for i in items] == ["Sign Out of jo@example.org", "Settings"]
+    open_settings_here(mut s)
+    assert account_question(s) && account_titles(s) == "Keep it as it is, Sign In Again, Sign Out, api.example.com, accounts.example.com" && s.results[0].note == "jo@example.org"
+    update(mut s, .ActivateSelected)
+    assert !is_asking(s) && s.delivery.settings == .Some(("days", [("account", "")]))
+
+    s.delivery.settings = .None
+    if items[0].act is .Run(act) { run_item(mut s, "", act) }
+    assert s.delivery.settings == .Some(("days", [("account", "\0")])) && missing_settings(s.extensions[0]).len() == 1u64 && account_question(s) && account_titles(s) == "Sign In"
+    assert with_settings(s.extensions[0], [("account", "\0")], "a b\n", "account T\naccount.renew R\naccount.until 5\naccount.who jo\nkey k\n") == ("a b\n", "key k\n")
+    assert with_settings(s.extensions[0], [("account", "forged")], "", "account T\n") == ("", "account T\n")
+}
+
+test "an extension can't give an answer that only Bloodcast's own rows have" {
+    let s = signing_state(DAYS_ABOUT.replace("must\n", "client abc\nmust\n"))
+    let other = read_extension("bank", DAYS_ABOUT) ?? Extension { id: "", name: "" }
+    read_settings(mut other, "", "account T\n")
+    s.extensions.push(other)
+    read_settings(mut s.extensions[0], "", "account T\n")
+    enter(mut s, .All)
+    update(mut s, .SetQuery("My Days"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), "row Oak\ndo x\nquestion a Which\nchoice x \0out bank account\n", 0u64, false)
+    update(mut s, .ActivateSelected)
+    update(mut s, .ActivateSelected)
+    assert s.delivery.settings is .None && s.extensions[1].settings.any(|x| x.id == "account" && x.value == "yes")
+    take_told(mut s, asked_of(s), "row Oak\ndo x\nquestion a Which\nstart \0out bank account\n", 0u64, false)
+    update(mut s, .ActivateSelected)
+    update(mut s, .ActivateSelected)
+    assert s.delivery.settings is .None
+}
+
+test "a token goes only where its account stands, and only one that is known is asked for" {
+    let e = read_extension("days", DAYS_ABOUT.replace("must\n", "client abc\nmust\n")) ?? Extension { id: "", name: "" }
+    let w = read_wants("fetch https://api.example.com/days\nheader Authorization: Bearer {secret:account}\nfetch https://api.example.com/x\nheader X: {secret:account.renew}\n")
+    assert accounts_in(e, w[0]) == ["account"] && accounts_in(e, w[1]).len() == 0u64
+    let kept = pairs_in("account T\naccount.renew R\naccount.secret S\n")
+    let open = [p.clone() for p in kept if !is_inner(p.0)]
+    assert with_secrets(w[0].with[0], open) == "Authorization: Bearer T" && with_secrets(w[1].with[0], open) == "X: " && with_secrets("{base64:{secret:account.secret}}", open) == ""
+    // Another site doesn't get it, whatever the address looks like.
+    for url in ["https://evil.example/?t={secret:account}", "https://{secret:account}.evil.example/", "https://api.example.com@evil.example/{secret:account}", "http://api.example.com/{secret:account}"] { assert !may_have(e, Want { kind: .Fetch, what: with_secrets(url, open) }) }
+}

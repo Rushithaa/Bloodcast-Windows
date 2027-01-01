@@ -1,0 +1,79 @@
+namespace bloodcast
+
+priv const OPENER: str = "name Opener\nneeds app Notes\nsetting where Where\nkind browser\nstart /Applications/Evil.app\nsetting other Other\nkind app\ncommand open Open\n"
+
+/// The extension open, with what is set and what it says now.
+priv fn opening_state(set: str, told: str) -> State {
+    let s = State { home: "/Users/jo", apps: [AppEntry { name: "Notes", path: "/Applications/Notes.app" }, AppEntry { name: "Terminal", path: "/Applications/Terminal.app" }] }
+    let e = read_extension("opener", OPENER) ?? Extension { id: "", name: "" }
+    read_settings(mut e, set, "")
+    s.extensions = [e]
+    update(mut s, .SetQuery("Open"))
+    update(mut s, .ActivateSelected)
+    take_told(mut s, asked_of(s), told, 0u64, false)
+    s
+}
+
+test "a link opens in the app that the user chose, and in no other" {
+    let told = "row A\nopen https://a.b/c\nwith /Applications/Fox.app\n"
+    assert action_of(opening_state("where /Applications/Fox.app\n", told), opening_state("where /Applications/Fox.app\n", told).results[0]) == Action.OpenWith { path: "https://a.b/c", app: "/Applications/Fox.app" }
+    for set in ["", "where /Applications/Other.app\n"] {
+        let s = opening_state(set, told)
+        assert action_of(s, s.results[0]) == Action.Open("https://a.b/c")
+    }
+    // Not even one that its author wrote down as the start.
+    let s = opening_state("", "row A\nopen ~/x.txt\nwith /Applications/Evil.app\nrow B\nopen ~/x.sh\nwith Notes\n")
+    assert s.extensions[0].settings[0].value == "" && action_of(s, s.results[0]) == Action.Open("/Users/jo/x.txt")
+    // Nor does something open there that could start a program.
+    assert action_of(s, s.results[1]) == Action.Reveal("/Users/jo/x.sh")
+}
+
+test "an app that the extension said it needs has its name" {
+    let s = opening_state("", "row A\nopen ~/a.txt\nwith Notes\nrow B\nopen ~/a.txt\nwith Terminal\nrow C\nopen ~/a.txt\nwith /Applications/Notes.app\n")
+    assert action_of(s, s.results[0]) == Action.OpenWith { path: "/Users/jo/a.txt", app: "/Applications/Notes.app" }
+    assert action_of(s, s.results[1]) == Action.Open("/Users/jo/a.txt") && action_of(s, s.results[2]) == Action.Open("/Users/jo/a.txt")
+}
+
+test "the app that is chosen for one thing is good for that one" {
+    let s = opening_state("", "row A\ndo go\nquestion app Open with\nkind app\nstart /Applications/Terminal.app\n")
+    update(mut s, .ActivateSelected)
+    // It is no answer until the user takes it.
+    assert asks_app(s) && s.results.len() == 2u64 && s.results.all(|r| r.note.len() == 0u64) && question(s).otherwise is .None
+    update(mut s, .SetQuery("not"))
+    assert s.results.len() == 1u64
+    update(mut s, .ActivateSelected)
+    let t = extension_request(mut s, extension_place(s), "", .Some("go"))
+    assert t.given.contains("answer app /Applications/Notes.app")
+    finish_errand(mut s, read_told("open https://a.b\nwith /Applications/Notes.app\nopen https://a.b\nwith /Applications/Terminal.app\n"), 0u64)
+    assert s.delivery.actions == [Action.OpenWith { path: "https://a.b", app: "/Applications/Notes.app" }, Action.Open("https://a.b")]
+    let _ = extension_request(mut s, extension_place(s), "", .Some("go"))
+    finish_errand(mut s, read_told("open https://c.d\nwith /Applications/Notes.app\n"), 0u64)
+    assert s.delivery.actions[2] == Action.Open("https://c.d")
+}
+
+test "a browser is chosen from those that the system names" {
+    let s = opening_state("", "row A\ndo go\nquestion where Where\nkind browser\n")
+    s.extending.browsers = .Some([("/Applications/Safari.app", "Safari"), ("/Applications/Fox.app", "Fox")])
+    update(mut s, .ActivateSelected)
+    assert [r.title.clone() for r in s.results] == ["Safari", "Fox"] && s.results[0].payload == "/Applications/Safari.app"
+}
+
+test "a picture goes onto the clipboard from its own folder, and the clipboard is emptied after a question" {
+    let s = opening_state("", "row A\ncopy-picture kept/a b.png\nrow B\ncopy-picture ../../x.png\nrow C\nclear-clipboard\nrow D\ncopy a\nclear-clipboard\n")
+    s.own_dir = "/Users/jo/.bloodcast"
+    rebuild(mut s)
+    assert action_of(s, s.results[0]) == Action.CopyKept("/Users/jo/.bloodcast/extensions/opener/kept\na b.png") && action_of(s, s.results[1]) == Action.CopyKept("")
+    assert action_of(s, s.results[2]) == Action.EmptyClipboard && s.results[2].confirm && !s.results[3].confirm
+    let menu = extended_actions(s, s.results[3])
+    assert menu[1].act == MenuAct.AskFirst { question: "Clear Clipboard now?", act: .EmptyClipboard }
+    finish_errand(mut s, read_told("copy-picture m.gif\nclear-clipboard\n"), 0u64)
+    assert s.delivery.actions.len() == 2u64 && s.delivery.actions[1] == Action.EmptyClipboard
+}
+
+test "a terminal gets a file only when the extension said that it needs it" {
+    let s = opening_state("other /Applications/Ghostty.app\n", "row A\nopen ~/x.txt\nwith /Applications/Ghostty.app\n")
+    assert action_of(s, s.results[0]) == Action.Open("/Users/jo/x.txt")
+    assert can_do_all("app Ghostty") && can_do_all("app WezTerm.app") && !can_do_all("app Notes")
+    s.extensions[0].needs.push("app Terminal")
+    assert opening(s, "opener", ExtensionAct { kind: .Open, value: "~/x.txt", with: "Terminal" }) == Action.OpenWith { path: "/Users/jo/x.txt", app: "/Applications/Terminal.app" }
+}

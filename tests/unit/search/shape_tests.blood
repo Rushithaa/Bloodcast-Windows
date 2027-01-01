@@ -1,0 +1,409 @@
+namespace bloodcast
+
+priv fn folded() -> State {
+    let s = State {}
+    s.prefs.bar = "list"
+    s.native_glass = true
+    s.apps = [AppEntry { name: "Notes", path: "/System/Applications/Notes.app" }, AppEntry { name: "Safari", path: "/Applications/Safari.app" }]
+    s.commands = [CommandEntry { name: "GitHub", kind: "url", value: "https://github.com" }]
+    rebuild(mut s)
+    s
+}
+
+/// The frame at `ms`, with everything that should move by then moved.
+priv fn later_on(mut s: State, mut w: ui.Scene<Msg>, ms: u64) {
+    let sh = ui.FakeShell {}
+    w.invalidate()
+    w.input_with(mut s, ui.Input.Tick { now_ns: ms * 1000000u64 }, draw, on_msg)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+}
+
+test "the search opens as the whole window unless the user wants a bar, and always does on Linux" {
+    assert Prefs {}.bar == "off" && !is_bar(State {}) && wanted_h(State {}) == WIN_H
+    let s = folded()
+    assert is_bar(s) && wanted_h(s) == HEADER_H
+    s.os = .Linux
+    assert !is_bar(s) && wanted_h(s) == WIN_H
+    // There Esc closes it at once, whatever the file with the settings says.
+    take_in(mut s, .SetQuery("n"))
+    take_in(mut s, .SetQuery(""))
+    take_in(mut s, .Hide)
+    assert s.want_hide
+}
+
+test "a bar unfolds with the first letter, folds with the last one, and folds on Esc before it closes" {
+    let s = folded()
+    take_in(mut s, .SetQuery("n"))
+    assert !is_bar(s) && s.query == "n"
+    take_in(mut s, .SetQuery(""))
+    assert is_bar(s)
+    // Also after the list was looked through.
+    take_in(mut s, .SetQuery("n"))
+    take_in(mut s, .Move(1))
+    take_in(mut s, .SetQuery(""))
+    assert is_bar(s)
+    // And when the list was there before the letters.
+    take_in(mut s, .Move(1))
+    assert !is_bar(s)
+    take_in(mut s, .SetQuery("n"))
+    take_in(mut s, .SetQuery(""))
+    assert is_bar(s)
+    take_in(mut s, .SetQuery("n"))
+    take_in(mut s, .Hide)
+    assert is_bar(s) && s.query == "" && !s.want_hide
+    take_in(mut s, .Hide)
+    assert s.want_hide
+}
+
+test "what is about a row only unfolds a bar, as nobody chooses what they do not see" {
+    for msg in [Msg.Move(1), .ActivateSelected, .SecondAction, .OpenActions, .Page(1), .Activate(1u64), .ToggleFavorite, .Peek] {
+        let s = folded()
+        let sel = s.sel
+        take_in(mut s, msg.clone())
+        assert !is_bar(s) && s.sel == sel && !s.menu.open && !s.want_hide && s.action is .None
+    }
+    // And then it is as ever.
+    let s = folded()
+    take_in(mut s, .Move(1))
+    take_in(mut s, .Move(1))
+    assert s.sel == 1u64
+}
+
+test "the list of the views is part of the bar, and only a choice unfolds it" {
+    for i in 0..DROPS.len() {
+        let s = folded()
+        take_in(mut s, .OpenViews)
+        assert s.menu.drops && s.menu.items.len() == DROPS.len() && is_bar(s) && wanted_h(s) == WIN_H
+        for _ in 0..i + 1u64 { take_in(mut s, .Move(1)) }
+        assert s.menu.sel == i && is_bar(s)
+        take_in(mut s, .ActivateSelected)
+        assert s.mode == DROPS[i] && !s.menu.open && !is_bar(s)
+        // Out of the view it is a bar again, both ways.
+        take_in(mut s, if i % 2u64 == 0u64 { .Hide } else { .Back })
+        assert s.mode == .All && is_bar(s) && !s.want_hide
+    }
+    // Every view is in it but the search.
+    assert DROPS.len() + 1u64 == VIEWS.len()
+    for m in VIEWS { assert m is .All || DROPS.find_index(|d| d == m) is .Some(_) }
+}
+
+test "the list closes without a choice, and the bar stays a bar" {
+    for msg in [Msg.Hide, .OpenViews, .ActivateSelected, .OpenActions, .OpenFilter] {
+        let s = folded()
+        take_in(mut s, .OpenViews)
+        take_in(mut s, msg.clone())
+        assert !s.menu.open && is_bar(s) && !s.want_hide && s.mode == .All && s.action is .None
+    }
+    let s = folded()
+    take_in(mut s, .OpenViews)
+    take_in(mut s, .Move(-1))
+    assert s.menu.sel == DROPS.len() - 1u64
+}
+
+test "the bar can be dragged while its list is open, but not by the sign that closes it" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    take_in(mut s, .OpenViews)
+    later_on(mut s, mut w, 1000u64)
+    later_on(mut s, mut w, 3000u64)
+    assert (lead_does(s) ?? ("", Msg.Hide)).0 == "Close Menu"
+    let mid = HEADER_H / 2.0
+    assert palette_grip(s, w, 400.0, mid) && !palette_grip(s, w, INSET + 10.0, mid) && !palette_grip(s, w, 400.0, HEADER_H + 50.0) && !palette_grip(s, w, 40.0, HEADER_H + 50.0)
+    // A press on it closes nothing.
+    w.input_with(mut s, ui.Input.Down { x: 400.0, y: mid }, draw, on_msg)
+    w.input_with(mut s, ui.Input.Up { x: 400.0, y: mid }, draw, on_msg)
+    assert s.menu.open
+    // One below it does.
+    mind_drop(mut s, w)
+    w.input_with(mut s, ui.Input.Down { x: 500.0, y: 300.0 }, draw, on_msg)
+    w.input_with(mut s, ui.Input.Up { x: 500.0, y: 300.0 }, draw, on_msg)
+    assert !s.menu.open && is_bar(s)
+}
+
+test "a second click right after the first leaves the list open" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    take_in(mut s, .OpenViews)
+    later_on(mut s, mut w, 1000u64)
+    later_on(mut s, mut w, 1050u64)
+    mind_drop(mut s, w)
+    take_in(mut s, .CloseMenu)
+    assert s.menu.open
+    later_on(mut s, mut w, 3000u64)
+    mind_drop(mut s, w)
+    take_in(mut s, .CloseMenu)
+    assert !s.menu.open && is_bar(s)
+}
+
+test "letters choose a view in the list, and what names none is searched for" {
+    let s = folded()
+    take_in(mut s, .OpenViews)
+    take_in(mut s, .SetQuery("f"))
+    assert s.menu.open && DROPS[s.menu.sel] == .Files && is_bar(s)
+    let t = folded()
+    take_in(mut t, .OpenViews)
+    take_in(mut t, .SetQuery("s"))
+    assert t.menu.open && DROPS[t.menu.sel] == .Screenshots
+    take_in(mut t, .SetQuery("a"))
+    assert !t.menu.open && t.query == "sa" && !is_bar(t) && t.results[0u64].title == "Safari"
+    // Backspace takes back what was typed, though the field knows nothing of it.
+    let u = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    take_in(mut u, .OpenViews)
+    take_in(mut u, .SetQuery("s"))
+    later_on(mut u, mut w, 1000u64)
+    keep_search_focus(mut u, mut w)
+    w.input_with(mut u, ui.Input.Key { key: .Backspace }, draw, on_msg)
+    assert u.menu.open && u.menu.typed == ""
+    take_in(mut u, .SetQuery("c"))
+    assert DROPS[u.menu.sel] == .Clipboard
+}
+
+test "what a bar has no room for closes the list" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    take_in(mut s, .OpenViews)
+    mind_drop(mut s, w)
+    assert s.menu.open
+    say(mut s, "Copied")
+    mind_drop(mut s, w)
+    assert !s.menu.open && !is_bar(s)
+}
+
+test "a list that came up with a message stays while it is used, and folds on Esc" {
+    for by_keys in [true, false] {
+        let s = folded()
+        say(mut s, "Coffee is up")
+        mind_bar(mut s)
+        if by_keys { take_in(mut s, .Move(1)) } else { s.status = "" }
+        mind_bar(mut s)
+        assert s.status == "" && !is_bar(s)
+        take_in(mut s, .Hide)
+        assert is_bar(s) && !s.want_hide
+    }
+    // Nothing of it is left when there was no message.
+    let s = folded()
+    mind_bar(mut s)
+    assert is_bar(s)
+}
+
+test "a bar that was folded with Esc starts again from the top" {
+    let s = folded()
+    s.past = ["safari"]
+    take_in(mut s, .Move(1))
+    take_in(mut s, .Move(1))
+    s.look.peek = true
+    take_in(mut s, .Hide)
+    assert is_bar(s) && s.sel == 0u64 && !s.look.peek
+    take_in(mut s, .Move(-1))
+    assert s.query == "safari"
+}
+
+test "a folding bar shows no list of its own, and an unfolding one does" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    take_in(mut s, .SetQuery("n"))
+    later_on(mut s, mut w, 1000u64)
+    later_on(mut s, mut w, 1060u64)
+    assert w.rect_of(list_id()) is .Some(_) && shape_of(w)[0] < WIN_H
+    later_on(mut s, mut w, 3000u64)
+    take_in(mut s, .SetQuery(""))
+    later_on(mut s, mut w, 3000u64)
+    later_on(mut s, mut w, 3060u64)
+    assert w.rect_of(list_id()) is .None && shape_of(w)[0] > HEADER_H
+}
+
+test "nothing below a bar can be clicked, however tall its window is just now" {
+    let s = folded()
+    take_in(mut s, .OpenViews)
+    update(mut s, .RightClick { x: 500.0, y: 120.0 })
+    assert !s.menu.open && is_bar(s) && s.sel == 0u64
+}
+
+test "without glass that melts, the views are a menu in the whole window" {
+    let s = folded()
+    s.native_glass = false
+    take_in(mut s, .OpenViews)
+    assert s.menu.open && !s.menu.drops && !is_bar(s) && s.menu.items.len() == VIEWS.len()
+    take_in(mut s, .CloseMenu)
+    assert is_bar(s)
+}
+
+test "Esc goes one step at a time: what lies on the list, then the list, then the bar" {
+    let s = folded()
+    take_in(mut s, .Move(1))
+    take_in(mut s, .OpenActions)
+    assert s.menu.open
+    take_in(mut s, .Hide)
+    assert !s.menu.open && !is_bar(s)
+    take_in(mut s, .Hide)
+    assert is_bar(s) && !s.want_hide
+    take_in(mut s, .Hide)
+    assert s.want_hide
+    s.want_hide = false
+    // A menu that opened from the bar goes back to the bar.
+    take_in(mut s, .OpenFilter)
+    if s.menu.open {
+        assert !is_bar(s)
+        take_in(mut s, .Hide)
+        assert is_bar(s)
+    }
+}
+
+test "nothing is said of rows that are not on screen, and the first one as soon as it is" {
+    let s = folded()
+    assert spoken(s) == ""
+    take_in(mut s, .ActivateSelected)
+    assert spoken(s).starts_with(s.results[0u64].title)
+    // The views are, as they open and as one is chosen.
+    let t = folded()
+    take_in(mut t, .OpenViews)
+    assert spoken(t) == "Views"
+    take_in(mut t, .Move(1))
+    assert spoken(t) == "Clipboard History, 1 of 6, Views"
+}
+
+test "a bar makes room for what it has to say, and for a timer that runs" {
+    let s = folded()
+    say(mut s, "Copied")
+    assert !is_bar(s)
+    s = folded()
+    set_timer(mut s, Timer { secs: 60 }, s.now)
+    assert !is_bar(s)
+    s.timers = []
+    assert is_bar(s)
+    // But a list that was asked for stays.
+    take_in(mut s, .Move(1))
+    say(mut s, "Copied")
+    s.status = ""
+    assert !is_bar(s)
+}
+
+test "the glass grows from the bar to the whole window and back" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    let bar = shape_of(w)
+    assert bar[0] == HEADER_H && bar[1] == HEADER_H / 2.0 && !w.wants_frame()
+    take_in(mut s, .SetQuery("n"))
+    later_on(mut s, mut w, 1000u64)
+    let before = bar
+    for ms in [1040u64, 1080u64, 1120u64, 1160u64] {
+        later_on(mut s, mut w, ms)
+        let now = shape_of(w)
+        assert now[0] > before[0] && now[0] < WIN_H && now[1] < before[1]
+        before = now
+    }
+    later_on(mut s, mut w, 3000u64)
+    assert shape_of(w)[0] == WIN_H && shape_of(w)[1] == PANEL_RADIUS && !w.wants_frame()
+    take_in(mut s, .SetQuery(""))
+    later_on(mut s, mut w, 3000u64)
+    later_on(mut s, mut w, 3060u64)
+    assert shape_of(w)[0] < WIN_H && shape_of(w)[0] > HEADER_H
+    later_on(mut s, mut w, 5000u64)
+    assert shape_of(w)[0] == HEADER_H && !w.wants_frame()
+}
+
+test "the list runs down out of the round end of the bar, and back into it" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    assert drop_of(w)[0] == 0.0
+    assert drop_size(200.0, 0.0).0 == HEADER_H && drop_size(200.0, 0.0).1 == HEADER_H
+    take_in(mut s, .OpenViews)
+    later_on(mut s, mut w, 1000u64)
+    let before = drop_of(w)
+    assert before[0] < HEADER_H + 1.0 && before[2] > HEADER_H / 2.0 - 1.0 && before[3] == 0.0
+    for ms in [1040u64, 1080u64, 1120u64] {
+        later_on(mut s, mut w, ms)
+        let now = drop_of(w)
+        assert now[0] > before[0] && now[1] > before[1] && now[3] >= before[3] && shape_of(w)[0] == HEADER_H
+        // The turn never reaches into the lower corner.
+        assert HEADER_H + now[3] + DROP_ROUND <= std.f32.max(now[1], HEADER_H + DROP_ROUND) + 0.01
+        before = now
+    }
+    later_on(mut s, mut w, 3000u64)
+    let open = drop_of(w)
+    assert open[1] == HEADER_H + DROPS.len().to_f32() * DROP_ROW_H + DROP_EDGE && open[2] == DROP_ROUND && open[3] == DROP_ROUND && !w.wants_frame()
+    // The names stand below the words in the field, and the signs below that of the bar.
+    let row = w.rect_of(choice_id(s, 0u64).child("name")) ?? ui.Rect.zero()
+    let sign = w.rect_of(choice_id(s, 0u64).child("icon").child("ic")) ?? ui.Rect.zero()
+    assert row.x == TITLE_X && row.x == (w.rect_of(search_id()) ?? ui.Rect.zero()).x && sign.x == INSET
+    for i in 0..DROPS.len() { let r = w.rect_of(choice_id(s, i).child("name")) ?? ui.Rect.zero(); assert r.x + r.w <= open[0] - INSET + 0.5 }
+    // Once the panel comes down past it, it has nothing left to turn round.
+    let t = s.clone()
+    take_in(mut t, .Pick(1u64))
+    later_on(mut t, mut w, 3000u64)
+    for ms in [3040u64, 3080u64, 3120u64, 3160u64, 3200u64] {
+        later_on(mut t, mut w, ms)
+        let now = drop_of(w)
+        assert now[0] == 0.0 || shape_of(w)[0] + now[3] + DROP_ROUND <= std.f32.max(now[1], shape_of(w)[0] + DROP_ROUND) + 0.01
+    }
+}
+
+test "the list goes back into the bar" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    take_in(mut s, .OpenViews)
+    later_on(mut s, mut w, 1000u64)
+    later_on(mut s, mut w, 3000u64)
+    assert drop_of(w)[1] > HEADER_H
+    take_in(mut s, .Hide)
+    later_on(mut s, mut w, 3000u64)
+    later_on(mut s, mut w, 5000u64)
+    assert drop_of(w)[0] == 0.0 && !w.wants_frame() && is_bar(s)
+}
+
+test "the whole window looks the same whether or not it was a bar" {
+    let s = folded()
+    let plain = folded()
+    plain.prefs.bar = "off"
+    take_in(mut s, .SetQuery("n"))
+    take_in(mut plain, .SetQuery("n"))
+    let (w, v) = (ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H), ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H))
+    later_on(mut s, mut w, 1000u64)
+    later_on(mut plain, mut v, 1000u64)
+    for id in [search_id(), list_id().index(0u64), footer_id(), face_id(s)] { assert w.rect_of(id) is .Some(a) && v.rect_of(id) is .Some(b) && a == b }
+    assert face_shown(s, false, 0.0, 1.0) == face_shown(plain, false, 0.0, 1.0)
+    // The button of a row waits until the glass is below it.
+    assert covered(0.0) == 0.0 && covered(0.5) == 0.0 && covered(0.95) == 0.0 && covered(0.995) > 0.0 && covered(1.0) == 1.0
+    assert face_shown(s, false, 0.0, 0.0) == 0.0 && face_shown(s, false, 0.0, 0.5) == 0.0
+}
+
+test "first key frame lights even the last view in the bar" {
+    let s = folded()
+    take_in(mut s, .OpenViews)
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    for msg in [Msg.Move(-1), .SetQuery("files"), .CycleMode(false)] {
+        take_in(mut s, msg.clone())
+        later_on(mut s, mut w, 1000u64)
+        let r = w.rect_of(choice_id(s, s.menu.sel)) ?? ui.Rect.zero()
+        let l = w.rect_of(drop_id().child("glide").child("light")) ?? ui.Rect.zero()
+        assert r.h > 0.0 && r.y == l.y && !w.wants_frame()
+    }
+}
+
+test "turning on reduced motion finishes the current spring and the next key stays still" {
+    let s = folded()
+    let w = ui.Scene.open<Msg>(1024u64, WIN_W, WIN_H)
+    later_on(mut s, mut w, 1000u64)
+    take_in(mut s, .SetQuery("n"))
+    later_on(mut s, mut w, 1000u64)
+    later_on(mut s, mut w, 1040u64)
+    assert w.wants_frame() && shape_of(w)[0] < WIN_H
+    follow_motion(mut w, mut s, 1040000000u64, .Instant)
+    later_on(mut s, mut w, 1040u64)
+    assert shape_of(w)[0] == WIN_H && !w.wants_frame()
+    take_in(mut s, .SetQuery(""))
+    later_on(mut s, mut w, 1040u64)
+    assert shape_of(w)[0] == HEADER_H && !w.wants_frame()
+    follow_motion(mut w, mut s, 1040000000u64, .Full)
+    take_in(mut s, .SetQuery("n"))
+    later_on(mut s, mut w, 1040u64)
+    assert w.wants_frame()
+}

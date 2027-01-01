@@ -1,0 +1,12 @@
+namespace bloodcast
+
+test "digits of every keyboard are read" {
+    for q in ["１＋１", "١+١", "۱+۱", "१+१", "১+১"] { assert "$q ${in_plain_digits(q) ?? "none"}" == "$q 1+1" }
+    assert in_plain_digits("٥٠٪") == .Some("50%") && in_plain_digits("١٫٥ * ٢") == .Some("1.5 * 2") && in_plain_digits("１００ × ２") == .Some("100 × 2")
+    for q in ["1+1", "hello", "你好１", "第１章", "مرحبا ١", "café"] { assert in_plain_digits(q) is .None }
+}
+
+test "a price is read as shops write it" {
+    assert price_text("€ 50,-") == "€ 50" && price_text("50.- chf") == "50 chf" && price_text("1 000 eur") == "1000 eur" && price_text("1 000 000 usd") == "1000000 usd"
+    assert price_text("20 300 40") == "20300 40" && price_text("2024 100 usd") == "2024 100 usd" && price_text("5 1000 eur") == "5 1000 eur"
+}

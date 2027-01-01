@@ -1,0 +1,269 @@
+/// Aliases and global shortcuts for what the search already finds, from `~/.bloodcast/bindings.tsv`: one
+/// `target<TAB>alias<TAB>shortcut` per line. A target is named as in `favorites.txt`, such as
+/// `app:/Applications/Discord.app` or `view:clipboard`.
+namespace bloodcast
+
+priv const BINDINGS_FILE: str = "bindings.tsv"
+priv const BINDINGS_HEAD: str = "# Bloodcast aliases and shortcuts, one per line: target<TAB>alias<TAB>shortcut\n# Change them in Settings, Shortcuts, or here and then press Cmd+R.\n"
+
+/// What a new file of them starts with.
+fn bindings_head(os: Os) -> str { os.pick(BINDINGS_HEAD, BINDINGS_HEAD.replace("Cmd+R", "Ctrl+R")) }
+/// Blood's window has room for 32 shortcuts, and one of them opens Bloodcast.
+pub const MAX_SHORTCUTS: u64 = 31
+priv const MAX_ALIAS: u64 = 40
+
+pub struct Binding {
+    pub target: str
+    pub alias: str = ""
+    pub shortcut: str = ""
+    /// macOS did not take the shortcut, or another app keeps it for itself.
+    pub refused: bool = false
+    pub kept: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum BindingPart {
+    Alias
+    Shortcut
+}
+
+/// A binding changed in the settings window and not saved yet.
+pub struct BindingEdit {
+    pub target: str
+    pub part: BindingPart
+    pub value: str
+}
+
+/// Typed text as an alias: one line without tabs, which separate the columns.
+pub fn alias_of(text: str) -> str {
+    let out = text.replace("\t", " ").replace("\n", " ").trim()
+    let end: u64 = 0
+    for _ in 0..MAX_ALIAS { if end < out.len() { end = std.text.next_grapheme(out, end) } }
+    out[0u64..end].trim()
+}
+
+/// Whether two aliases are the same to someone who types them.
+pub fn same_alias(a: str, b: str) -> bool { eq_ci(plain(a), plain(b)) }
+
+/// Whether two shortcuts are the same keys, however they are written.
+pub fn same_shortcut(a: str, b: str) -> bool {
+    let .Some(x) = parse_hotkey(a) else { return false }
+    let .Some(y) = parse_hotkey(b) else { return false }
+    x == y
+}
+
+/// Whether `target` is of a kind that can be bound.
+fn is_target(target: str) -> bool {
+    for kind in ["app:", "cmd:", "view:", "snip:", "sys:", "set:", "dir:", SHORTCUT_KEY, SCRIPT_KEY, EXTENSION_KEY] { if target.starts_with(kind) && target.len() > kind.len() { return true } }
+    false
+}
+
+pub fn shortcut_count(bindings: Vec<Binding>) -> u64 {
+    let n: u64 = 0
+    for b in bindings { if b.shortcut.len() > 0u64 { n += 1u64 } }
+    n
+}
+
+/// Read the bindings. The first line to use an alias or a shortcut keeps it, and `launcher` is the shortcut
+/// that opens Bloodcast. What makes no sense is left out and adds a line to `problems`; the rest of its line
+/// still counts.
+pub fn parse_bindings(text: str, launcher: str, mut problems: Vec<str>) -> Vec<Binding> {
+    let out: Vec<Binding> = []
+    let number: u64 = 0
+    for line in text.lines() {
+        number += 1u64
+        if line.trim().len() == 0u64 || line.trim().starts_with("#") { continue }
+        let parts = line.split("\t")
+        let b = Binding { target: parts[0].trim() }
+        if parts.len() > 1u64 { b.alias = alias_of(parts[1]) }
+        if parts.len() > 2u64 { b.shortcut = parts[2].trim() }
+        let at = "$BINDINGS_FILE: line $number"
+        if !is_target(b.target) || parts.len() > 3u64 || (b.alias.len() == 0u64 && b.shortcut.len() == 0u64) {
+            problems.push("$at is not target, tab, alias, tab, shortcut")
+            continue
+        }
+        if out.find_index(|o| o.target == b.target) is .Some(_) {
+            problems.push("$at has a target that an earlier line has")
+            continue
+        }
+        if b.alias.len() > 0u64 && out.find_index(|o| same_alias(o.alias, b.alias)) is .Some(_) {
+            problems.push("$at has an alias that an earlier line has")
+            b.alias = ""
+        }
+        if b.shortcut.len() > 0u64 {
+            let problem = if parse_hotkey(b.shortcut) is .None {
+                "has an unknown shortcut"
+            } else if same_shortcut(b.shortcut, launcher) {
+                "has the shortcut that opens Bloodcast"
+            } else if out.find_index(|o| same_shortcut(o.shortcut, b.shortcut)) is .Some(_) {
+                "has a shortcut that an earlier line has"
+            } else if shortcut_count(out) >= MAX_SHORTCUTS {
+                "is one shortcut too many, $MAX_SHORTCUTS is the most"
+            } else { "" }
+            if problem.len() > 0u64 {
+                problems.push("$at $problem")
+                b.shortcut = ""
+            }
+        }
+        if b.alias.len() > 0u64 || b.shortcut.len() > 0u64 { out.push(move b) }
+    }
+    out
+}
+
+priv fn binding_line(target: str, alias: str, shortcut: str) -> str {
+    if alias.len() == 0u64 && shortcut.len() == 0u64 { "" } else { "$target\t$alias\t$shortcut\n" }
+}
+
+/// The file's text with one part of a target's line changed. The line goes when nothing is left in it, and
+/// everything else stays as it is, down to the line ends.
+pub fn with_binding(text: str, edit: BindingEdit) -> str {
+    let end = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let lines = text.split("\n")
+    let at = lines.find_index(|l| bare(l).split("\t")[0].trim() == edit.target)
+    let parts: Vec<str> = if at is .Some(i) { bare(lines[i]).split("\t") } else { [] }
+    let alias = if edit.part is .Alias { edit.value.clone() } else if parts.len() > 1u64 { parts[1].trim() } else { "" }
+    let shortcut = if edit.part is .Shortcut { edit.value.clone() } else if parts.len() > 2u64 { parts[2].trim() } else { "" }
+    let made = binding_line(edit.target, alias, shortcut)
+    let line = std.text.strip_suffix(made, "\n") ?? ""
+    let .Some(i) = at else {
+        if alias.len() == 0u64 && shortcut.len() == 0u64 { return text.clone() }
+        return "$text${if text.len() > 0u64 && !text.ends_with("\n") { end } else { "" }}$line$end"
+    }
+    if line.len() > 0u64 {
+        lines[i] = instead(lines[i], line)
+        return std.text.join(lines, "\n")
+    }
+    // The mark at the start of the file is not the line's.
+    let mark = if lines[i].starts_with("\u{FEFF}") { "\u{FEFF}" } else { "" }
+    let rest: Vec<str> = []
+    for n in 0..lines.len() { if n != i { rest.push(lines[n].clone()) } }
+    "$mark${std.text.join(rest, "\n")}"
+}
+
+/// Load `~/.bloodcast/bindings.tsv`. Most people never need it, so it is only made by the first change.
+pub fn load_bindings(launcher: str, mut problems: Vec<str>) -> Vec<Binding> needs { std.sys.Fs, std.sys.Env } {
+    let text = read_own(BINDINGS_FILE, mut problems)
+    parse_bindings(text, launcher, mut problems)
+}
+
+/// Write changes back. Returns false when the file could not be changed.
+pub fn save_bindings(edits: Vec<BindingEdit>) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let text = match load_exact(BINDINGS_FILE) {
+        .Ready(t) => t.clone()
+        .Missing => bindings_head(this_os())
+        .Unreadable => return false
+    }
+    for e in edits { text = with_binding(text, e) }
+    write_own(BINDINGS_FILE, text)
+}
+
+/// The shortcut that `target` has, or `""`.
+pub fn shortcut_of(s: State, target: str) -> str {
+    for b in s.bindings { if b.target == target { return b.shortcut.clone() } }
+    ""
+}
+
+/// The alias that a result has, or `""`.
+pub fn alias_shown(s: State, item: ResultItem) -> str {
+    if item.key.len() > 0u64 { for b in s.bindings { if b.target == item.key { return b.alias.clone() } } }
+    ""
+}
+
+/// The keys of the shortcut that a result has, or none when they would not work.
+pub fn keys_shown(s: State, item: ResultItem) -> Vec<str> {
+    if s.by_hand || item.key.len() == 0u64 { return [] }
+    for b in s.bindings { if b.target == item.key { return if b.shortcut.len() == 0u64 || b.refused || b.kept { [] } else { s.tongue.caps(s.os.caps(b.shortcut)) } } }
+    []
+}
+
+/// Both for VoiceOver.
+pub fn spoken_binding(s: State, item: ResultItem) -> str {
+    let alias = alias_shown(s, item)
+    let keys = keys_shown(s, item)
+    "${if alias.len() > 0u64 { ", ${s.tongue.say("Alias “$alias”")}" } else { "" }}${if keys.len() > 0u64 { ", ${spoken_keys(s.tongue, keys)}" } else { "" }}"
+}
+
+/// What to call a target in a message, whether or not it is there.
+pub fn target_name(s: State, target: str) -> str {
+    if find_target(s, target) is .Some(item) { return item.title.clone() }
+    let from = (target.find(":") ?? 0u64) + 1u64
+    let name = target[from..].clone()
+    if target.starts_with("app:") { open_name(name) } else { name }
+}
+
+/// The binding of another target that has `alias` already.
+pub fn alias_owner(s: State, alias: str, target: str) -> Option<u64> {
+    if alias.len() == 0u64 { return .None }
+    s.bindings.find_index(|b| b.target != target && same_alias(b.alias, alias))
+}
+
+/// What else `shortcut` would open, or `""` when it is free for `target`. An empty target is Bloodcast itself.
+pub fn shortcut_owner(s: State, shortcut: str, target: str) -> str {
+    if target.len() > 0u64 && same_shortcut(shortcut, s.prefs.hotkey) { return "Bloodcast" }
+    for b in s.bindings { if b.target != target && same_shortcut(b.shortcut, shortcut) { return target_name(s, b.target) } }
+    ""
+}
+
+/// Change one part of a binding, here and, once the main loop gets to it, in the file. A binding left empty
+/// stays in the list until `drop_empty_bindings`, so that its row does not vanish while it is edited.
+pub fn set_binding(mut s: State, target: str, part: BindingPart, value: str) {
+    let at = match s.bindings.find_index(|b| b.target == target) {
+        .Some(i) => i
+        .None => {
+            s.bindings.push(Binding { target: target.clone() })
+            s.bindings.len() - 1u64
+        }
+    }
+    match part {
+        .Alias => {
+            if s.bindings[at].alias == value { return }
+            s.bindings[at].alias = value.clone()
+        }
+        .Shortcut => {
+            s.bindings[at].refused = false
+            s.bindings[at].kept = false
+            if s.bindings[at].shortcut == value { return }
+            s.bindings[at].shortcut = value.clone()
+        }
+    }
+    s.binding_edits.push(BindingEdit { target: target.clone(), part, value: value.clone() })
+    end_steps(mut s)
+}
+
+pub fn drop_empty_bindings(mut s: State) { s.bindings.retain(|b| b.alias.len() > 0u64 || b.shortcut.len() > 0u64) }
+
+/// A global shortcut was pressed: do what Return does on `target`. What has to be seen brings the palette,
+/// and pressing the shortcut of the view on screen again hides it. `visible` tells whether the palette shows.
+pub fn press_shortcut(mut s: State, target: str, visible: bool) {
+    s.dirty = true
+    let .Some(item) = find_target(s, target) else {
+        let problem = "${target_name(s, target)} is not there any more"
+        complain(mut s, problem)
+        // Opening the palette clears the footer, so the problem waits for that.
+        if !visible { s.notice = problem }
+        s.summon = true
+        return
+    }
+    let act = action_of(s, item)
+    let (brings, shows) = match act {
+        .Go(m) => (true, s.mode == m)
+        .Look { text, .. } => (true, s.query == text)
+        .Ask(a) => (true, s.asking == a)
+        .Enter(p) => (!p.quiet || lacks_settings(s, p), is_extending(s) && s.extending.way == [p.clone()])
+        _ => (false, false)
+    }
+    if brings && shows && visible && !s.menu.open {
+        s.toggle = true
+        return
+    }
+    if brings { s.summon = true }
+    update(mut s, .CloseMenu)
+    if item.confirm {
+        ask_first(mut s, item)
+        s.summon = true
+    } else {
+        // Nothing else shows that the text was not pasted.
+        if act is .Copy(_) || (act is .Fill(t) && t.then is .Copy) { s.tell = "“${item.title}” is copied. Press ${s.os.press("⌘V")} to paste it" }
+        run_item(mut s, item.key, act)
+    }
+}

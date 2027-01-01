@@ -1,0 +1,229 @@
+namespace bloodcast
+
+priv const ABOUT: str = "name Trees\nabout All about trees\nversion 0.1.0\nby Ann\nicon globe\nneeds internet leaves.example.org\nlater something new\n\ncommand find Find a Tree\n  about By its leaf\n  words oak birch\n  hint Type a leaf\n  live\ncommand list All Trees\nicon note\n"
+
+priv fn with_trees() -> State {
+    let s = State {}
+    s.own_dir = "/me/.bloodcast"
+    if read_extension("trees", ABOUT) is .Some(e) { s.extensions = [e] }
+    s
+}
+
+priv fn open_trees(mut s: State, query: str) {
+    update(mut s, .SetQuery(query.clone()))
+    assert s.results.len() > 0u64 && is_extension(s.results[0])
+    update(mut s, .ActivateSelected)
+    assert s.mode is .Extension && is_extending(s) && s.query == ""
+}
+
+test "more than one space may stand between a word and its text" {
+    assert word_and_text(" title   Two words ") == ("title", "Two words") && word_and_text("live") == ("live", "")
+}
+
+test "an extension says what it adds" {
+    let e = read_extension("trees", ABOUT) ?? Extension { id: "", name: "" }
+    assert e.name == "Trees" && e.by == "Ann" && e.version == "0.1.0" && e.needs.len() == 1u64 && e.commands.len() == 2u64
+    assert e.commands[0].name == "Find a Tree" && e.commands[0].live && e.commands[0].icon == "globe" && e.commands[0].hint == "Type a leaf"
+    assert !e.commands[1].live && e.commands[1].icon == "note"
+}
+
+test "what is not whole, or could lead out of its folder, is no extension" {
+    for id in ["", "..", "a/b", "A", ".x", "-x", "a b", "é"] { assert read_extension(id, ABOUT) is .None }
+    for text in ["", "name A", "command a A", "name A\ncommand", "name A\ncommand a", "name A\ncommand ../x X", "name A\ncommand -x X", "name A\ncommand a A\ncommand a B"] { assert read_extension("a", text) is .None }
+}
+
+test "an extension that can't be used says what is wrong with it" {
+    for (id, text, said) in [("My Shades", ABOUT, "The folder “My Shades” can only have a-z, 0-9 and - in its name"), ("a", "version 0.1.0\ncommand a A", "The extension “a” lacks “name” in about.txt"), ("a", "name A", "The extension “a” lacks “command” in about.txt"),
+        ("a", "name A\n\ncommand Shades Color Shades", "The extension “a” has a mistake in line 3 of about.txt"), ("a", "name A\r\ncommand a A\r\ncommand a B\r\n", "The extension “a” has a mistake in line 3 of about.txt"), ("a", "name A\nsetting token\ncommand a A", "The extension “a” has a mistake in line 2 of about.txt"),
+        ("a", "name A\nsetting me Me\nkind account\ncommand a A", "The extension “a” lacks “sign-in” in about.txt")] {
+        let why = ""
+        assert read_about(id, text, mut why) is .None && why == said
+    }
+    let why = ""
+    assert read_about("trees", ABOUT, mut why) is .Some(_) && why == ""
+}
+
+test "one that wants what it does not name is told the line, unless it came from the marketplace" {
+    let s = with_trees()
+    let e = s.extensions[0].clone()
+    for (text, said) in [("fetch https://api.leaves.example.net/a?b=c\n", "needs internet api.leaves.example.net"), ("run git\n", "needs tool git"), ("image a.png\n", "needs images")] { assert lacking_line(e, read_wants(text)[0]) == "The extension “trees” lacks “$said” in about.txt" }
+    // It may ask there, or not in this way.
+    for text in ["fetch https://leaves.example.org/a\n", "fetch http://leaves.example.org/a\n"] { assert lacking_line(e, read_wants(text)[0]) == "" }
+    assert for_its_author(s, Thinking { extension: "trees", asked: "rows" }, "No") == "nothing No" && for_its_author(s, Thinking { extension: "trees" }, "No") == "say No"
+    s.extensions[0].from_market = true
+    assert for_its_author(s, Thinking { extension: "trees", asked: "rows" }, "No") == ""
+}
+
+test "what an extension prints becomes rows" {
+    let t = read_told("section Leaves\nrow Oak\nbeside Grows slowly\nnote Brown\nicon #aa5500\nwords acorn\ncopy one\\ntwo \\\\n\nlabel Copy Both\nopen https://example.com\nask cut\nlabel Cut Down\nnonsense here\nrow Birch\nsay Two trees\n")
+    assert t.rows.len() == 2u64 && t.rows[0].beside == "Grows slowly" && t.rows[1].beside == "" && t.say == "Two trees" && t.rows[1].section == "Leaves" && t.rows[1].acts.len() == 1u64
+    // One that only tells something can be copied.
+    assert t.rows[1].acts[0].kind is .Copy && t.rows[1].acts[0].value == "Birch"
+    let oak = t.rows[0].clone()
+    assert oak.note == "Brown" && oak.icon == "#aa5500" && oak.words == "acorn" && oak.acts.len() == 3u64
+    assert oak.acts[0].kind is .Copy && oak.acts[0].value == "one\ntwo \\n" && oak.acts[0].label == "Copy Both"
+    assert oak.acts[2].kind is .Do && oak.acts[2].asks && !oak.acts[1].asks
+    // Nothing of a row counts before there is one.
+    assert read_told("note x\ncopy y\nlabel z\n").rows.len() == 0u64
+}
+
+test "a program can print anything without harm" {
+    let many = "row x\n".repeat(3000u64)
+    assert read_told(many).rows.len() == 1000u64
+    let acts = "row x\n${"copy a\n".repeat(50u64)}"
+    assert read_told(acts).rows[0].acts.len() == 12u64
+    for text in ["", "\n\n", "row", "row \n\n", "\\", "row \\", "copy", "label", "row é\u{1F333}\\n"] { assert read_told(text).rows.len() <= 1u64 }
+}
+
+test "the search finds each command and opens it" {
+    let s = with_trees()
+    open_trees(mut s, "all trees")
+    assert extension_place(s).command == "list" && extension_pending(s)
+    assert extension_question(s) == "rows\0list\0\0\0"
+    take_told(mut s, asked_of(s), "row Oak\ncopy oak\nrow Birch\ncopy birch\n", 0u64, false)
+    assert s.results.len() == 2u64 && !extension_pending(s) && s.results[0].section == "All Trees"
+    // These rows are all there are, so typing narrows them down and asks nothing new.
+    let asked = asked_of(s)
+    update(mut s, .SetQuery("bir"))
+    assert s.results.len() == 1u64 && s.results[0].title == "Birch" && asked_of(s) == asked
+    update(mut s, .ActivateSelected)
+    assert s.action == Action.Copy("birch")
+}
+
+test "a live command is asked again for what is typed and keeps its rows until then" {
+    let s = with_trees()
+    open_trees(mut s, "find a tree")
+    take_told(mut s, asked_of(s), "row Oak\n", 0u64, false)
+    let asked = asked_of(s)
+    update(mut s, .SetQuery("birch"))
+    assert asked_of(s) != asked && s.results.len() == 1u64
+    assert extension_question(s) == "rows\0find\0\0birch\0"
+}
+
+test "a row leads on, and back is one step at a time" {
+    let s = with_trees()
+    open_trees(mut s, "all trees")
+    take_told(mut s, asked_of(s), "row Oak\ngo oak/1\n", 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert s.extending.way.len() == 2u64 && extension_place(s).title == "Oak" && extension_question(s) == "rows\0list\0oak/1\0\0" && extension_pending(s)
+    update(mut s, .Back)
+    assert s.mode is .Extension && s.extending.way.len() == 1u64 && extension_question(s) == "rows\0list\0\0\0"
+    update(mut s, .Back)
+    assert s.mode is .All && !is_extending(s)
+}
+
+test "what destroys something asks first" {
+    let s = with_trees()
+    open_trees(mut s, "all trees")
+    take_told(mut s, asked_of(s), "row Oak\ncopy oak\nask cut oak\nlabel Cut Down\n", 0u64, false)
+    let acts = extended_actions(s, s.results[0])
+    assert acts.len() == 3u64 && acts[1].danger && acts[1].act is .AskFirst { .. } && acts[2].label == "Permissions"
+    // And so does a row that does nothing else.
+    take_told(mut s, asked_of(s), "row Oak\nask cut oak\nlabel Cut Down\n", 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert s.menu.open && s.menu.asks && s.extending.errand is .None
+}
+
+test "an errand is handed over once, and then the rows are made anew" {
+    let s = with_trees()
+    open_trees(mut s, "all trees")
+    take_told(mut s, asked_of(s), "row Oak\ndo water oak\nlabel Water\n", 0u64, false)
+    update(mut s, .ActivateSelected)
+    assert s.extending.errand is .Some(a) && a.value == "water oak" && s.mode is .Extension
+    take_told(mut s, asked_of(s), "say Watered", 0u64, true)
+    assert s.extending.stale && s.status == "Watered" && s.results.len() == 1u64
+}
+
+test "a failure says why, and nothing comes once the view is closed" {
+    let s = with_trees()
+    open_trees(mut s, "all trees")
+    take_told(mut s, asked_of(s), "nothing The forest is closed\n", 3u64, false)
+    assert s.results.len() == 0u64 && extension_empty(s).0 == "Nothing to show" && extension_empty(s).1 == "The forest is closed"
+    let asked = asked_of(s)
+    reset_after_hide(mut s)
+    take_told(mut s, asked, "row Oak\n", 0u64, false)
+    assert !is_extending(s) && s.mode is .All
+}
+
+/// What Return does with `what` in a row that opens it.
+priv fn opens_for(what: str) -> Action {
+    let s = with_trees()
+    s.home = "/me"
+    open_trees(mut s, "all trees")
+    take_told(mut s, asked_of(s), "row Oak\nopen $what\n", 0u64, false)
+    s.results[0].action.clone()
+}
+
+test "an extension opens pages, documents and apps, and only shows a file that could run something" {
+    for page in ["https://example.org/a", "mailto:ann@example.org", "example.org/run.sh"] { assert opens_for(page) is .Open(_) }
+    for file in ["~/Pictures/oak.PNG", "/me/.bloodcast/extensions/trees/kept/leaf.pdf", "/Applications/Safari.app", "/System/Applications/Utilities/Terminal.app", "~/Applications/Tree.app"] { assert opens_for(file) is .Open(_) }
+    for file in ["/me/.bloodcast/extensions/trees/kept/a.command", "~/a.sh", "~/Downloads/Tree.app", "/bin/ls", "~/a.png/", "~/a.png.terminal", "/Applications/../me/kept/Tree.app", "/Applications/Tree.app/Contents/MacOS/tree", "~/Tree.workflow", "~/a.webloc", "~", "/"] { assert opens_for(file) is .Reveal(_) }
+    for link in ["file:///me/a.command", "FILE:/me/a.command", "file://localhost/bin/ls"] { assert opens_for(link) is .None }
+}
+
+test "an extension opens other apps' links, but never a script, a file or a shortcut that runs" {
+    for page in ["https://example.org/a", "http://example.org/a", "mailto:ann@example.org", "example.org/run.sh", "obsidian://open?vault=Notes", "sequelace://LaunchFavorite?name=x", "onepassword://view-item/?a=1", "vscode://vscode.git/clone?url=x", "vscode-remote://ssh-remote%2Bbox/srv/x", "cursor://vscode.git/clone?url=x", "logseq://graph/notes?page=x", "ssh://me@host", "x-man-page://1/ls", "x-apple.systempreferences:com.apple.Battery-Settings.extension", "shortcuts://", "shortcuts://create-shortcut", "shortcuts://open-shortcut?name=x", "shortcuts://gallery", "tel:123", "sms:123", "facetime:1"] { assert opens_for(page) is .Open(_) }
+    for link in ["javascript:alert(1)", "JavaScript:alert(1)", "data:text/html,<script>alert(1)</script>", "file:///etc/passwd", "FILE:/me/a", "shortcuts://run-shortcut?name=x", "Shortcuts://Run-Shortcut?name=x", "shortcuts://x-callback-url/run-shortcut?name=x", "shortcuts:run-shortcut?name=x", "shortcuts:///run-shortcut?name=x", "shortcuts://%72un-shortcut?name=x", "shortcuts://a@run-shortcut?name=x", "workflow://run-workflow?name=x", "shortcuts-production://run-shortcut?name=x", "vbscript:x"] { assert opens_for(link) is .None }
+}
+
+test "names say what they are: nothing turns them round or hides in them" {
+    let e = read_extension("a", "name In\u{202E}voice\nabout a\u{2066}b\u{7}c\nneeds internet a\u{202E}.example\ncommand a \u{202D}A\n") ?? Extension { id: "", name: "" }
+    assert e.name == "Invoice" && e.about == "abc" && e.needs == ["internet a.example"] && e.commands[0].name == "A"
+    let t = read_told("row oak\u{202E}gnp.exe\nnote \u{2067}x\u{1B}[1m\ncopy a\u{202E}b\nlabel \u{202E}Copy\n")
+    assert t.rows[0].title == "oakgnp.exe" && t.rows[0].note == "x[1m" && t.rows[0].acts[0].value == "a\u{202E}b" && t.rows[0].acts[0].label == "Copy"
+    // Joined emoji and marks of right-to-left words stay.
+    assert one_line("👩\u{200D}🌾 \u{200F}א", 20u64) == "👩\u{200D}🌾 \u{200F}א"
+}
+
+test "a secret that an extension copies stays out of the history" {
+    let s = with_trees()
+    s.prefs.clipboard = true
+    s.extending.told = read_told("row Oak\ncopy-secret acorn 42\nlabel Copy Password\ncopy oak\n")
+    assert s.extending.told.rows[0].acts[0].hidden && s.extending.told.rows[0].acts[0].label == "Copy Password"
+    remember_copy(mut s, "acorn 42")
+    assert s.clipboard.len() == 0u64
+    remember_copy(mut s, "oak")
+    assert s.clipboard.len() == 1u64
+    s.extending.told = Told {}
+    finish_errand(mut s, read_told("copy-secret birch 7\nsay Copied\n"), 0u64)
+    remember_copy(mut s, "birch 7")
+    assert s.clipboard.len() == 1u64 && is_hidden(s, "birch 7") && !is_hidden(s, "")
+}
+
+test "a command that lacks a letter of what is typed is passed over, and one with other letters is not" {
+    assert letters_in("Zoo 9") == letters_in("9 zoo!")
+    assert (letters_in("Trees of the world") & letters_in("tow")) == letters_in("tow")
+    assert (letters_in("Trees") & letters_in("trex")) != letters_in("trex")
+    assert letters_in("Wörter") == ALL_LETTERS
+}
+
+test "of thousands of commands the best are shown, and what is used is always listed" {
+    let s = State {}
+    for i in 0..700 { if read_extension("e$i", "name Tree $i\ncommand a Grow Tree $i\ncommand b Water $i\n") is .Some(e) { s.extensions.push(e) } }
+    s.query = "grow tree 699"
+    rebuild(mut s)
+    assert s.results[0].title == "Grow Tree 699"
+    s.query = "tree"
+    rebuild(mut s)
+    assert s.results.len() > 50u64 && s.results.len() < 200u64
+    s.query = ""
+    s.favorites.push("ext:e699/b")
+    rebuild(mut s)
+    assert s.results.any(|r| r.title == "Water 699")
+    assert find_target(s, "ext:e698/a") is .Some(_)
+}
+
+test "a folder that is no extension is named with what it lacks, and a mark of a Windows editor does no harm" {
+    provide { Native, std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let all = "${tester()}/extensions"
+        for name in ["bare", "idle", "marked", "My Trees"] { std.sys.Fs.make_dir_all("$all/$name")? }
+        for name in ["idle", "marked", "My Trees"] { std.sys.write_text("$all/$name/about.txt", if name == "marked" { "\u{FEFF}$ABOUT" } else { ABOUT })? }
+        for name in ["marked", "My Trees"] { std.sys.write_text("$all/$name/recipe.txt", "[find]\n")? }
+        let s = State {}
+        s.reading = begin_reading()
+        read_all(mut s)
+        for said in ["The extension “bare” lacks “about.txt” in extensions/bare", "The extension “idle” lacks “run / recipe.txt” in extensions/idle", "The folder “My Trees” can only have a-z, 0-9 and - in its name"] { assert s.problems.contains(said) }
+        assert s.problems.len() == 3u64 && s.extensions.len() == 1u64 && s.extensions[0].id == "marked"
+    }
+}

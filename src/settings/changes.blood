@@ -1,0 +1,303 @@
+/// One way for every change of a setting, whether it was clicked, taken back or typed into settings.txt: the lines of that
+/// file are what counts, and what has to follow a change follows here.
+namespace bloodcast
+
+/// What can be taken back: the settings that changed, as they were and as they were made, and the page they were changed on.
+pub struct PastChange {
+    page: Page
+    was: Vec<(str, str)>
+    made: Vec<(str, str)>
+}
+
+/// Changes on their way into settings.txt.
+pub struct Saving {
+    /// Those that could not be written. They go along with the next change.
+    left: Vec<(str, str)> = []
+    /// The same for shortcuts and aliases.
+    keys: Vec<BindingEdit> = []
+    /// They wait until someone else is done writing the file, see `is_whole`.
+    later: bool = false
+    /// When Bloodcast wrote it last.
+    at: i64 = 0
+    /// When timers and habits that could not be written are tried again, or 0.
+    again: i64 = 0
+    /// When settings and shortcuts that could not be written were tried last, or 0.
+    retry: i64 = 0
+    /// What the notice says of that.
+    said: str = ""
+}
+
+priv const MOST_STEPS: u64 = 50
+
+/// So long nobody may have touched settings.txt before it is taken for whole. Who writes it in place empties it first.
+const QUIET_NS: i64 = 500000000
+const SAVE_AGAIN_S: i64 = 30
+
+/// Each setting that has a control, as its line in the settings file. The shortcut has a way of its own, since the system can
+/// refuse it.
+fn settings_lines(p: Prefs) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = [(w.name(), if p.is_on(w) { "on" } else { "off" }) for w in SWITCHES]
+    out.push(("clipboard_hours", "${p.clip_hours}"))
+    out.push(("clipboard_keep", p.keep_copies.clone()))
+    out.push(("clipboard_skip", std.text.join(p.skip, ", ")))
+    out.push(("files_in", p.files_in.clone()))
+    out.push(("files_by", files_by(p)))
+    out.push(("files_skip", std.text.join(p.leave_out, ":")))
+    out.push(("input_source", p.input_source.clone()))
+    out.push(("web", p.web.clone()))
+    out.push(("glass", "${p.glass}"))
+    out.push(("appearance", p.appearance.clone()))
+    out.push(("language", p.language.clone()))
+    out.push(("search_bar", p.bar.clone()))
+    out.push(("bubbles", std.text.join([drop_name(m) for m in p.bubbles], ", ")))
+    out
+}
+
+/// `all`, with the lines in `new` in place of those of the same name.
+priv fn with_lines(all: Vec<(str, str)>, new: Vec<(str, str)>) -> Vec<(str, str)> {
+    [if new.find_index(|n| n.0 == l.0) is .Some(i) { (l.0.clone(), new[i].1.clone()) } else { (l.0.clone(), l.1.clone()) } for l in all]
+}
+
+/// Set some settings, and do all that comes with it. Those that stay as they are are not written.
+fn put_lines(mut s: State, new: Vec<(str, str)>) {
+    let old = settings_lines(s.prefs)
+    let was = s.prefs.clone()
+    let text = ""
+    for l in with_lines(old, new) { text.push("${l.0} = ${l.1}\n") }
+    let bad: Vec<str> = []
+    let p = parse_prefs(text, mut bad)
+    // What the file could not say is not written to it.
+    if bad.len() > 0u64 { return }
+    let now = settings_lines(p)
+    p.hotkey = was.hotkey.clone()
+    p.moved = was.moved
+    p.skin_tone = was.skin_tone
+    p.setup = was.setup
+    p.opening = was.opening.clone()
+    p.trial = was.trial.clone()
+    p.doubt = was.doubt && p.keep_copies == was.keep_copies
+    let any = false
+    for i in 0..old.len() {
+        if old[i].1 == now[i].1 { continue }
+        any = true
+        s.changed.push((now[i].0.clone(), now[i].1.clone()))
+    }
+    if !any { return }
+    s.prefs = p
+    // Off means gone, not just unseen.
+    drop_unwanted(mut s)
+    if s.prefs.clip_hours != was.clip_hours { drop_expired(mut s.clipboard, s.now, s.prefs.clip_hours) }
+    if s.prefs.updates != was.updates { s.news.ask_at = 0 }
+    if s.prefs.currency != was.currency { switch_rates(mut s) }
+    if s.prefs.calendar && !was.calendar { s.pane.want_calendar = true }
+    if s.prefs.language != was.language { s.want_tongue = true }
+    if s.prefs.bar != was.bar { s.unfolded = false }
+    rebuild(mut s)
+}
+
+fn put_line(mut s: State, name: str, value: str) { put_lines(mut s, [(name.clone(), value.clone())]) }
+
+/// Add `name` to those that a setting has already, with `sign` between them.
+fn put_name(mut s: State, setting: str, names: Vec<str>, name: str, sign: str) {
+    if name.len() == 0u64 || names.contains(name) { return }
+    put_line(mut s, setting, if names.len() == 0u64 { name.clone() } else { "${std.text.join(names, sign)}$sign$name" })
+}
+
+fn put_folder(mut s: State, name: str) {
+    if name.len() == 0u64 { pane_note(mut s, "This folder can’t be left out", true) } else { put_name(mut s, "files_skip", s.prefs.leave_out.clone(), name, ":") }
+}
+
+/// Put a view beside the bar, after those that are there, or take it away. The last one stays.
+fn put_bubble(mut s: State, name: str) {
+    let names = [drop_name(m) for m in s.prefs.bubbles]
+    if !names.contains(name) { names.push(name.clone()) } else if names.len() > 1u64 { names.retain(|n| n != name) }
+    put_line(mut s, "bubbles", std.text.join(names, ", "))
+}
+
+/// Those of `was` that are something else now.
+priv fn changed_since(s: State, was: Vec<(str, str)>) -> Vec<(str, str)> {
+    let now = settings_lines(s.prefs)
+    [(l.0.clone(), l.1.clone()) for l in was if now.any(|n| n.0 == l.0 && n.1 != l.1)]
+}
+
+/// Remember how it was before a change, once there was one.
+fn note_step(mut s: State, page: Page, all: Vec<(str, str)>) {
+    let was = changed_since(s, all)
+    if was.len() == 0u64 { return }
+    let made = [(l.0.clone(), l.1.clone()) for l in settings_lines(s.prefs) if was.any(|w| w.0 == l.0)]
+    s.pane.undone.clear()
+    let n = s.pane.done.len()
+    // A slider changes with every point it is moved, and goes back at once.
+    if n > 0u64 && was.len() == 1u64 && was[0].0 == "glass" && s.pane.done[n - 1u64].made == was {
+        s.pane.done[n - 1u64].made = made
+        return
+    }
+    if n == MOST_STEPS { s.pane.done = [d.clone() for d in s.pane.done[1u64..]] }
+    s.pane.done.push(PastChange { page, was, made })
+}
+
+/// What can't be taken back ends what can: Cmd+Z never reaches past it to an older change.
+fn end_steps(mut s: State) {
+    s.pane.done.clear()
+    s.pane.undone.clear()
+}
+
+/// Take the last change back, or with `again` the last thing that was taken back. It shows the page that it is on. What was
+/// changed in the file since then stays as it is there.
+fn undo_change(mut s: State, again: bool) {
+    loop {
+        let last = if again { try s.pane.undone.pop() } else { try s.pane.done.pop() }
+        let .Ok(step) = last else { return }
+        let now = settings_lines(s.prefs)
+        let made = [(m.0.clone(), m.1.clone()) for m in step.made if now.any(|n| n.0 == m.0 && n.1 == m.1)]
+        if made.len() == 0u64 { continue }
+        let was = [(w.0.clone(), w.1.clone()) for w in step.was if made.any(|m| m.0 == w.0)]
+        s.pane.find = ""
+        for w in [Switch.Clipboard, Switch.Images] {
+            if pins_lost(s, w) is .Some(what) && was.any(|l| l.0 == w.name() && l.1 == "off") {
+                if again { s.pane.undone.push(step) } else { s.pane.done.push(step) }
+                if !(s.pane.page is .Clipboard) { turn_to(mut s, .Clipboard) }
+                s.pane.sure = .Some(what)
+                return
+            }
+        }
+        if was.find_index(|l| l.0 == "clipboard_skip") is .Some(i) {
+            let pending = names_of(was[i].1).find(|n| !s.prefs.skip.contains(n) && pinned_from(s, n) > 0u64) ?? ""
+            if pending.len() > 0u64 {
+                if again { s.pane.undone.push(step) } else { s.pane.done.push(step) }
+                if !(s.pane.page is .Clipboard) { turn_to(mut s, .Clipboard) }
+                s.pane.sure = .Some(.DropSkipped)
+                s.pane.sure_app = pending
+                return
+            }
+        }
+        if step.page != s.pane.page { turn_to(mut s, step.page) }
+        let back = PastChange { page: step.page, was: made, made: [(w.0.clone(), w.1.clone()) for w in was] }
+        if again { s.pane.done.push(back) } else { s.pane.undone.push(back) }
+        put_lines(mut s, was)
+        return
+    }
+}
+
+/// How Bloodcast comes, but for what is about the user and not about Bloodcast: the language, the keyboard, which copies are
+/// kept and for how long, and the folders that are left out.
+priv fn first_lines(s: State) -> Vec<(str, str)> {
+    let out = settings_lines(Prefs {})
+    out.retain(|l| !["language", "input_source", "clipboard_skip", "clipboard_keep", "clipboard_hours", "files_skip"].to_vec().contains(l.0))
+    out
+}
+
+fn is_as_it_came(s: State) -> bool { with_lines(settings_lines(s.prefs), first_lines(s)) == settings_lines(s.prefs) }
+
+fn restore_defaults(mut s: State) { put_lines(mut s, first_lines(s)) }
+
+/// What to say when something could not be written into `folder`: why, when the system tells it, or else `otherwise`.
+pub fn unsaved(home: str, folder: str, otherwise: str) -> str needs { std.sys.Fs } {
+    let shown = in_home(folder, home)
+    match refusal_in(folder) {
+        .Some(.Denied) | .Some(.Other { code: 30 }) => "Bloodcast may not write to $shown"
+        .Some(.NotFound) => "$shown is not there any more"
+        .Some(.Other { code: 28 | 69 | 122 }) => "The disk is full, so nothing was saved"
+        _ => otherwise.clone()
+    }
+}
+
+priv fn save_problem(mut s: State, text: str) {
+    pane_note(mut s, text, true)
+    if !s.pane.open {
+        complain(mut s, text)
+        s.notice = text.clone()
+        s.saving.said = text.clone()
+    }
+    s.dirty = true
+}
+
+/// Save what the settings window changed, and what could not be saved before.
+fn save_changes(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    for c in s.changed { s.saving.left.push(c.clone()) }
+    s.changed.clear()
+    let any = !s.sandbox && s.saving.left.len() > 0u64
+    s.saving.later = any && !is_whole(s, written_at())
+    let ok = !any || s.saving.later || save_settings(s.saving.left)
+    if ok && !s.saving.later {
+        if any { s.saving.at = written_at() }
+        s.saving.left.clear()
+    }
+    if !ok { save_problem(mut s, unsaved(s.home, config_dir(), "Could not write settings.txt. Check that file in ${own_folder(s)}")) }
+    if !s.sandbox { for e in s.binding_edits { s.saving.keys.push(e.clone()) } }
+    s.binding_edits.clear()
+    if s.saving.keys.len() > 0u64 {
+        if save_bindings(s.saving.keys) { s.saving.keys.clear() } else { save_problem(mut s, unsaved(s.home, config_dir(), "Could not write bindings.tsv. Check that file in ${own_folder(s)}")) }
+    }
+    let failed = s.saving.left.len() > 0u64 || s.saving.keys.len() > 0u64
+    if !failed && s.saving.said.len() > 0u64 {
+        if s.notice == s.saving.said { s.notice = "" }
+        s.saving.said = ""
+    }
+    s.saving.retry = if failed && !s.saving.later { wall_seconds() } else { 0 }
+}
+
+/// Write timers, habits, favorites and what is hidden, if they changed. What can't be written is tried again every half a minute, and
+/// told once: on the palette, or the next time it opens.
+fn save_kinds(mut s: State, now: i64) needs { std.sys.Fs, std.sys.Env } {
+    if (!s.habits_dirty && !s.timers_dirty) || (now < s.saving.again && s.saving.again - now <= SAVE_AGAIN_S) { return }
+    if s.habits_dirty && !s.sandbox {
+        take_lists(mut s)
+        s.habits_dirty = !(save_habits(s.habits, s.favorites) && save_hidden(s.hidden))
+        if !s.habits_dirty { note_lists(mut s) }
+    } else { s.habits_dirty = false }
+    s.timers_dirty = s.timers_dirty && !s.sandbox && !save_timers(s)
+    if !s.habits_dirty && !s.timers_dirty {
+        s.saving.again = 0
+        return
+    }
+    if s.saving.again == 0 {
+        s.notice = unsaved(s.home, config_dir(), "Could not save to ${own_folder(s)}")
+        complain(mut s, s.notice)
+    }
+    s.saving.again = now + SAVE_AGAIN_S
+}
+
+/// The same before Bloodcast quits, when there is no later.
+fn save_at_last(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    save_uses(mut s)
+    s.saving.again = 0
+    save_kinds(mut s, 0)
+    save_changes(mut s)
+    if !s.saving.later { return }
+    std.sys.Clock.sleep(std.time.Duration { ns: QUIET_NS })
+    save_changes(mut s)
+}
+
+/// While Settings is open, settings.txt can be edited beside it. What it says then counts at once, as after Cmd+R, but not
+/// over a change that could not be saved yet.
+fn follow_file_by_hand(mut s: State) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if !s.pane.open || s.pane.recording || s.need_reload || s.changed.len() > 0u64 || s.saving.left.len() > 0u64 { return }
+    let at = written_at()
+    if at == s.pane.file_at || !is_whole(s, at) { return }
+    s.pane.file_at = at
+    if says_otherwise(s, load_own("settings.txt")) { s.need_reload = true }
+}
+
+/// When settings.txt was last written, or 0 when there is none.
+fn written_at() -> i64 needs { std.sys.Fs, std.sys.Env } {
+    let .Ok(stat) = try std.sys.Fs.stat(own_path("settings.txt")) else { return 0 }
+    stat.modified.ns
+}
+
+/// Whether settings.txt, last written `at`, can be read and written over. While someone else writes it, only half may be there.
+fn is_whole(s: State, at: i64) -> bool needs { std.sys.Clock } {
+    let age = std.sys.Clock.wall().ns - at
+    at == s.saving.at || age < 0 || age >= QUIET_NS
+}
+
+/// Whether the file says something else than what counts now. What Bloodcast wrote itself does not.
+priv fn says_otherwise(s: State, now: Loaded) -> bool {
+    let .Ready(text) = now else { return false }
+    let bad: Vec<str> = []
+    let p = parse_prefs(text, mut bad)
+    if s.tongue.all.len() > 0u64 { p.language = known_language(p.language, [a.0.clone() for a in s.tongue.all], mut bad) }
+    if p.doubt { p.keep_copies = s.prefs.keep_copies.clone() }
+    let known: Vec<str> = [b.clone() for b in s.problems if b.starts_with("settings.txt: ")]
+    p.hotkey != s.prefs.hotkey || settings_lines(p) != settings_lines(s.prefs) || bad != known
+}

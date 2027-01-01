@@ -1,0 +1,15 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodcast
+/build/
+/dist/
+.DS_Store
+.freebuff/
+/bloodcast-intel
+__pycache__/

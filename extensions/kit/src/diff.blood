@@ -1,0 +1,126 @@
+/// What changed between two texts, line by line or word by word: `kit.changes(kit.lines_of(old), kit.lines_of(new))`.
+namespace kit
+
+@derive(Copy, Eq)
+pub enum Way { Same, Gone, New }
+
+/// One piece, and whether both have it.
+@derive(Eq)
+pub struct Change { pub way: Way, pub text: str }
+
+/// More work than this is not done: what is left counts as changed altogether.
+priv const MOST_CHANGES: u64 = 3000
+
+pub fn lines_of(text: str) -> Vec<str> { if text.len() == 0u64 { [] } else { text.replace("\r\n", "\n").split("\n") } }
+
+/// Words and the signs and spaces between them, each on its own. All of them together are the text again.
+pub fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    for c in text.chars() {
+        let one = ""
+        std.text.push_scalar(mut one, c)
+        // What is no sign of ASCII belongs to a word, in Chinese each letter is one.
+        let alone = c < 128u32 && !std.text.is_ascii_alnum(c.to_u8()) && c != 95u32 || c >= 12288u32
+        if !alone {
+            word.push(one)
+            continue
+        }
+        if word.len() > 0u64 { out.push(word.clone()) }
+        word = ""
+        out.push(one)
+    }
+    if word.len() > 0u64 { out.push(word) }
+    out
+}
+
+/// The shortest way from `old` to `new`. What is gone stands before what is new in its place.
+pub fn changes(old: Vec<str>, new: Vec<str>) -> Vec<Change> {
+    let head: u64 = 0
+    while head < old.len() && head < new.len() && old[head] == new[head] { head += 1u64 }
+    let tail: u64 = 0
+    while tail < old.len() - head && tail < new.len() - head && old[old.len() - 1u64 - tail] == new[new.len() - 1u64 - tail] { tail += 1u64 }
+    let out: Vec<Change> = [Change { way: .Same, text: t.clone() } for t in old.slice(0u64, head)]
+    let a = old.slice(head, old.len() - tail)
+    let b = new.slice(head, new.len() - tail)
+    let kept = shared(a, b)
+    let (i, j): (u64, u64) = (0, 0)
+    for (x, y) in kept {
+        while i < x { out.push(Change { way: .Gone, text: a[i].clone() }); i += 1u64 }
+        while j < y { out.push(Change { way: .New, text: b[j].clone() }); j += 1u64 }
+        out.push(Change { way: .Same, text: a[i].clone() })
+        i += 1u64
+        j += 1u64
+    }
+    while i < a.len() { out.push(Change { way: .Gone, text: a[i].clone() }); i += 1u64 }
+    while j < b.len() { out.push(Change { way: .New, text: b[j].clone() }); j += 1u64 }
+    for t in old.slice(old.len() - tail, old.len()) { out.push(Change { way: .Same, text: t.clone() }) }
+    out
+}
+
+/// The places in `a` and `b` that stay, by the way of Myers: how far one comes on each diagonal with so many changes.
+priv fn shared(a: Vec<str>, b: Vec<str>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if a.len() == 0u64 || b.len() == 0u64 { return out }
+    let (n, m) = (a.len().to_i64(), b.len().to_i64())
+    let most = std.num.min((n + m).to_u64(), MOST_CHANGES).to_i64()
+    let wide = (most * 2 + 3).to_u64()
+    let far = Vec.filled<i64>(wide, 0)
+    let past: Vec<Vec<i64>> = []
+    let mid = most + 1
+    let found: i64 = -1
+    for d in 0..=most {
+        past.push(far.slice((mid - d).to_u64() - 1u64, (mid + d).to_u64() + 2u64))
+        let k = 0 - d
+        while k <= d {
+            let at = (mid + k).to_u64()
+            let x = if k == 0 - d || (k != d && far[at - 1u64] < far[at + 1u64]) { far[at + 1u64] } else { far[at - 1u64] + 1 }
+            while x < n && x - k < m && x - k >= 0 && a[x.to_u64()] == b[(x - k).to_u64()] { x += 1 }
+            far[at] = x
+            if x >= n && x - k >= m { found = d }
+            k += 2
+        }
+        if found >= 0 { break }
+    }
+    if found < 0 { return out }
+    // And back along the way that got there.
+    let (x, y) = (n, m)
+    let d = found
+    while d >= 0 {
+        // What stood there before this round, from the diagonal -d - 1 on.
+        let was = past[d.to_u64()].clone()
+        let k = x - y
+        let (under, over) = ((k + d).to_u64(), (k + d + 2).to_u64())
+        let down = k == 0 - d || (k != d && was[under] < was[over])
+        let from = if down { was[over] } else { was[under] }
+        let before = if d == 0 { 0 } else { from }
+        let start = if d == 0 { 0 } else if down { before } else { before + 1 }
+        while x > start {
+            x -= 1
+            y -= 1
+            out.push((x.to_u64(), y.to_u64()))
+        }
+        if d > 0 { if down { y -= 1 } else { x -= 1 } }
+        d -= 1
+    }
+    out.reverse()
+    out
+}
+
+/// The changes as a page shows them: `+` and `-` in front, and of what stays only `around` lines beside each change.
+pub fn as_patch(all: Vec<Change>, around: u64) -> str {
+    let near = Vec.filled<bool>(all.len(), false)
+    for i in 0u64..all.len() {
+        if all[i].way is .Same { continue }
+        for k in std.num.max(i, around) - around..std.num.min(all.len(), i + around + 1u64) { near[k] = true }
+    }
+    let out: Vec<str> = []
+    let left = false
+    for i in 0u64..all.len() {
+        if !near[i] { left = true; continue }
+        if left && out.len() > 0u64 { out.push("…") }
+        left = false
+        out.push("${match all[i].way { .Same => "  ", .Gone => "- ", .New => "+ " }}${all[i].text}")
+    }
+    std.text.join(out, "\n")
+}

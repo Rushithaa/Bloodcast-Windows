@@ -1,0 +1,367 @@
+/// The rows of the search and what lies in them: the light under the selected one, tiles, icons and words.
+namespace bloodcast
+
+/// What every row is drawn with, made once for all of them.
+struct RowPaint {
+    k: Inks
+    title_font: ui.Font
+    title_sel: ui.StyleId
+    title: ui.StyleId
+    quiet_font: ui.Font
+    section_font: ui.Font
+    section: ui.StyleId
+    row_sel: ui.StyleId
+    row: ui.StyleId
+    dot: ui.StyleId
+    glide: ui.StyleId
+    tile: ui.StyleId
+    tile_sel: ui.StyleId
+    tile_glide: ui.StyleId
+    unseen: ui.StyleId
+    actions: ui.StyleId
+    more_face: ui.StyleId
+    dots: ui.StyleId
+    command: ui.StyleId
+    cap: ui.StyleId
+    cap_letters: ui.StyleId
+    sum_font: ui.Font
+    sum: ui.StyleId
+    answer_font: ui.Font
+    answer: ui.StyleId
+    printed_font: ui.Font
+    printed_sel: ui.StyleId
+    printed: ui.StyleId
+    /// Whether a menu is open. It says it all, so the rows step back.
+    menu: bool
+    faded: f32
+    /// How wide each part of the notes is, or none where they are not below each other.
+    columns: Vec<f32>
+}
+
+/// `open` is how far the panel is open, and `grown` how far the menu has grown out of its button.
+priv fn row_paint(mut v: ui.View<Msg>, s: State, k: Inks, menu: bool, grown: f32, open: f32) -> RowPaint {
+    // Behind an open menu everything but the row it is about steps back.
+    let faded: f32 = if menu { 0.45 } else { 1.0 }
+    let title_font = ui.Font.sized(13.0, TYPE_TITLE)
+    let quiet_font = ui.Font.sized(12.0, TYPE_NOTE)
+    let section_font = ui.Font.sized(11.0, TYPE_LABEL)
+    let row = ui.Style { pressed_bg: .Some(press_ink(k.base)), radius: 10.0, corners: .Squircle, clip_children: true }
+    let more_lit = v.is_hovered(selected_more_id(s))
+    let more_in = face_shown(s, menu || grown > 0.01, grown, open)
+    let sum_font = ui.Font.sized(12.0, TYPE_NOTE)
+    let answer_font = ui.Font.sized(28.0, TYPE_LARGE)
+    let printed_font = ui.Font.sized(12.0, ui.FACE_MONO)
+    let linux = s.os is .Linux
+    RowPaint {
+        columns: note_columns(mut v, s, quiet_font)
+        k: k.clone()
+        menu: menu
+        faded: faded
+        title_font: title_font
+        title_sel: v.style(ui.Style { font: title_font, color: .Some(k.ink) })
+        title: v.style(ui.Style { font: title_font, color: .Some(k.title) })
+        quiet_font: quiet_font
+        section_font: section_font
+        section: v.style(ui.Style { font: section_font, color: .Some(k.quiet), opacity: faded })
+        // It does not cut its children to its corners, or a click in one would miss the button and open the row.
+        row_sel: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pad: ui.Insets { left: ROW_PAD }, clip_children: false, ..row })
+        // The selection follows the pointer, so no other row needs a light of its own under it.
+        row: v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pad: ui.Insets { left: ROW_PAD, right: ROW_PAD }, opacity: faded, ..row })
+        dot: v.style(ui.Style { bg: .Some(ink_of(k.base, 0.45, 0.55)), radius: 1.5 })
+        // The shape of the icon in it, and as far from it on every side.
+        glide: v.style(ui.Style { bg: .Some(wash(k.base, 0.034, 0.065)), radius: ROW_RADIUS, corners: .Squircle })
+        tile: v.style(tile_face(s, faded))
+        tile_sel: v.style(tile_face(s, 1.0))
+        tile_glide: v.style(ui.Style { bg: .Some(wash(k.base, 0.050, 0.08)), radius: s.mode.grid().round, corners: .Squircle })
+        unseen: v.style(unseen_face())
+        actions: v.style(ui.Style { pressed_bg: .Some(press_ink(k.base)), bg: .Some(ui.Color.clear()), inherit_hover: true, corners: .Circle, overlay: s.native_glass || linux, blocks_input: false })
+        more_face: v.style(if linux { ui.Style { opacity: more_in, ..glass_style(GLASS_REGULAR, MORE_D / 2.0, if more_lit { 0.08 } else { 0.0 }) } } else { ui.Style { bg: .Some(if s.native_glass { if more_lit { ink_of(k.base, 0.020 * more_in, 0.07 * more_in) } else { ui.Color.clear() } } else if more_lit { wash(k.base, 0.110 * more_in, 0.13 * more_in) } else { wash(k.base, 0.045 * more_in, 0.07 * more_in) }), radius: MORE_D / 2.0, overlay: s.native_glass, blocks_input: false } })
+        // The dots are there again just before it is a button again.
+        dots: v.style(ui.Style { overlay: s.native_glass || linux, blocks_input: false, opacity: step_back(grown) * more_shown(s) * covered(open) })
+        command: v.style(ui.Style { font: quiet_font, color: .Some(k.soft), pad: ui.Insets { left: 4.0, top: NOTE_DROP } })
+        cap: v.style(ui.Style { bg: .Some(ink_of(k.base, 0.007, 0.06)), radius: CAP_D / 2.0 })
+        cap_letters: v.style(ui.Style { font: cap_font(), color: .Some(k.soft) })
+        sum_font: sum_font
+        sum: v.style(ui.Style { font: sum_font, color: .Some(k.soft) })
+        answer_font: answer_font
+        answer: v.style(ui.Style { font: answer_font, color: .Some(k.ink) })
+        printed_font: printed_font
+        printed_sel: v.style(ui.Style { font: printed_font, color: .Some(k.ink) })
+        printed: v.style(ui.Style { font: printed_font, color: .Some(k.title) })
+    }
+}
+
+/// The list, or the grid. Only the rows near what is seen are drawn.
+fn draw_rows(s: State, mut v: ui.View<Msg>, k: Inks, list_w: f32, menu: bool, grown: f32, open: f32) {
+    let p = row_paint(mut v, s, k, menu, grown, open)
+    v.scroll("results", ui.Box { w: .Fixed { pt: list_w }, h: .Fill, pad: ui.Insets.xy(EDGE, 0.0), gap: 0.0 }) { mut v =>
+        // Only rows near the viewport are declared; spacers stand in for the rest.
+        let span = drawn_rows(s)
+        let lit = draw_light(s, mut v, p)
+        let above: f32 = 0.0
+        let below: f32 = 0.0
+        let opened = false
+        for i in 0..s.results.len() {
+            let head = section_height(s, i)
+            let tall = item_height(s, i)
+            if i < span.0 {
+                above += head + tall
+                continue
+            }
+            if i >= span.1 {
+                below += head + tall
+                continue
+            }
+            if !opened {
+                v.spacer("above", .Fill, .Fixed { pt: above })
+                opened = true
+            }
+            let top = above
+            above += head + tall
+            if head > 0.0 {
+                v.row_ix(100000u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: head }, align: .End, pad: ui.Insets.xy(LABEL_PAD, 6.0) }) { mut v =>
+                    v.text("label", fit(mut v, said_section(s, s.results[i]), p.section_font, list_w - 60.0), p.section)
+                    v.describe_heading()
+                }
+            }
+            if is_grid(s) {
+                if s.results[i].col > 0u64 { continue }
+                if s.mode is .Emoji { draw_emoji_line(s, mut v, i, p.faded) } else if s.mode is .Screenshots | .Extension { draw_tiles(s, mut v, p, i) } else { draw_app_line(s, mut v, i, p.faded) }
+            } else { draw_row(s, mut v, p, i, list_w - TITLE_X - EDGE, note_shown(lit, top + head + (tall - ROW_GAP) / 2.0)) }
+            v.spacer("gap_$i", .Fill, .Fixed { pt: ROW_GAP })
+        }
+        // Room to scroll the last row clear of the footer.
+        v.spacer("below", .Fill, .Fixed { pt: below + foot_h(s) })
+    }
+}
+
+/// One highlight under the rows, with the button on it. It takes no room and no clicks. Returns where its middle is.
+priv fn draw_light(s: State, mut v: ui.View<Msg>, p: RowPaint) -> f32 {
+    let sel_word = if s.mode.has_preview() || p.menu || number_keys(s, s.sel).len() > 0u64 { "" } else if s.results.get_view(s.sel) is .Some(it) { row_word(mut v, s, it, true, p.quiet_font) } else { "" }
+    let sel_h = cell_height(s, s.sel) - ROW_GAP
+    let sel_y = v.spring("glide_${s.shows}_${s.rows}", item_top(s, s.sel) + section_height(s, s.sel), ui.motion.LEAD)
+    v.col("glide", ui.Box { w: .Fill, h: .Fixed { pt: 0.0 }, pad: ui.Insets.xy(if is_grid(s) { 0.0 } else { ROW_PAD - LIGHT_ROOM }, 0.0) }) { mut v =>
+        v.spacer("drop", .Fill, .Fixed { pt: sel_y })
+        if is_grid(s) {
+            let g = s.mode.grid()
+            let sel_x = v.spring("slide_${s.shows}_${s.rows}", tile_x(g, s.results[s.sel].col) - EDGE, ui.motion.LEAD)
+            v.row("line", ui.Box { w: .Fill, h: .Fixed { pt: sel_h } }) { mut v =>
+                v.spacer("left", .Fixed { pt: sel_x }, .Fixed { pt: 1.0 })
+                v.col("light", ui.Box { w: .Fixed { pt: g.w }, h: .Fill, justify: .End, style: p.tile_glide }) { mut v =>
+                    if s.mode is .Screenshots | .Extension {
+                        v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: TILE_FOOT_H }, align: .Center }) { mut v =>
+                            v.space()
+                            more_button(mut v, s, p.more_face, p.dots, TILE_PAD)
+                        }
+                    }
+                }
+            }
+        } else { v.row("light", ui.Box { w: .Fill, h: .Fixed { pt: sel_h }, align: .Center, style: p.glide }) { mut v =>
+            v.space()
+            // What Return does and the button are one thing, and move as one.
+            if s.results.get_view(s.sel) is .Some(it) { if !p.menu && is_arriving(s, it) { draw_arriving(mut v, s, it, p.k.title) } }
+            if sel_word.len() > 0u64 { v.text("word", sel_word, v.style(ui.Style { fade_enter: s.market.arriving.fresh.len() > 0u64, ..note_style(s.results[s.sel], p.quiet_font, p.k.soft, 1.0) })) }
+            if s.market.review is .Some(_) || only_tells(s, s.results[s.sel]) { v.spacer("end", .Fixed { pt: LIGHT_ROOM }, .Fixed { pt: 1.0 }) } else { more_button(mut v, s, p.more_face, p.dots, LIGHT_ROOM) }
+        } }
+    }
+    sel_y + sel_h / 2.0
+}
+
+/// One line of tiles, from the one at `i`.
+priv fn draw_tiles(s: State, mut v: ui.View<Msg>, p: RowPaint, i: u64) {
+    v.row_ix(200000u64 + i, ui.Box { w: .Fill, h: .Fixed { pt: TILE_H - ROW_GAP }, gap: TILE_GAP, pad: ui.Insets { left: s.mode.grid().left - EDGE } }) { mut v =>
+        for k in i..i + TILES {
+            if k >= s.results.len() || (k > i && s.results[k].col == 0u64) { break }
+            let tile = s.results[k]
+            v.col_ix(k, ui.Box { w: .Fixed { pt: TILE_W }, h: .Fill, style: if k == s.sel { p.tile_sel } else { p.tile } }) { mut v =>
+                v.on_click(.Activate(k))
+                if k == s.sel { v.describe(ui.SELECTED, "") }
+                draw_tile_picture(mut v, s, tile, ui.StyleId.none())
+                v.row("foot", ui.Box { w: .Fill, h: .Fixed { pt: TILE_FOOT_H }, align: .Center, pad: ui.Insets { left: TILE_PAD } }) { mut v =>
+                    v.text("title", fit_name(mut v, tile.title, p.title_font, TILE_W - TILE_PAD - ROW_SPACE - TILE_MORE_W), if k == s.sel { p.title_sel } else { p.title })
+                    v.space()
+                    if k == s.sel { more_press(mut v, s, TILE_MORE_W, TILE_PAD, p.unseen, p.actions) }
+                }
+            }
+        }
+    }
+}
+
+/// One row. The words of it have `room`, from the start of the title to the end. The light carries a word
+/// and the button over the end of it, and `clear_of` is how much it leaves of what stands there.
+priv fn draw_row(s: State, mut v: ui.View<Msg>, p: RowPaint, i: u64, room: f32, clear_of: f32) {
+    let item = s.results[i]
+    let on = i == s.sel
+    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: item_height(s, i) - ROW_GAP }, align: .Center, gap: ROW_SPACE, style: if on { p.row_sel } else { p.row } }) { mut v =>
+        v.on_click(.Activate(i))
+        if on { v.describe(ui.SELECTED, "") }
+        draw_row_icon(s, mut v, p, item)
+        if s.mode.has_preview() {
+            // Every title leaves room for the button, or it would jump when that arrives.
+            draw_title(mut v, s, item, fit_title(mut v, s, item, p.title_font, room - KEY_ROOM - ROW_SPACE), p.title_font, on, p.title_sel, p.title, p.k.soft)
+            v.space()
+        } else { draw_row_words(s, mut v, p, item, i, room, if on { 1.0 } else { clear_of }) }
+        draw_number(s, mut v, p, i)
+        if on {
+            // The whole end of the row is the button, not only what looks like one.
+            more_press(mut v, s, MORE_W, ROW_PAD, p.unseen, p.actions)
+        }
+    }
+}
+
+/// The keys that run row `i`, in place of what else stands at its end. They are below each other, beside the button.
+priv fn draw_number(s: State, mut v: ui.View<Msg>, p: RowPaint, i: u64) {
+    let keys = number_keys(s, i)
+    if keys.len() == 0u64 { return }
+    keycaps(mut v, s.tongue.right, "number", keys, p.cap, p.cap_letters)
+    if i != s.sel { v.spacer("keep", .Fixed { pt: MORE_W - ROW_PAD }, .Fixed { pt: 1.0 }) }
+}
+
+/// The sign, the picture or the color at the start of a row.
+priv fn draw_row_icon(s: State, mut v: ui.View<Msg>, p: RowPaint, item: ResultItem) {
+    let color: Option<u32> = if item.kind is .Clipboard | .Extended { hex_color(item.title) } else if item.kind is .Calculator { color_in(item.title) } else { .None }
+    if item.kind is .Printed {
+        // Columns line up only at the edge, where the icons of others are.
+    } else if item.kind is .Meaning {
+        // Numbered, as in a dictionary.
+        v.col("icon", ui.Box { w: .Fixed { pt: ICON_W }, h: .Fill, align: .Start, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+            v.row("line", ui.Box { w: .Hug, h: .Fixed { pt: MEANING_LINE_H }, align: .Center }) { mut v => if item.source > 0u64 { v.text("number", "${item.source}", v.style(note_style(item, p.quiet_font, p.k.soft, 1.0))) } }
+        }
+    } else {
+        v.stack("icon", ui.Box { w: .Fixed { pt: ICON_W }, h: .Fill }) { mut v =>
+            v.col("face", ui.Box { w: .Fill, h: .Fill, align: .Start, justify: .Center }) { mut v =>
+                if color is .Some(rgb) {
+                    v.rect("ink", ui.Box { w: .Fixed { pt: ROW_PICTURE }, h: .Fixed { pt: ROW_PICTURE }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), border: .Some(ink_of(p.k.base, 0.10, 0.14)), border_w: 1.0, radius: 6.0 }) })
+                } else {
+                    icon(mut v, s, "ic", visible_art(s, item, false), ui.StyleId.none())
+                }
+            }
+            if item.running {
+                v.col("run", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .End, pad: ui.Insets.xy(0.0, 1.0) }) { mut v =>
+                    v.rect("dot", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fixed { pt: 3.0 }, style: p.dot })
+                }
+            }
+        }
+    }
+}
+
+/// The title of a row, what stands beside it, and the note and the keys at its end.
+priv fn draw_row_words(s: State, mut v: ui.View<Msg>, p: RowPaint, item: ResultItem, i: u64, room: f32, clear_of: f32) {
+    let on = i == s.sel
+    let word = row_word(mut v, s, item, on, p.quiet_font)
+    let caps: Vec<str> = if item.kind is .MenuItem { menu_item_keys(s, item) } else { keys_shown(s, item) }
+    let left = room - KEY_ROOM - std.num.max<f32>(row_end(mut v, s, item, word, on, p.quiet_font), columns_wide(p.columns)) - 16.0
+    for cap in caps { left -= cap_width(mut v, cap) + 3.0 }
+    if caps.len() > 0u64 && word.len() > 0u64 { left -= ROW_SPACE - 3.0 }
+    // The numbers may need more room than what they stand for.
+    let keys = number_keys(s, i)
+    if keys.len() > 0u64 { left = std.f32.min(left, room - KEY_ROOM - caps_room(mut v, keys) - 16.0) }
+    let alias = fit(mut v, alias_shown(s, item), cap_font(), ALIAS_ROOM)
+    if alias.len() > 0u64 { left -= cap_width(mut v, alias) + 8.0 }
+    let command = if item.kind is .Market { market_about(s, item) } else if item.kind is .MenuItem { menu_place(s, item) } else if row_line(s, item).len() > 0u64 { row_line(s, item) } else if on { if item.action is .OpenPage(_) { s.tongue.say(item.note) } else { shown_command(item) } } else { "" }
+    if item.kind is .Calculator {
+        v.col("sum", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("asked", fit(mut v, asked_line(one_line(s.query.trim(), 200u64), said_note(s, item)), p.sum_font, left), p.sum)
+            v.text("title", fit(mut v, said_title(s, item), p.answer_font, left), p.answer)
+        }
+    } else if item.kind is .Meaning {
+        let lines = meaning_lines(item.title)
+        v.col("meaning", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets.xy(0.0, 7.0) }) { mut v =>
+            for n in 0..lines.len() { v.row_ix(n, ui.Box { w: .Hug, h: .Fixed { pt: MEANING_LINE_H }, align: .Center }) { mut v => v.text("title", fit(mut v, lines[n], p.title_font, room - KEY_ROOM - ROW_SPACE), if on { p.title_sel } else { p.title }) } }
+        }
+    } else if item.kind is .Printed {
+        v.text("title", fit(mut v, item.title, p.printed_font, left + TITLE_X - INSET), if on { p.printed_sel } else { p.printed })
+    } else {
+        let title = fit_title(mut v, s, item, p.title_font, title_room(mut v, command, p.quiet_font, left))
+        draw_title(mut v, s, item, title, p.title_font, on, p.title_sel, p.title, p.k.soft)
+        if alias.len() > 0u64 { keycaps(mut v, s.tongue.right, "alias", [alias], p.cap, p.cap_letters) }
+        if command.len() > 0u64 { v.text("command", fit(mut v, command, p.quiet_font, left - v.measure_text(title, p.title_font) - 12.0), p.command) }
+    }
+    v.space()
+    if number_keys(s, i).len() > 0u64 { return }
+    if caps.len() > 0u64 && item.kind is .MenuItem {
+        // They end where the button of the selected row starts, on every row, so that they stay put
+        // when the highlight comes.
+        keycaps(mut v, s.tongue.right, "caps", caps, p.cap, p.cap_letters)
+        if !on { v.spacer("keep", .Fixed { pt: MORE_W - ROW_PAD }, .Fixed { pt: 1.0 }) }
+    }
+    let columns = !on && !p.menu && p.columns.len() > 0u64 && item.kind is .Extended && item.note.len() > 0u64
+    if columns {
+        let parts = note_parts(s, item)
+        let look = v.style(note_style(item, p.quiet_font, p.k.quiet, clear_of))
+        for c in 0..std.num.min(parts.len(), p.columns.len()) {
+            v.row_ix(c, ui.Box { w: .Fixed { pt: p.columns[c] + (if c > 0u64 { NOTE_GAP } else { 0.0 }) }, h: .Hug, justify: .End }) { mut v => v.text("part", parts[c], look) }
+        }
+    }
+    // An open menu says it all, so the row says nothing.
+    if caps.len() > 0u64 && !(item.kind is .MenuItem) && !p.menu {
+        let fading = clear_of < 1.0
+        keycaps(mut v, s.tongue.right, "caps", caps, if fading { v.style(ui.Style { bg: .Some(ink_of(p.k.base, 0.007, 0.06)), radius: CAP_D / 2.0, opacity: clear_of }) } else { p.cap }, if fading { v.style(ui.Style { font: cap_font(), color: .Some(p.k.soft), opacity: clear_of }) } else { p.cap_letters })
+    }
+    if !on && is_arriving(s, item) { draw_arriving(mut v, s, item, p.k.title) }
+    if word.len() > 0u64 && !p.menu && !columns {
+        // Room for the word of the highlight.
+        if on { v.spacer("word", .Fixed { pt: v.measure_text(word, p.quiet_font) }, .Fixed { pt: 1.0 }) } else {
+            v.text("note", word, v.style(note_style(item, p.quiet_font, p.k.quiet, clear_of)))
+        }
+    }
+}
+
+/// The sheet beside a list, about the selected `item`: its text or its picture, and what is known about it.
+fn draw_side(s: State, mut v: ui.View<Msg>, k: Inks, item: ResultItem) {
+    let quiet_font = ui.Font.sized(12.0, TYPE_NOTE)
+    let quiet_st = v.style(ui.Style { font: quiet_font, color: .Some(k.quiet) })
+    let quiet_soft_st = v.style(ui.Style { font: quiet_font, color: .Some(k.soft) })
+    let sheet_st = v.style(ui.Style { bg: .Some(wash(k.base, 0.018, 0.035)), radius: FLOAT_RADIUS, corners: .Squircle })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(13.0, TYPE_TEXT), color: .Some(k.title) })
+    let body_rtl_st = v.style(ui.Style { font: ui.Font.aligned(13.0, TYPE_TEXT, ui.TextAlign.Right), color: .Some(k.title) })
+    let menu_line_st = v.style(ui.Style { bg: .Some(ink_of(k.base, 0.020, 0.10)) })
+    v.col("side", ui.Box { w: .Fill, h: .Fixed { pt: LIST_H - foot_h(s) }, pad: ui.Insets { right: EDGE } }) { mut v =>
+        v.col_ix(item.source, ui.Box { w: .Fill, h: .Fill, style: sheet_st }) { mut v =>
+            let clip = item.kind is .Clipboard
+            let picture = clip && s.clipboard[item.source].image.id != 0u64
+            let file = selected_file(s).len() > 0u64
+            if file && s.look.words.len() > 0u64 && s.art.lacks(look_art(s, item)) {
+                v.scroll("start", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(ROW_PAD, ROW_PAD) }) { mut v =>
+                    v.text_box("words", head_of(s.look.words, PREVIEW_CHARS), .Fill, .Hug, words_style(mut v, s.look.words, 11.0, k.title))
+                }
+            } else if file || picture {
+                v.col("look", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.xy(ROW_PAD, ROW_PAD) }) { mut v =>
+                    // The file's icon stands in for a picture that is being made, or that there is none of.
+                    let drawn = s.art.find(look_art(s, item))
+                    if drawn == ui.ImageId.none() && file { icon(mut v, s, "large", large_art(item), ui.StyleId.none()) } else { icon(mut v, s, "picture", look_art(s, item), ui.StyleId.none()) }
+                }
+            } else {
+                // A copy can be long, and this is done for every frame.
+                let text = if clip && s.clipboard[item.source].files { std.text.join([file_name(p) for p in head_of(s.clipboard[item.source].text, PREVIEW_CHARS).lines()], "\n") } else if clip { head_of(s.clipboard[item.source].text, PREVIEW_CHARS) } else if s.mode is .Notes { note_preview(s, item) } else { head_of(s.snippets[item.source].body, PREVIEW_CHARS) }
+                v.scroll("text", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(ROW_PAD, ROW_PAD) }) { mut v =>
+                    if hex_color(text) is .Some(rgb) {
+                        v.rect("swatch", ui.Box { w: .Fill, h: .Fixed { pt: 56.0 }, style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(rgb, 1.0)), border: .Some(ink_of(k.base, 0.10, 0.14)), border_w: 1.0, radius: 10.0, corners: .Squircle }) })
+                        v.spacer("swatch_gap", .Fill, .Fixed { pt: 14.0 })
+                    }
+                    if is_rtl(text) { v.text_box("words", text, .Fill, .Hug, body_rtl_st) } else { v.text("words", text, body_st) }
+                }
+            }
+            v.col("facts", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: ROW_PAD, right: ROW_PAD, bottom: 10.0 } }) { mut v =>
+                let known = facts(s)
+                for i in 0..known.len() {
+                    v.rect("line_$i", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: menu_line_st })
+                    v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 25.0 }, align: .Center }) { mut v =>
+                        v.text("name", s.tongue.meant(known[i].0, "fact"), quiet_st)
+                        v.space()
+                        v.text("value", if known[i].0 == "Where" { fit_path(mut v, known[i].1, quiet_font, 290.0) } else { fit(mut v, if known[i].0 == "Changed" || known[i].0 == "Last opened" { if s.os is .Mac { known[i].1.clone() } else { s.tongue.moment(known[i].1) } } else if known[i].0 == "Size" { s.tongue.say(known[i].1) } else if known[i].0 == "From" || (file && known[i].0 != "Pinned" && known[i].0 != "Copied") { s.tongue.word(known[i].1) } else { s.tongue.say(known[i].1) }, quiet_font, 290.0) }, quiet_soft_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether result `i` opens a new section, and so has a header above it.
+pub fn starts_section(s: State, i: u64) -> bool {
+    i == 0u64 || s.results[i].section != s.results[i - 1u64].section
+}
+
+pub fn section_height(s: State, i: u64) -> f32 {
+    if !starts_section(s, i) { 0.0 } else if i == 0u64 { FIRST_SECTION_H } else { SECTION_H }
+}

@@ -1,0 +1,228 @@
+namespace bloodcast
+
+test "the action menu takes the keys while open" {
+    let s = fixture()
+    s.running = ["/Applications/Safari.app"]
+    update(mut s, .SetQuery("safari"))
+    assert s.results[0u64].running
+    update(mut s, .OpenActions)
+    assert s.menu.open && s.menu.title == "Safari"
+    let last = s.menu.items.len() - 1u64
+    assert s.menu.items[last].label == "Quit Safari" && s.menu.items[last - 2u64].label == "Hide Safari" && s.menu.items[last - 2u64].apart
+    update(mut s, .Move(-1))
+    assert s.menu.sel == last && s.sel == 0u64
+    update(mut s, .ActivateSelected)
+    assert action_tag(s.action) == "quit-app" && action_text(s.action) == "/Applications/Safari.app"
+    update(mut s, .OpenActions)
+    update(mut s, .Hide)
+    assert !s.menu.open && !s.want_hide && s.query == "safari"
+    update(mut s, .Hide)
+    update(mut s, .Hide)
+    assert s.want_hide
+}
+
+/// Choose the row called `label` in the menu of the selected result.
+priv fn choose_row_called(mut s: State, label: str) {
+    update(mut s, .OpenActions)
+    update(mut s, .Pick((s.menu.items.find_index(|m| m.label == label) ?? 99u64)))
+}
+
+test "a copy from a menu leaves the palette open, and nothing else does" {
+    let s = fixture()
+    update(mut s, .SetQuery("safari"))
+    choose_row_called(mut s, "Copy Path")
+    assert s.action is .Copy(_) && s.copied == "Path copied"
+    // Carried out, it would hide.
+    s.want_hide = true
+    let row = s.results.get_cloned(s.sel)
+    stay_copied(mut s, row, s.copied.clone())
+    assert !s.want_hide && s.status == "Path copied" && !s.status_bad && s.query == "safari" && s.results[s.sel].title == "Safari"
+    choose_row_called(mut s, s.os.show_label())
+    assert s.action is .Reveal(_) && s.copied == ""
+    choose_row_called(mut s, "Copy Path")
+    assert s.copied == "Path copied"
+    // Return on the row itself closes as ever.
+    update(mut s, .ActivateSelected)
+    assert s.copied == ""
+    assert copied_note("Copy") == "Copied" && copied_note("Copy All") == "Everything copied" && copied_note("snake_case") == "Copied" && copied_note("Copy Process ID") == "Process ID copied"
+}
+
+test "letters in the action menu pick an action and leave the search alone" {
+    let s = fixture()
+    update(mut s, .SetQuery("safari"))
+    update(mut s, .OpenActions)
+    // The field reports its whole text, with the new letter in it.
+    update(mut s, .SetQuery("safaric"))
+    update(mut s, .SetQuery("safario"))
+    assert s.menu.open && s.query == "safari" && s.menu.items[s.menu.sel].label == "Copy Path"
+    // No action starts like this: stay, and never search for it.
+    update(mut s, .SetQuery("safariz"))
+    assert s.menu.items[s.menu.sel].label == "Copy Path" && s.results[0u64].title == "Safari"
+    update(mut s, .ActivateSelected)
+    assert action_tag(s.action) == "copy" && action_text(s.action) == "/Applications/Safari.app"
+    // A new word starts over.
+    update(mut s, .OpenActions)
+    update(mut s, .SetQuery("safaric"))
+    update(mut s, .SetQuery("safarif"))
+    assert s.menu.items[s.menu.sel].label == "Show in Finder"
+}
+
+test "letters never answer a question" {
+    let s = fixture()
+    update(mut s, .SetQuery("restart"))
+    update(mut s, .ActivateSelected)
+    update(mut s, .SetQuery("restartr"))
+    assert s.menu.open && s.menu.items[s.menu.sel].label == "Cancel" && s.query == "restart"
+}
+
+test "an empty list offers no actions, and a message takes the place of the key hints, which only a view has" {
+    let s = fixture()
+    assert drawn(s).rect_of(footer_id().child("hints")) is .None
+    update(mut s, .SetMode(.Clipboard))
+    assert facts(s)[0].0 == "Kind" && drawn(s).rect_of(footer_id().child("hints")) is .Some(_)
+    say(mut s, "Deleted")
+    let w = drawn(s)
+    assert w.rect_of(footer_id().child("hints")) is .None && w.rect_of(footer_id().child("say")) is .Some(_)
+    update(mut s, .SetQuery("nothing like this"))
+    assert s.results.len() == 0u64 && empty_subtitle(s).contains("“nothing like this”") && key_hints(s).len() == 0u64
+    update(mut s, .OpenActions)
+    assert !s.menu.open
+}
+
+test "a menu acts on its own app when the list moves under it" {
+    let s = fixture()
+    update(mut s, .SetQuery("s"))
+    let key = s.results[0u64].key.clone()
+    update(mut s, .OpenActions)
+    let at = s.menu.items.find_index(|m| m.label == "Add to Favorites") ?? 0u64
+    take_apps(mut s, [AppEntry { name: "S", path: "/Applications/S.app" }, AppEntry { name: "Safari", path: "/Applications/Safari.app" }])
+    assert s.results[0u64].key != key
+    update(mut s, .Pick(at))
+    assert s.favorites.len() == 1u64 && s.favorites[0u64] == key
+}
+
+/// Where the menu is drawn, which is where the state says.
+priv fn menu_rect(s: State) -> ui.Rect {
+    let r = drawn(s).rect_of(menu_id()) ?? ui.Rect.zero()
+    assert r.w == menu_w(s) && r.h == menu_height(s.menu) && r.x == s.menu.x && r.y == s.menu.y
+    assert r.x >= EDGE && r.y >= EDGE && r.x + r.w <= WIN_W - EDGE && r.y + r.h <= WIN_H - EDGE
+    r
+}
+
+test "a menu opens at its row, inside the window, and has no choice over the button" {
+    let s = fixture()
+    s.apps.clear()
+    for i in 0..40u64 { s.apps.push(AppEntry { name: "App $i", path: "/Applications/App $i.app" }) }
+    rebuild(mut s)
+    let below: u64 = 0
+    let above: u64 = 0
+    for i in 0..s.results.len() {
+        update(mut s, .OpenActions)
+        let m = menu_rect(s)
+        let b = drawn_scrolled(mut s).rect_of(list_id().index(s.sel).child("more")) ?? ui.Rect.zero()
+        assert b.w > 0.0 && (m.y + MENU_PAD + MENU_HEAD_H >= b.y + b.h || m.y + m.h <= b.y || m.x + m.w <= b.x)
+        if m.y == b.y { below += 1u64 }
+        if m.y + m.h == b.y - ROW_GAP { above += 1u64 }
+        update(mut s, .CloseMenu)
+        update(mut s, .Move(1))
+    }
+    assert below > 3u64 && above > 3u64
+    // In a view it stands beside the list and covers none of it.
+    let n = with_notes(60u64)
+    for _ in 0..30 {
+        update(mut n, .OpenActions)
+        assert menu_rect(n).x == NARROW_W
+        update(mut n, .CloseMenu)
+        update(mut n, .Move(1))
+    }
+}
+
+test "a menu has more room where words are longer" {
+    let s = fixture()
+    s.tongue.wide = true
+    let first = drawn(s).rect_of(list_id().index(0u64)) ?? ui.Rect.zero()
+    for x in [200.0f32, 440.0, 740.0] {
+        update(mut s, .RightClick { x, y: first.y + 5.0 })
+        assert menu_w(s) == MENU_WIDER && menu_rect(s).w == MENU_WIDER && menu_rect(s).x >= EDGE && menu_rect(s).x + MENU_WIDER <= WIN_W - EDGE
+        update(mut s, .CloseMenu)
+    }
+}
+
+test "a menu acts only on what it was opened for, and goes with it" {
+    let s = fixture()
+    update(mut s, .SetMode(.Files))
+    s.look.found = [Found { path: "/a/note 1.txt", kind: "t" }, Found { path: "/a/note 2.txt", kind: "t" }]
+    rebuild(mut s)
+    update(mut s, .OpenActions)
+    // Another answer came, without the file.
+    s.look.found = [Found { path: "/a/note 2.txt", kind: "t" }]
+    rebuild(mut s)
+    let open = s.menu.clone()
+    update(mut s, .Pick(s.menu.items.find_index(|m| m.act is .Peek) ?? 0u64))
+    assert !s.look.peek
+    s.menu = open
+    update(mut s, .SecondAction)
+    assert !s.menu.open && s.action is .None
+    let a = fixture()
+    update(mut a, .SetQuery("safari"))
+    update(mut a, .OpenActions)
+    take_apps(mut a, [AppEntry { name: "Safari Beta", path: "/Applications/Safari Beta.app" }])
+    assert !a.menu.open
+    update(mut a, .Pick(3u64))
+    assert a.favorites.len() == 0u64
+    // What needs asking still asks, whatever stands in its place by now.
+    let r = fixture()
+    update(mut r, .SetQuery("restart"))
+    update(mut r, .OpenActions)
+    r.sel = r.results.len() - 1u64
+    update(mut r, .ActivateSelected)
+    assert r.action is .None && r.menu.asks && r.menu.title == "Restart now?"
+}
+
+test "after Copy Path the light stays on the copy it was chosen for" {
+    for at in 0u64..3u64 {
+        let s = State { clipboard: [Clip { text: "/tmp/$i.pdf", files: true } for i in 0..3u64] }
+        update(mut s, .SetMode(.Clipboard))
+        for _ in 0..at { update(mut s, .Move(1)) }
+        choose_row_called(mut s, "Copy Path")
+        let row = s.results.get_cloned(s.sel)
+        remember_copy(mut s, "/tmp/$at.pdf")
+        stay_copied(mut s, row, s.copied.clone())
+        assert s.results.len() == 4u64 && action_of(s, s.results[s.sel]) == Action.CopyFile("/tmp/$at.pdf")
+    }
+}
+
+test "the menu of a snippet stays with it when the snippets are read again" {
+    let s = State { snippets: [SnippetEntry { name: "Zoo", preview: "zebra", body: "zebra" }] }
+    update(mut s, .SetMode(.Snippets))
+    update(mut s, .OpenActions)
+    s.snippets = [SnippetEntry { name: "Ant", preview: "ant", body: "ant" }, s.snippets[0].clone()]
+    rebuild_around(mut s)
+    assert s.menu.open
+    update(mut s, .Pick(s.menu.items.find_index(|m| m.act is .AskRecast) ?? 99u64))
+    update(mut s, .Pick(s.menu.items.find_index(|m| m.label == "UPPERCASE") ?? 99u64))
+    assert s.action == Action.Copy("ZEBRA")
+}
+
+test "clearing the history by its command says that pinned copies stay" {
+    let s = State { system: builtin_system(.Mac, Desk {}), clipboard: [Clip { text: "kept", pin: 1 }, Clip { text: "loose" }] }
+    update(mut s, .SetQuery("clear clipboard history"))
+    update(mut s, .ActivateSelected)
+    assert s.menu.asks && s.menu.title == "Clear all but pinned copies?"
+}
+
+test "what is done with a file names the one of them that is gone" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, Native, ui.WindowHost } {
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        let nowhere = "/nowhere/bloodcast"
+        for (act, says) in [
+            (Action.Trash("$nowhere/Plan.pdf"), "Plan.pdf is not there any more")
+            (Action.OpenWith { path: "$nowhere/Plan.pdf", app: "$nowhere/Viewer.app" }, "Plan.pdf is not there any more")
+            (Action.OpenWith { path: "/etc/hosts", app: "$nowhere/Viewer.app" }, "Viewer is not there any more")
+        ] {
+            let s = State {}
+            execute_action(mut s, mut sh, act.clone())
+            assert s.status_bad && s.status == says
+        }
+    }
+}

@@ -1,0 +1,412 @@
+/// What changed in each version: the notes that came with the app, and the ones on GitHub, which are only asked for
+/// when somebody opens them. Whatever GitHub answers is plain text here. It is taken apart into lines of a few known
+/// kinds, and logpage.blood draws those itself.
+namespace bloodcast
+
+const LOG_URL: str = "https://api.github.com/repos/ChloeVPin/Bloodcast/releases?per_page=30"
+/// How long an answer is good for, in seconds.
+priv const LOG_GOOD_S: i64 = 600
+/// The longest answer that is read.
+pub const MAX_LOG: u64 = 2097152u64
+/// The most versions that are shown.
+priv const MAX_RELEASES: u64 = 40u64
+
+/// One version, with what is written about it as Markdown.
+pub struct Release {
+    pub version: str = ""
+    /// `2026-12-27`, or `""` when nobody told.
+    pub day: str = ""
+    pub body: str = ""
+}
+
+pub struct Changelog {
+    /// Whether they are wanted by something outside the palette, and whether the palette shows them.
+    pub show: bool = false
+    pub on: bool = false
+    /// The way through Settings that led here.
+    pub way: Option<Way> = .None
+    /// They were just opened.
+    pub fresh: bool = false
+    pub asking: bool = false
+    pub failed: bool = false
+    /// When GitHub answered, in seconds since 1970.
+    pub heard_at: i64 = 0
+    pub got: Vec<Release> = []
+    /// Every version there is, and the chosen one, or `""` for the one that is there.
+    pub all: Vec<Release> = []
+    pub version: str = ""
+    /// The notes with a place for every line, and whether that is out of date.
+    pub page: LogPage = LogPage {}
+    pub stale: bool = false
+    /// How far the words have come in, from 0 to 1, and since when.
+    pub flow: f32 = 1.0
+    pub since: u64 = 0
+    /// On the way from one place to another, since `left`.
+    pub moving: bool = false
+    pub from: f32 = 0.0
+    pub to: f32 = 0.0
+    pub left: u64 = 0
+    /// The film that was clicked, until macOS was told.
+    pub press: str = ""
+}
+
+/// Bold begins or ends, code begins or ends, and a link: its words, its address, its end.
+pub const BOLD: str = "\u{1}"
+pub const CODE: str = "\u{2}"
+pub const LINK: str = "\u{3}"
+pub const LINK_TO: str = "\u{4}"
+pub const LINK_END: str = "\u{5}"
+
+/// Between two cells of a table.
+pub const CELL: str = "\u{6}"
+
+/// `text` on one line, without the characters that mean something to the view.
+priv fn clean(text: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == 9u8 { out.push(32u8) } else if b >= 32u8 && b != 127u8 { out.push(b) }
+    }
+    std.text.from_utf8_slice(out.view_of()) ?? ""
+}
+
+/// The words of a line, with bold, code and links marked. Anything else of Markdown and HTML stays as it is written.
+pub fn marked_up(line: str) -> str {
+    let text = clean(line)
+    let out: Vec<str> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    let bold = false
+    // After one that has no end nobody looks for the end of the next.
+    let links = true
+    let slants = true
+    // Where the slanted words end that have begun. There are no slanted letters here, so their signs are only left out.
+    let slant: u64 = 0
+    while i < text.len() {
+        let rest = text[i..]
+        if slant > 0u64 && i == slant {
+            out.push(text[from..i].clone())
+            i += 1u64
+            from = i
+            slant = 0
+            continue
+        }
+        if rest.starts_with("\\") && rest.len() > 1u64 && is_mark(rest.byte(1u64)) {
+            out.push(text[from..i].clone())
+            from = i + 1u64
+            i += 2u64
+            continue
+        }
+        if rest.starts_with("`") {
+            if (try rest[1u64..].find("`")).ok() is .Some(n) {
+                if n > 0u64 {
+                    out.push(text[from..i].clone())
+                    out.push("$CODE${rest[1u64..n + 1u64]}$CODE")
+                    i += n + 2u64
+                    from = i
+                    continue
+                }
+            }
+        }
+        if rest.starts_with("**") && (bold || rest[2u64..].contains("**")) {
+            out.push(text[from..i].clone())
+            out.push("$BOLD")
+            bold = !bold
+            i += 2u64
+            from = i
+            continue
+        }
+        if slants && slant == 0u64 && opens_slant(text, i) {
+            if (try rest[1u64..].find(rest[0u64..1u64])).ok() is .Some(n) {
+                if closes_slant(text, i + n + 1u64) {
+                    out.push(text[from..i].clone())
+                    slant = i + n + 1u64
+                    i += 1u64
+                    from = i
+                    continue
+                }
+            } else { slants = false }
+        }
+        if links && (rest.starts_with("[") || rest.starts_with("![")) {
+            let link = if rest.starts_with("!") { picture_at(rest) } else { link_at(rest) }
+            links = link is .Some(_)
+            if link is .Some(l) {
+                out.push(text[from..i].clone())
+                // A picture without words says nothing, and a link of only that has nothing to press.
+                if l.0.trim().len() > 0u64 { out.push(if l.1.len() > 0u64 { "$LINK${l.0}$LINK_TO${l.1}$LINK_END" } else { l.0.clone() }) }
+                i += l.2
+                from = i
+                continue
+            }
+        }
+        i += 1u64
+        while i < text.len() && !text.is_char_boundary(i) { i += 1u64 }
+    }
+    out.push(text[from..].clone())
+    std.text.join(out, "")
+}
+
+/// Whether slanted words begin with the `*` or `_` at `i`: before a word, not in one.
+priv fn opens_slant(text: str, i: u64) -> bool {
+    let b = text.byte(i)
+    if (b != 42u8 && b != 95u8) || i + 1u64 >= text.len() { return false }
+    let next = text.byte(i + 1u64)
+    next != 32u8 && next != b && (i == 0u64 || (!is_word_sign(text.byte(i - 1u64)) && text.byte(i - 1u64) != 92u8))
+}
+
+priv fn closes_slant(text: str, i: u64) -> bool { text.byte(i - 1u64) != 32u8 && text.byte(i - 1u64) != 92u8 && (i + 1u64 >= text.len() || !is_word_sign(text.byte(i + 1u64))) }
+
+/// `![words](address)` at the start of `text`, as `link_at`.
+priv fn picture_at(text: str) -> Option<(str, str, u64)> { if link_at(text[1u64..]) is .Some(l) { .Some((l.0, l.1, l.2 + 1u64)) } else { .None } }
+
+/// The cells of a line of a table, or none when it is another line.
+priv fn cells_of(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if !line.starts_with("|") || line.len() < 2u64 { return out }
+    let from: u64 = 1
+    for i in 1u64..line.len() {
+        if line.byte(i) != 124u8 || line.byte(i - 1u64) == 92u8 { continue }
+        out.push(line[from..i].trim().replace("\\|", "|"))
+        from = i + 1u64
+    }
+    if from < line.len() { out.push(line[from..].trim().replace("\\|", "|")) }
+    out
+}
+
+/// The line below the first one of a table.
+priv fn is_rule(cells: Vec<str>) -> bool { cells.all(|c| c.contains("-") && c.replace("-", "").replace(":", "").len() == 0u64) }
+
+/// The signs a backslash takes the meaning from.
+priv fn is_mark(b: u8) -> bool { b == 92u8 || b == 96u8 || b == 42u8 || b == 95u8 || b == 91u8 || b == 93u8 || b == 35u8 }
+
+/// `[words](address)` at the start of `text`: the words, the address, and how long it is. Only pages of the web are
+/// opened, so any other address is `""`.
+priv fn link_at(text: str) -> Option<(str, str, u64)> {
+    if text.starts_with("[![") {
+        // A link of only a picture: the words are those of the picture.
+        let .Some(p) = picture_at(text[1u64..]) else { return .None }
+        let rest = text[p.2 + 1u64..]
+        if !rest.starts_with("](") { return .None }
+        let .Some(l) = link_at("[$rest") else { return .None }
+        return .Some((p.0, l.1, p.2 + l.2))
+    }
+    let .Some(mid) = (try text.find("](")).ok() else { return .None }
+    let .Some(end) = (try text[mid..].find(")")).ok() else { return .None }
+    let to = text[mid + 2u64..mid + end].trim()
+    let safe = to.starts_with("https://") && to.len() > 8u64 && !to.contains(" ")
+    let name: str = text[1u64..mid].clone()
+    .Some((name.replace("`", ""), if safe { to.clone() } else { "" }, mid + end + 1u64))
+}
+
+/// How deep a heading is, or 0.
+priv fn depth_of(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && line.byte(n) == 35u8 { n += 1u64 }
+    if n > 0u64 && n <= 6u64 && n < line.len() && line.byte(n) == 32u8 { n } else { 0u64 }
+}
+
+/// How long `1. ` or `12) ` is at the start of `line`, or 0.
+priv fn number_len(line: str) -> u64 {
+    let n: u64 = 0
+    while n < line.len() && n < 3u64 && line.byte(n) >= 48u8 && line.byte(n) <= 57u8 { n += 1u64 }
+    if n > 0u64 && n + 1u64 < line.len() && (line.byte(n) == 46u8 || line.byte(n) == 41u8) && line.byte(n + 1u64) == 32u8 { n + 2u64 } else { 0u64 }
+}
+
+/// Notes as lines for the view, each a letter, a tab and its words: `H` a heading, `P` a paragraph, `I` an item of a
+/// list, `M` one with a number, `C` a line of code, `B` the first line of a table, `T` any other.
+pub fn note_lines(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let kind = ""
+    let held = ""
+    let fenced = false
+    for raw in body.lines() {
+        let line = raw.trim()
+        if line.starts_with("```") {
+            if held.len() > 0u64 { out.push("$kind\t${marked_up(held)}") }
+            held = ""
+            fenced = !fenced
+            continue
+        }
+        if fenced {
+            out.push("C\t${clean(raw.replace("\t", "    "))}")
+            continue
+        }
+        let cells = cells_of(line)
+        if cells.len() > 0u64 {
+            if held.len() > 0u64 { out.push("$kind\t${marked_up(held)}") }
+            held = ""
+            let n = out.len()
+            if !is_rule(cells) { out.push("T\t${std.text.join([marked_up(c) for c in cells], CELL)}") } else if n > 0u64 && out[n - 1u64].starts_with("T\t") { out[n - 1u64] = "B${out[n - 1u64][1u64..]}" }
+            continue
+        }
+        let deep = depth_of(line)
+        let number = number_len(line)
+        let item = line.starts_with("- ") || line.starts_with("* ") || line.starts_with("+ ")
+        if line.len() == 0u64 || deep > 0u64 || item || number > 0u64 {
+            if held.len() > 0u64 { out.push("$kind\t${marked_up(held)}") }
+            held = ""
+        }
+        if line.len() == 0u64 || line.starts_with("<!--") || line == "---" || line == "***" || line.replace("#", "").len() == 0u64 { continue }
+        if deep > 0u64 {
+            let title = marked_up(line[deep..].trim())
+            if title.len() > 0u64 { out.push("H\t$title") }
+        } else if item {
+            kind = "I"
+            held = line[2u64..].trim().clone()
+        } else if number > 0u64 {
+            kind = "M"
+            held = line.clone()
+        } else if held.len() > 0u64 {
+            // Markdown goes on with a paragraph on the next line.
+            held.push(" ")
+            held.push(line)
+        } else {
+            kind = "P"
+            held = line.clone()
+        }
+    }
+    if held.len() > 0u64 { out.push("$kind\t${marked_up(held)}") }
+    out
+}
+
+/// The part of a page on GitHub that tells what changed. How to install it is on that page too, which nobody needs who
+/// reads it in the app.
+pub fn what_changed(body: str) -> str {
+    let out: Vec<str> = []
+    let deep: u64 = 0
+    let fenced = false
+    for line in body.lines() {
+        if line.trim().starts_with("```") { fenced = !fenced }
+        let d = if fenced { 0u64 } else { depth_of(line.trim()) }
+        if deep == 0u64 {
+            if d > 0u64 && line.trim()[d..].trim().lower() == "what changed" { deep = d }
+            continue
+        }
+        if d > 0u64 && d <= deep { break }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n").trim().clone()
+}
+
+/// The versions in `CHANGELOG.md`, newest first.
+pub fn read_changelog(text: str) -> Vec<Release> {
+    let out: Vec<Release> = []
+    let lines: Vec<str> = []
+    let version = ""
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            if version.len() > 0u64 { out.push(Release { version: version.clone(), body: std.text.join(lines, "\n").trim().clone() }) }
+            lines.clear()
+            version = plain_version(line[3u64..].trim())
+        } else if version.len() > 0u64 { lines.push(line.clone()) }
+    }
+    if version.len() > 0u64 { out.push(Release { version, body: std.text.join(lines, "\n").trim().clone() }) }
+    out
+}
+
+/// `v0.1.3` as `0.1.3`, or `""` for what is no version.
+priv fn plain_version(text: str) -> str { if parse_version(text) is .Some(n) { "${n.0}.${n.1}.${n.2}" } else { "" } }
+
+priv fn said_in(item: std.json.Cursor, key: str) -> str {
+    let got: Option<str> = try { item.opt_str(key)? } catch { std.json.Bad { .. } => .None }
+    got ?? ""
+}
+
+priv fn take_releases(mut out: Vec<Release>, text: str) fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(text)
+    let .Some(list) = docs.next_doc()? else { return }
+    if !(list.kind()? is .Array) { return }
+    while list.next_elem()? is .Some(item) {
+        if !(item.kind()? is .Object) || out.len() >= MAX_RELEASES { continue }
+        let version = plain_version(said_in(item, "tag_name"))
+        if version.len() == 0u64 || out.any(|r| r.version == version) { continue }
+        let early = if item.get_field("prerelease")? is .Some(v) { if v.kind()? is .Bool { v.as_bool()? } else { false } } else { false }
+        if early { continue }
+        let at = said_in(item, "published_at")
+        let day = if at.len() >= 10u64 && at.is_char_boundary(10u64) && parse_day(at[0u64..10u64]) is .Some(_) { at[0u64..10u64].clone() } else { "" }
+        out.push(Release { version, day, body: said_in(item, "body") })
+    }
+}
+
+/// What GitHub lists. A damaged answer counts as none.
+pub fn read_releases(text: str) -> Vec<Release> {
+    let out: Vec<Release> = []
+    try { take_releases(mut out, text)? } catch { std.json.Bad { .. } => { out.clear() } }
+    out
+}
+
+/// `2026-12-27` as numbers.
+priv fn parse_day(text: str) -> Option<(u64, u64, u64)> {
+    if text.len() != 10u64 || text.byte(4u64) != 45u8 || text.byte(7u64) != 45u8 { return .None }
+    let .Some(y) = (try std.num.parse_u64(text[0u64..4u64])).ok() else { return .None }
+    let .Some(m) = (try std.num.parse_u64(text[5u64..7u64])).ok() else { return .None }
+    let .Some(d) = (try std.num.parse_u64(text[8u64..10u64])).ok() else { return .None }
+    if m < 1u64 || m > 12u64 || d < 1u64 || d > 31u64 { .None } else { .Some((y, m, d)) }
+}
+
+/// Both lists as one, newest first. GitHub knows the day, and what it says about a version goes first. It says more
+/// than what changed, so where it has no such part the app's own words are better.
+pub fn all_releases(own: Vec<Release>, got: Vec<Release>) -> Vec<Release> {
+    let out: Vec<Release> = []
+    for r in got {
+        let part = what_changed(r.body)
+        let here = own.find(|o| o.version == r.version)
+        let body = if part.len() > 0u64 { part } else if here is .Some(o) { o.body.clone() } else { r.body.clone() }
+        out.push(Release { version: r.version.clone(), day: r.day.clone(), body })
+    }
+    for o in own { if !out.any(|r| r.version == o.version) { out.push(o.clone()) } }
+    out.sort_by(|a, b| if is_newer(a.version, b.version) { .Less } else if a.version == b.version { .Equal } else { .Greater })
+    out
+}
+
+/// Whether a window besides the palette is open, which keeps Bloodcast in front and awake.
+pub fn has_window(s: State) -> bool { s.pane.open }
+
+/// Whether to ask GitHub, now that the notes are opened.
+pub fn time_for_log(s: State, now: i64) -> bool {
+    !s.sandbox && !s.log.asking && (s.log.heard_at == 0 || now < s.log.heard_at || now - s.log.heard_at >= LOG_GOOD_S)
+}
+
+/// Take GitHub's answer, `""` when none came. What was there before stays then.
+pub fn heard_log(mut s: State, answer: str, now: i64) {
+    s.log.asking = false
+    let got = read_releases(answer)
+    s.log.failed = got.len() == 0u64
+    if s.log.failed { return }
+    s.log.got = got
+    s.log.heard_at = now
+}
+
+fn shipped_log() -> str needs { Native } { text_from(262144u64) { mut out => Native.shipped_log(mut out) } }
+
+/// Lay the notes out when something about them changed, ask GitHub for them while they are read, and take the answer.
+/// Asked once, it is not asked again until they are opened anew.
+fn poll_log(mut s: State, sh: ui.Window, now: i64) needs { Native, ui.WindowHost } {
+    if s.log.asking {
+        let n = Native.log_size()
+        if n >= 0 {
+            let bytes = Vec.filled<u8>(if n.to_u64() > MAX_LOG { 0u64 } else { n.to_u64() }, 0u8)
+            let got = Native.log(mut bytes)
+            heard_log(mut s, std.text.from_utf8_slice(bytes.view_of()[0u64..got]) ?? "", now)
+            s.log.stale = true
+            s.dirty = true
+        }
+    }
+    if !is_reading(s) { return }
+    if extension_page(s) {
+        if s.log.stale { lay_extension_page(mut s, |text, font| sh.measure_text(text, font.size_pt, font.face, "")) }
+        return
+    }
+    if s.log.press.len() > 0u64 {
+        Native.film_press(s.log.press)
+        s.log.press = ""
+    }
+    if s.log.fresh {
+        s.log.fresh = false
+        if time_for_log(s, now) {
+            s.log.asking = true
+            Native.ask_log(LOG_URL)
+        }
+    }
+    if s.log.stale { lay_log(mut s, shipped_log(), |text, font| sh.measure_text(text, font.size_pt, font.face, ""), |url| Native.film_known(url) == 1u64) }
+}

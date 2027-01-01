@@ -1,0 +1,52 @@
+/// What is asked in Japanese, see `Speech`.
+namespace bloodcast
+
+const JAPANESE: str = """
+[actions]
+restart = 再起動, リスタート
+shut down = シャットダウン, 電源を切る, 電源オフ
+lock screen = 画面をロック, 画面ロック
+sleep = スリープ
+sleep displays = ディスプレイをスリープ
+empty trash = ゴミ箱を空にする, ゴミ箱をからにする
+volume up = 音量を上げる
+volume down = 音量を下げる
+mute = ミュート, 消音
+sound output = サウンド出力, 音声出力, 出力装置, スピーカー, ヘッドホン, イヤホン
+sound input = サウンド入力, 音声入力装置, 入力装置, マイク
+screenshot = スクリーンショット
+clear clipboard = クリップボードを消去, クリップボードを空にする
+turn on dark mode = ダークモードをオンにする, ダークモードをオン, ダークモードオン, ダークモードにする
+turn off dark mode = ダークモードをオフにする, ダークモードをオフ, ダークモードオフ
+[names]
+dark mode = ダークモード
+light mode = ライトモード
+clipboard history = クリップボード履歴, クリップボード
+notes = メモ, クイックメモ
+files = ファイル
+screenshots = スクリーンショット
+recent projects = 最近使ったプロジェクト, 最近のプロジェクト
+[states]
+wifi = wi-fi, wifi
+bluetooth = bluetooth
+dark mode = ダークモード
+light mode = ライトモード
+sound = 音量, サウンド
+microphone = マイク, マイクロホン
+
+[whole]
+battery level = バッテリー残量, バッテリーの残量, バッテリー残量は
+disk space = 空き容量, 空き容量は, ディスクの空き容量
+memory usage = メモリ使用量, メモリの使用量
+macos version = macosのバージョン, システムのバージョン
+my ip = ipアドレス, 自分のipアドレス
+which mac do i have = このmacについて, macの情報
+today = 今日
+tomorrow = 明日
+christmas = クリスマス
+time now = 今何時, 今何時ですか, 現在時刻
+what day is christmas = クリスマスは何日, クリスマスは何曜日
+days until christmas = クリスマスまであと何日, クリスマスまで何日
+timer = タイマー
+stopwatch = ストップウォッチ
+"""

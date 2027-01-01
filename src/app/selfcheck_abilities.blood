@@ -1,0 +1,126 @@
+/// The steps of the self-check for what an extension asks of the user beside words: a long text, an app, whether a device is theirs. Then
+/// in earnest, with the service of selfcheck_account.blood: an address that was typed, a list with pages, and why a site refuses.
+namespace bloodcast
+
+priv const ABOUT_DESK: str = "name Desk\nicon notes\nneeds internet {typed}\ncommand desk My Desk\nevery 30\n"
+priv const DESK_ROWS: str = "row Shopping\nbeside Note\ndo save 7\nlabel Edit\nquestion text Text\nkind long\nstart Bread\\nMilk\\n\\nAnd something for the evening, that is quick to make and that everybody likes, also without an oven, and with what is left from yesterday\nrow Holidays\nbeside Link\ndo open https://example.org\nlabel Open With\nquestion app Which Browser\nkind browser\n"
+
+priv const MORNING_ROWS: str = "row Morning\nbeside Mail, calendar and news\nopen https://mail.example.org\nthen open https://calendar.example.org\nthen open https://news.example.org\nlabel Open All Three\nlarge 48 15 16\nwallpaper sea.jpg\nrow Evening\n"
+
+fn check_abilities(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if c.step < 207u64 { show_abilities(mut c, p, mut s) } else { try_abilities(mut c, p, mut s) }
+    s.dirty = true
+}
+
+priv fn show_abilities(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio } {
+    match c.step {
+        201 => {
+            if read_extension("desk", ABOUT_DESK) is .Some(e) { s.extensions = [e] }
+            update(mut s, .SetQuery("my desk"))
+            update(mut s, .ActivateSelected)
+            take_told(mut s, asked_of(s), DESK_ROWS, 0u64, false)
+            update(mut s, .OpenActions)
+        }
+        202 => {
+            expect(mut c, "an extension runs by itself only once the user wants that", s.menu.open && s.menu.items.any(|i| i.label == "Run in the Background"))
+            save_palette(mut c, s, p, "120-by-itself")
+            update(mut s, .CloseMenu)
+            update(mut s, .ActivateSelected)
+        }
+        203 => {
+            expect(mut c, "a long text has a sheet to write on", asks_long(s) && s.extending.view.long.lines.len() == 5u64)
+            save_palette(mut c, s, p, "121-long-text")
+            update(mut s, .Back)
+            s.sel = 1
+            update(mut s, .ActivateSelected)
+            s.extending.browsers = .Some([("/Applications/Safari.app", "Safari"), ("/Applications/Other.app", "Other")])
+            rebuild_around(mut s)
+        }
+        204 => {
+            expect(mut c, "a browser is chosen from those that are there", asks_app(s) && s.results.len() == 2u64)
+            save_palette(mut c, s, p, "122-which-browser")
+            update(mut s, .Back)
+            expect(mut c, "a device is allowed by the user", ask_permit(mut s, Thinking { extension: "desk", parts: "rows\0desk\0\0" }, "192.168.1.20", "key="))
+        }
+        205 => {
+            expect(mut c, "with one question", asks_permit(s) && s.results.len() == 2u64)
+            save_palette(mut c, s, p, "123-own-certificate")
+            update(mut s, .Back)
+            s.thinking = Thinking {}
+            take_told(mut s, asked_of(s), MORNING_ROWS, 0u64, false)
+            // The selection stays where it was, on the second row.
+            s.sel = 0
+            update(mut s, .OpenActions)
+        }
+        _ => {
+            expect(mut c, "one Return does several things, and a new background asks first", s.menu.open && s.menu.items.any(|i| i.label == "Open All Three") && s.menu.items.any(|i| i.label == "Set Wallpaper") && s.extending.told.rows[0].acts[0].then.len() == 2u64)
+            save_palette(mut c, s, p, "127-several-things")
+            update(mut s, .CloseMenu)
+            s.extensions = []
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(""))
+        }
+    }
+}
+
+priv fn try_abilities(mut c: SelfCheck, p: PaletteWindow, mut s: State) needs { ui.WindowHost, Native, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let port = std.sys.Env.var("BLOODCAST_SERVICE") ?? ""
+    if port.len() == 0u64 {
+        c.step = 214
+        return
+    }
+    match c.step {
+        207 => {
+            s.own_dir = config_dir()
+            s.home = home_dir()
+            s.reading = begin_reading()
+            read_all(mut s)
+            s.delivery.earnest = std.sys.Clock.now()
+            update(mut s, .SetQuery("real tester"))
+            update(mut s, .ActivateSelected)
+            update(mut s, .SetQuery("http://127.0.0.1:$port/pages"))
+        }
+        208 => {
+            if !await(mut c, mut s, "it says what it would ask", s.results.len() == 1u64 && s.results[0].title.ends_with("/pages")) { return }
+            update(mut s, .ActivateSelected)
+        }
+        209 => {
+            if !await(mut c, mut s, "an address that was typed is asked about first", asks_permit(s)) { return }
+            save_palette(mut c, s, p, "124-typed-address")
+            // Cancel stands first.
+            s.sel = 1
+            update(mut s, .ActivateSelected)
+        }
+        210 => {
+            if !await(mut c, mut s, "and then its rows come, and the next page before the user is there", !is_asking(s) && s.results.len() >= 20u64) { return }
+            s.sel = s.results.len() - 1u64
+        }
+        211 => {
+            if s.results.len() < 60u64 { s.sel = s.results.len() - 1u64 }
+            if !await(mut c, mut s, "down to the last page, named in a header", s.results.len() == 60u64) { return }
+            expect(mut c, "nothing jumps, and there is no page after it", s.results[0].title == "Page 1, 1" && s.results[59].title == "Page 3, 20" && s.extending.told.more.len() == 0u64)
+            save_palette(mut c, s, p, "125-three-pages")
+            update(mut s, .Back)
+            update(mut s, .SetQuery("http://127.0.0.1:$port/over"))
+        }
+        212 => {
+            if !await(mut c, mut s, "another one of the same site", s.results.len() == 1u64 && s.results[0].title.ends_with("/over")) { return }
+            update(mut s, .ActivateSelected)
+        }
+        213 => {
+            if !await(mut c, mut s, "a site says itself why it refuses, and is not asked about again", !is_asking(s) && s.extending.told.nothing == "The day is over") { return }
+            save_palette(mut c, s, p, "126-why-it-refuses")
+            s.reading = begin_reading()
+            read_all(mut s)
+            expect(mut c, "the next start still knows what was allowed", s.extensions.any(|e| e.id == "tester" && e.allowed.len() == 1u64))
+        }
+        _ => {
+            s.delivery.earnest = 0
+            s.extensions = []
+            s.own_dir = ""
+            s.home = "/Users/you"
+            update(mut s, .SetMode(.All))
+            update(mut s, .SetQuery(""))
+        }
+    }
+}

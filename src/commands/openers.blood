@@ -1,0 +1,75 @@
+/// Which app opens what an extension leads to. Only the user chooses one, or the extension named it in what it needs: a link that says
+/// something in the wrong app can do more than show a page.
+namespace bloodcast
+
+pub fn asks_app(s: State) -> bool { is_extending(s) && is_asking(s) && question(s).kind is "app" | "browser" }
+
+/// The apps that the user chose for `e`: in its settings, and in what was `answered` just now.
+priv fn chosen_apps(e: Extension, answered: Vec<str>) -> Vec<str> {
+    let out = [x.value.clone() for x in e.settings if x.kind is "app" | "browser" && x.value.starts_with("/")]
+    for a in answered { if a.starts_with("/") { out.push(a.clone()) } }
+    out
+}
+
+/// Where the app is that `act` of the extension `id` is to be opened with, or `""` when it can't have that one.
+priv fn app_to_use(s: State, id: str, act: ExtensionAct) -> str {
+    if act.with.len() == 0u64 { return "" }
+    let .Some(e) = extension_of(s, id) else { return "" }
+    if chosen_apps(e, if s.delivery.owner == id { s.delivery.apps } else { [] }).contains(act.with) { return act.with.clone() }
+    if !e.needs.contains("app ${act.with}") { return "" }
+    if s.apps.find_index(|a| eq_ci(a.name, act.with)) is .Some(at) { s.apps[at].path.clone() } else { "" }
+}
+
+/// Open what `act` leads to, with its app if it may have that one, or as usual.
+fn opening(s: State, id: str, act: ExtensionAct) -> Action {
+    // In no app something opens that could start a program: a terminal runs the file that it is given.
+    let as_usual = opening_of(s, act.value)
+    if !(as_usual is .Open(_)) { return as_usual }
+    let app = app_to_use(s, id, act)
+    // Nor in one that the user chose for something else. That an extension named it was said before it was installed.
+    let named = if extension_of(s, id) is .Some(e) { e.needs.contains("app ${act.with}") } else { false }
+    if starts_others(app) && !named { return as_usual }
+    if app.len() > 0u64 { .OpenWith { path: open_target(act.value, s.home), app } } else { as_usual }
+}
+
+/// The apps to choose from: all of them, or those that open a web page, the usual one first.
+fn app_answers(s: State, typed: str, section: str) -> Vec<ResultItem> {
+    let out: Vec<ResultItem> = []
+    let q = question(s)
+    let all: Vec<(str, str)> = if q.kind == "browser" { s.extending.browsers.clone() ?? [] } else { [(a.path.clone(), a.name.clone()) for a in s.apps] }
+    if typed.len() == 0u64 && q.otherwise == .Some("") { out.push(ResultItem { kind: .Fallback, title: "Leave it empty", payload: "choice", action: .Answer(""), section: section.clone(), score: 1 }) }
+    for (path, name) in all {
+        if typed.len() > 0u64 && !has_words(plain(typed), name) { continue }
+        let usual = q.otherwise == .Some(path.clone())
+        out.push(ResultItem { kind: .Fallback, title: name.clone(), note: if usual { "Default" } else { "" }, payload: path.clone(), action: .Answer(path.clone()), section: section.clone(), score: if usual { 1 } else { 0 }, order: out.len() })
+    }
+    out
+}
+
+/// Lines of a path, a tab and a name.
+fn named_apps(lines: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for l in lines.lines() {
+        let p = l.split("\t")
+        if p.len() == 2u64 { out.push((p[0].clone(), p[1].clone())) }
+    }
+    out
+}
+
+/// The menu of the apps that open the file at `path`.
+fn offer_openers(mut s: State, path: str, apps: Vec<(str, str)>) {
+    if apps.len() == 0u64 { return complain(mut s, "No app opens this file") }
+    s.pointer = Pointer {}
+    s.menu = Menu { open: true, title: "Open With", items: [MenuItem { label: a.1.clone(), act: .Run(.OpenWith { path: path.clone(), app: a.0.clone() }) } for a in apps], keys: "" }
+    place_menu(mut s, .None)
+}
+
+/// Ask the system once which apps open a web page, while one is to be chosen.
+fn poll_browsers(mut s: State) needs { Native } {
+    if !asks_app(s) || question(s).kind != "browser" || s.extending.browsers is .Some(_) { return }
+    let said = text_from(16384u64) { mut out => Native.openers("https:", mut out) }
+    if said.len() == 0u64 { return }
+    s.extending.browsers = .Some(named_apps(said))
+    s.dirty = true
+    rebuild_around(mut s)
+}

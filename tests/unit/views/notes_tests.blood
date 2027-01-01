@@ -1,0 +1,413 @@
+namespace bloodcast
+
+test "notes are called after their first words" {
+    for (text, title) in [
+        ("buy milk\n", "buy milk")
+        ("\n\n# Shopping\n- milk\n", "Shopping")
+        ("## Plan for May", "Plan for May")
+        ("- [ ] call Kim\n- [ ] pay rent\n", "call Kim")
+        ("> a quote", "a quote")
+        ("---\ntags: work\n---\n\nMinutes\n", "Minutes")
+        ("---\nafter a line\n---\n", "file")
+        ("\n \n", "file")
+        ("a\tb   c", "a b c")
+    ] {
+        assert note_title(text, "file.md") == title
+    }
+    assert text_counts(note_title("x ".repeat(400u64), "")).0 <= 122u64
+}
+
+test "the file of a note has a short name" {
+    assert note_name("buy milk") == "buy milk" && note_name("") == "Note" && note_name("a/b: c") == "a-b- c"
+    let long = note_name("call mum on thursday about the trip to spain and ask for the name of that hotel by the sea")
+    assert long == "call mum on thursday about the trip to spain and ask for the"
+    assert note_name("ä".repeat(80u64)).len() <= 60u64 && note_name(".hidden") == "hidden"
+}
+
+test "words that ask for a note" {
+    for (typed, text) in [
+        ("note buy milk", "buy milk")
+        ("Note: Buy Milk", "Buy Milk")
+        ("note : buy milk", "buy milk")
+        ("note to self: water the plants", "water the plants")
+        ("make a note that the door sticks", "the door sticks")
+        ("take a note", "")
+        ("jot down 5 km in 24:10", "5 km in 24:10")
+        ("new note hello", "hello")
+        ("new note", "")
+        ("note", "")
+        ("note:", "")
+        ("notes milk", "")
+        ("notepad", "")
+        ("notizen", "")
+        ("noté milk", "")
+    ] {
+        assert (told_to_note(typed) ?? "") == text
+    }
+}
+
+test "adding to a note finds the one that is meant" {
+    let all = made_up_notes(1000000)
+    for (typed, what, file) in [
+        ("add bread to shopping", "bread", "Shopping.md")
+        ("Add Bread to my shop", "Bread", "Shopping.md")
+        ("add talk to Kim to balcony ideas", "talk to Kim", "Ideas for the balcony.md")
+        ("add Piranesi to books", "Piranesi", "Books.md")
+    ] {
+        let got = added(typed, all)
+        assert got is .Some(g) && g.0 == what && g.1.file == file
+    }
+    for typed in ["add bread to", "add to shopping", "add bread to garage", "add bread", "add 5 to 3", "bread to shopping", "ädd x to shopping"] { assert added(typed, all) is .None }
+    assert added("add bread to shopping", []) is .None
+}
+
+test "more goes on with a list" {
+    for (text, more, out) in [
+        ("", "milk", "milk\n")
+        ("Shopping", "milk", "Shopping\nmilk\n")
+        ("Shopping\n\n- eggs\n", "milk", "Shopping\n\n- eggs\n- milk\n")
+        ("- [ ] eggs\n- [x] tea\n\n\n", "milk", "- [ ] eggs\n- [x] tea\n- [ ] milk\n")
+        ("  * eggs", "milk", "  * eggs\n  * milk\n")
+        ("- eggs\n", "- milk", "- eggs\n- milk\n")
+        ("a - b\n", "c", "a - b\nc\n")
+        ("one\r\ntwo\r\n", "three", "one\r\ntwo\r\nthree\r\n")
+    ] {
+        assert with_more(text, more) == out
+    }
+}
+
+test "adding to a note keeps the mark and line ends" {
+    provide { std.sys.Env.Test, std.sys.MemFs, Native } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let dir = "${tester()}/notes"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/A.md", "\u{FEFF}one\r\n")?
+        let s = State { own_dir: tester(), now: 1000 }
+        save_note(mut s, "two", "A.md", false)
+        assert (std.sys.Fs.read_text("$dir/A.md") ?? "") == "\u{FEFF}one\r\ntwo\r\n"
+    }
+}
+
+priv fn noting(query: str) -> State {
+    let s = State { own_dir: "/home/me/.bloodcast", now: 1000000 }
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    update(mut s, .SetQuery(query.clone()))
+    s
+}
+
+test "the view lists notes and keeps what is typed" {
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    rebuild(mut s)
+    assert std.text.join(["${r.section}: ${r.title}" for r in s.results], ", ") == "Today: Shopping, Today: Ideas for the balcony, Yesterday: Bike lock code is on the blue card, Earlier: Books"
+    assert s.results[0].action == Action.Edit("/home/me/.bloodcast/notes/Shopping.md") && primary_label(s, s.results[0]) == "Edit" && second_label(s, s.results[0]) == "Copy"
+    assert std.text.join([f.0.clone() for f in facts(s)], ", ") == "Characters, Words, Changed"
+    assert note_preview(s, s.results[0]) == "# Shopping\n\n☐  Oat milk\n☐  Lemons\n☑  Coffee\n☐  Bread flour" && shown_note("a - b\n  * c\n") == "a - b\n  •  c"
+    // By title first, then by what is in them.
+    update(mut s, .SetQuery("lemon"))
+    assert s.results.len() == 2u64 && s.results[0].title == "Shopping" && s.results[1].title == "Save as a Note" && s.results[1].section == "New Note"
+    assert s.results[1].action == Action.SaveNote { text: "lemon", to: "", stay: true } && primary_label(s, s.results[1]) == "Save" && note_preview(s, s.results[1]) == "lemon"
+    update(mut s, .SetQuery("book"))
+    assert s.results[0].title == "Books"
+    update(mut s, .SetQuery("nothing like it"))
+    assert s.results.len() == 1u64 && s.results[0].action is .SaveNote { .. }
+}
+
+test "the menu of a note" {
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    rebuild(mut s)
+    update(mut s, .OpenActions)
+    assert std.text.join([m.label.clone() for m in s.menu.items], ", ") == "Edit, Copy, Add to It, Tick Off, Save as Snippet, ${s.os.show_label()}, Copy Path, Copy As, Use In, Move to Trash"
+    let .Some(at) = s.menu.items.find_index(|m| m.label == "Add to It") else { assert false }
+    update(mut s, .Pick(at))
+    assert is_asking(s) && asking_hint(s) == "Add to “Shopping”" && asking_help(s).starts_with("Type what to add")
+    assert s.results.len() == 1u64 && action_of(s, s.results[0]) == Action.SaveNote { text: "", to: "Shopping.md", stay: true } && primary_label(s, s.results[0]) == "Open Editor"
+    update(mut s, .SetQuery("bread {date}"))
+    assert action_of(s, s.results[0]) == Action.SaveNote { text: "bread {date}", to: "Shopping.md", stay: true } && primary_label(s, s.results[0]) == "Add"
+}
+
+test "boxes are ticked from the menu, one after the other" {
+    assert std.text.join(["${b.1}${if b.2 { "!" } else { "" }}" for b in boxes_in("- [ ] a\n- [x] b\n- [] c\n  * [X] d e\n- [ ]\n- [y] f\n[ ] g\n")], ", ") == "a, b!, d e!"
+    assert ticked("- [ ] a\r\n- [x] b\n", "- [ ] a", 0u64) == .Some("- [x] a\r\n- [x] b\n") && ticked("- [x] b", "- [x] b", 0u64) == .Some("- [ ] b") && ticked("a\n", "b", 0u64) is .None
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: made_up_notes(s.now), read: true }
+    rebuild(mut s)
+    update(mut s, .OpenActions)
+    let .Some(at) = s.menu.items.find_index(|m| m.act is .AskTick) else { return assert false }
+    update(mut s, .Pick(at))
+    assert s.menu.open && std.text.join([m.label.clone() for m in s.menu.items], ", ") == "☐  Oat milk, ☐  Lemons, ☑  Coffee, ☐  Bread flour"
+    update(mut s, .Pick(1u64))
+    assert s.menu.open && s.menu.sel == 1u64 && s.menu.items[1].label == "☑  Lemons" && s.action == Action.TickNote { file: "Shopping.md", line: "- [ ] Lemons", nth: 0 }
+    update(mut s, .Pick(1u64))
+    assert s.menu.items[1].label == "☐  Lemons" && s.action == Action.TickNote { file: "Shopping.md", line: "- [x] Lemons", nth: 0 }
+    // What is done gives way when there are too many.
+    s.notes.all[0] = make_note("${"- [x] old\n".repeat(9u64)}${"- [ ] new\n".repeat(8u64)}", "Shopping.md", s.now)
+    let m = tick_menu(s, s.results[0])
+    assert m.items.len() == 12u64 && m.items.count(|i| i.label.starts_with("☐")) == 8u64
+}
+
+test "the main search writes and finds notes" {
+    let s = noting("note buy milk")
+    assert s.results[0].title == "Save “buy milk” as a Note" && s.results[0].action == Action.SaveNote { text: "buy milk", to: "", stay: false } && primary_label(s, s.results[0]) == "Save"
+    update(mut s, .SetQuery("add bread to shopping"))
+    assert s.results[0].title == "Add “bread” to “Shopping”" && s.results[0].action == Action.SaveNote { text: "bread", to: "Shopping.md", stay: false } && primary_label(s, s.results[0]) == "Add"
+    update(mut s, .SetQuery("balcony"))
+    assert s.results[0].kind is .Note && s.results[0].title == "Ideas for the balcony" && row_note(s.results[0]) == "Note"
+    update(mut s, .SetQuery("planter"))
+    assert s.results[0].kind is .Note && s.results[0].section == "Results"
+    update(mut s, .SetQuery("notes balcony"))
+    assert s.results.any(|r| r.action == Action.Look { mode: .Notes, text: "balcony" })
+    // Not when they are switched off, but the view stays.
+    s.prefs.notes = false
+    update(mut s, .SetQuery("balcony"))
+    assert !s.results.any(|r| r.kind is .Note)
+    update(mut s, .SetQuery("quick notes"))
+    assert s.results[0].action == Action.Go(.Notes)
+    update(mut s, .SetQuery("new note"))
+    assert !s.results.any(|r| r.title == "New Note")
+}
+
+test "a new note is asked for" {
+    let s = noting("new note")
+    let .Some(at) = s.results.find_index(|r| r.title == "New Note") else { assert false }
+    assert primary_label(s, s.results[at]) == "Create"
+    s.sel = at
+    update(mut s, .ActivateSelected)
+    assert is_asking(s) && asking_help(s).starts_with("Type the note") && s.results[0].title == "Write it in your text editor"
+    update(mut s, .SetQuery("call Kim"))
+    assert action_of(s, s.results[0]) == Action.SaveNote { text: "call Kim", to: "", stay: true }
+}
+
+test "notes are read when they are looked for" {
+    let s = State {}
+    assert !wants_notes(s) && !notes_pending(s)
+    update(mut s, .SetQuery("a"))
+    assert !wants_notes(s)
+    update(mut s, .SetQuery("ab"))
+    assert wants_notes(s)
+    s.prefs.notes = false
+    assert !wants_notes(s)
+    update(mut s, .SetMode(.Notes))
+    update(mut s, .SetQuery(""))
+    assert wants_notes(s) && notes_pending(s) && s.results.len() == 0u64
+    take_notes(mut s, made_up_notes(s.now))
+    assert !notes_pending(s) && s.results.len() == 4u64
+    reset_after_hide(mut s)
+    assert !s.notes.read && s.notes.all.len() == 0u64
+}
+
+test "notes are read from the folder, without what is none" {
+    provide { std.sys.MemFs } {
+        assert read_notes("").len() == 0u64 && read_notes("/home/nobody/.bloodcast").len() == 0u64
+        let dir = "/home/writer/.bloodcast"
+        let _ = try std.sys.Fs.make_dir_all("$dir/notes/more.md")
+        for (name, text) in [("One.md", "\u{FEFF}first\n"), ("Two.txt", "second"), ("Empty.md", ""), (".hidden.md", "x"), ("photo.png", "x"), ("Long.md", "word ".repeat(900000u64))] { let _ = try std.sys.write_text("$dir/notes/$name", text) }
+        let all = read_notes(dir)
+        all.sort_by { a, b => a.title.cmp(b.title) }
+        assert std.text.join(["${n.title} in ${n.file}" for n in all], ", ") == "Empty in Empty.md, first in One.md, second in Two.txt"
+    }
+}
+
+test "notes in folders are read too, also behind a link, and go by their name alone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        let dir = tmp.path().clone()
+        let _ = try std.sys.Fs.make_dir_all("$dir/notes/work/.obsidian")
+        let _ = try std.sys.Fs.make_dir_all("$dir/vault")
+        for file in ["notes/work/Ideas.md", "notes/work/.obsidian/Hidden.md", "vault/Trip.md"] { let _ = try std.sys.write_text("$dir/$file", "") }
+        let _ = try std.sys.Fs.symlink("$dir/vault", "$dir/notes/mine")
+        let all = read_notes(dir)
+        tmp.close_quiet()
+        all.sort_by { a, b => a.title.cmp(b.title) }
+        assert std.text.join(["${n.title} in ${n.file}" for n in all], ", ") == "Ideas in work/Ideas.md, Trip in mine/Trip.md"
+        let .Some(got) = added("add milk to ideas", all) else { assert false }
+        assert got.1.file == "work/Ideas.md"
+    }
+}
+
+test "a notes folder that links back to itself or to its parent shows each note once" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        let dir = tmp.path().clone()
+        let _ = try std.sys.Fs.make_dir_all("$dir/notes/work")
+        for file in ["notes/A.md", "notes/work/B.md"] { let _ = try std.sys.write_text("$dir/$file", "hello") }
+        let _ = try std.sys.Fs.symlink("$dir/notes", "$dir/notes/loop")
+        let _ = try std.sys.Fs.symlink("$dir", "$dir/notes/up")
+        let all = read_notes(dir)
+        tmp.close_quiet()
+        all.sort_by { a, b => a.file.cmp(b.file) }
+        assert std.text.join(["${n.file}" for n in all], "|") == "A.md|work/B.md"
+    }
+}
+
+test "a long reading of notes lets the keys through, and goes on where it was" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.set_step(std.time.Duration { ns: 1000000 })
+        let dir = "/home/writer/.bloodcast"
+        let _ = try std.sys.Fs.make_dir_all("$dir/notes")
+        for i in 0..40u64 { let _ = try std.sys.write_text("$dir/notes/Note $i.md", "note number $i") }
+        let s = State { own_dir: dir }
+        update(mut s, .SetQuery("number"))
+        let turns: u64 = 0
+        while !s.notes.read && turns < 1000u64 {
+            poll_notes(mut s, true)
+            turns += 1u64
+            assert s.notes.read || (reads_notes(s) && turn_ms(s, true) == 0u64)
+        }
+        assert turns > 1u64 && s.notes.all.len() == 40u64 && !reads_notes(s)
+    }
+}
+
+test "notes in any script can be added to and have links in their lists" {
+    let all = [Note { title: name.clone(), text: name.clone(), words: name.clone(), file: "$name.md" } for name in ["покупки", "购物清单"]]
+    for name in ["покупки", "购物清单"] {
+        let .Some(got) = added("add milk to $name", all) else { assert false }
+        assert got.0 == "milk" && got.1.title == name
+    }
+    for name in ["п", "по", "пок", "购", "购物", "é", "éé", "ééé", "my é", "the 购物"] { assert added("add milk to $name", [Note { title: "Shopping", text: "", words: "shopping", file: "c.md" }]) is .None }
+    assert boxes_in("- [Übersicht](https://a.example)\n- [链接](https://a.example)\n- [é] x y\n- [ ] ü").len() == 1u64
+}
+
+test "a damaged box line is left as it is instead of trapping" {
+    for line in ["- [é", "é[é", "[é]", "- [é] x", "a[é"] {
+        assert ticked("$line\n", line, 0u64) is .None
+    }
+    assert ticked("- [ ] é\n", "- [ ] é", 0u64) == .Some("- [x] é\n")
+}
+
+test "of two boxes that say the same the one that was chosen is ticked" {
+    let week = "Monday\n- [ ] Run\nTuesday\n- [ ] Run\n"
+    assert ticked(week, "- [ ] Run", 1u64) == .Some("Monday\n- [ ] Run\nTuesday\n- [x] Run\n") && ticked(week, "- [ ] Run", 2u64) is .None
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: [make_note(week, "Week.md", s.now)], read: true }
+    rebuild(mut s)
+    let m = tick_menu(s, s.results[0])
+    assert m.items.len() == 2u64 && m.items[1].act == MenuAct.Tick { line: "- [ ] Run", nth: 1 }
+    s.notes.all[0] = make_note("- [ ] a\n".repeat(20u64), "Many.md", s.now)
+    m = tick_menu(s, s.results[0])
+    assert m.items.len() == 13u64 && m.items[12].label == "Open it in your text editor"
+}
+
+test "a list may have a star or a plus, with boxes too" {
+    let n = make_note("* [ ] Milk\n+ [x] Bread\n* Eggs\n", "Shopping.md", 0)
+    assert n.title == "Milk" && shown_note(n.text) == "☐  Milk\n☑  Bread\n•  Eggs" && boxes_in(n.text).len() == 2u64
+    assert with_more("* [x] Milk\n", "Bread") == "* [x] Milk\n* [ ] Bread\n" && with_more("- a", "b\n\n- c") == "- a\n- b\n\n- c\n"
+}
+
+test "a note is found by the name of its file" {
+    let all: Vec<Note> = [make_note("- [ ] Milk\n", "Shopping.md", 0)]
+    assert added("add bread to shopping", all) is .Some(a) && a.1.file == "Shopping.md"
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all, read: true }
+    update(mut s, .SetQuery("shopping"))
+    assert s.results[0].kind is .Note && s.results[0].title == "Milk"
+}
+
+test "what is pasted keeps its lines, also when something is typed into it" {
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: [], read: true }
+    update(mut s, .SetQuery("one\r\ntwo\nthree"))
+    assert s.query == "one two three" && s.results[0].action == Action.SaveNote { text: "one\ntwo\nthree", to: "", stay: true }
+    for (typed, text) in [("one two, three", "one\ntwo, \nthree"), ("one two, thré", "one\ntwo, \nthré"), ("two, thré", "two, \nthré"), ("two thré", "two\nthré"), ("two thrè", "two\nthrè"), ("new", "new")] {
+        let clean = text.replace(", \n", ",\n")
+        update(mut s, .SetQuery(typed.clone()))
+        assert s.query == typed && whole_query(s) == clean
+    }
+    // Something else was put there.
+    s.whole = "a\nb"
+    s.query = "c d"
+    assert whole_query(s) == "c d"
+}
+
+test "ticking a box keeps the mark at the start of a note" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, Native, ui.WindowHost } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let dir = "${tester()}/notes"
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        let _ = try std.sys.write_text("$dir/A.md", "\u{FEFF}- [ ] one\r\n- [ ] two\r\n")
+        let s = State { own_dir: tester() }
+        let sh = ui.Window.headless(ui.tokens.Theme.Dark)
+        execute_action(mut s, mut sh, .TickNote { file: "A.md", line: "- [ ] one", nth: 0 })
+        assert (std.sys.Fs.read_text("$dir/A.md") ?? "") == "\u{FEFF}- [x] one\r\n- [ ] two\r\n"
+    }
+}
+
+test "ticking a box that leaves a full menu does not untick another" {
+    let s = noting("")
+    update(mut s, .SetMode(.Notes))
+    s.notes = Notes { all: [make_note("${"- [x] old\n".repeat(12u64)}- [ ] new\n", "Many.md", s.now)], read: true }
+    rebuild(mut s)
+    update(mut s, .OpenActions)
+    let .Some(at) = s.menu.items.find_index(|m| m.act is .AskTick) else { assert false; return }
+    update(mut s, .Pick(at))
+    assert s.menu.open && s.menu.items.len() == 12u64 && s.menu.items[11u64].label == "☐  new"
+    update(mut s, .Pick(11u64))
+    assert s.action == Action.TickNote { file: "Many.md", line: "- [ ] new", nth: 0 }
+    assert !s.menu.open || (s.menu.sel < s.menu.items.len() && s.menu.items[s.menu.sel].act == MenuAct.Tick { line: "- [x] new", nth: 0 })
+}
+
+test "a note that is a link to a text file is shown" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.new()?
+        let dir = tmp.path().clone()
+        let _ = try std.sys.Fs.make_dir_all("$dir/notes")
+        let _ = try std.sys.Fs.write("$dir/real.md", std.bytes.of_str("linked note"))
+        let _ = try std.sys.Fs.symlink("$dir/real.md", "$dir/notes/Linked.md")
+        let all = read_notes(dir)
+        tmp.close_quiet()
+        assert all.len() == 1u64 && all[0].title == "linked note" && all[0].file == "Linked.md"
+    }
+}
+
+test "a folder of notes that is gone or shut is not taken for one without notes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.new()?
+        let dir = tmp.path().clone()
+        let s = State { own_dir: dir.clone() }
+        update(mut s, .SetMode(.Notes))
+        poll_notes(mut s, true)
+        let none = empty_title(s)
+        let _ = try std.sys.Fs.symlink("$dir/elsewhere", "$dir/notes")
+        s.notes = Notes {}
+        poll_notes(mut s, true)
+        let (title, under) = (empty_title(s), empty_subtitle(s))
+        let _ = try std.sys.Fs.make_dir_all("$dir/elsewhere")
+        s.notes = Notes {}
+        poll_notes(mut s, true)
+        let back = empty_title(s)
+        tmp.close_quiet()
+        assert none == "No notes yet" && title == "The notes folder can’t be read" && under == "$dir/notes" && back == "No notes yet"
+    }
+}
+
+test "reading the files again leaves the selection and the menu of a note where they are" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let dir = "${tester()}/notes"
+        let _ = try std.sys.Fs.make_dir_all(dir)
+        for name in ["A", "B", "C"] { let _ = try std.sys.write_text("$dir/$name.md", "note $name") }
+        let s = State { own_dir: tester() }
+        update(mut s, .SetMode(.Notes))
+        poll_notes(mut s, true)
+        update(mut s, .Move(1))
+        update(mut s, .Move(1))
+        let was = s.results[s.sel].title.clone()
+        update(mut s, .OpenActions)
+        let _ = try std.sys.write_text("$dir/D.md", "note D")
+        reload_files(mut s)
+        assert s.menu.open && s.results[s.sel].title == was
+        poll_notes(mut s, true)
+        assert s.menu.open && s.results.len() == 4u64 && s.results[s.sel].title == was
+        for name in ["A", "B", "C", "D"] { let _ = try std.sys.Fs.remove("$dir/$name.md") }
+        reload_files(mut s)
+        poll_notes(mut s, true)
+        assert !s.menu.open && s.results.len() == 0u64 && empty_title(s) == "No notes yet"
+    }
+}

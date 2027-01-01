@@ -1,0 +1,86 @@
+/// Reckoning with amounts, the units of engineers, and numbers as countries write them.
+namespace bloodcast
+
+priv fn wrong_in(pairs: Vec<(str, str)>, m: Moment) -> str {
+    let wrong = ""
+    for (query, want) in pairs {
+        let got = (answer(query, m) ?? Answer { text: "none" }).text
+        if got != want { wrong.push("$query: $got, not $want\n") }
+    }
+    wrong
+}
+
+priv fn wrong_sums(pairs: Vec<(str, str)>) -> str { wrong_in(pairs, Moment {}) }
+
+test "products and quotients of amounts have the unit that fits" {
+    assert wrong_sums([("3 m x 4 m x 2 m", "24 m³"), ("10 m2 x 3 m", "30 m³"), ("3 m x 4 m x 20 cm", "2.4 m³"), ("20 cm x 3 m x 4 m", "2.4 m³"), ("10 ft x 12 ft x 8 ft", "960 ft³"), ("100 ft2 * 10 ft", "1000 ft³"), ("12 m² / 3 m", "4 m"), ("2 ha * 5 mm", "100 m³")
+        ("5 kN / 2 m2", "2.5 kN/m²"), ("20 kn/m2 * 6 m", "120 kN/m"), ("5 kN * 3 m", "15 kNm"), ("5 kN/m * 6 m * 6 m / 8", "22.5 kNm"), ("250 kg/m2 * 12 m2", "3000 kg"), ("2400 kg/m3 * 0.3 m3", "720 kg"), ("80 kg * 9.81 m/s2", "784.8 N"), ("12 kg/m * 6 m", "72 kg")
+        ("2 kW * 3 h", "6 kWh"), ("2 kW for 3 h", "6 kWh"), ("100 W * 10 s", "1 kJ"), ("10 kWh / 2 h", "5 kW"), ("10 kWh / 2 kW", "5 hours"), ("80 W/m2 * 20 m2", "1600 W"), ("100 km / 2 h", "50 km/h"), ("50 km/h for 3 h", "150 km"), ("60 mph * 2 h", "120 mi"), ("100 m / 10 s", "10 m/s"), ("50 l/min * 10 min", "500 L")
+        ("12 m / 60 cm", "20"), ("2 h / 15 min", "8"), ("100 GB / 25 GB", "4"), ("180° / 30°", "6"), ("45 l / 600 km", "7.5 L/100 km"), ("300 miles / 10 gal", "30 mpg"), ("6.5 l/100km * 500 km", "32.5 L"), ("500 km at 6.5 l/100km", "32.5 L"), ("8 oz + 2 cups", "24 fl oz"), ("3 m x 4 m + 2 m2", "14 m²"), ("70 kg / (1.75 m)^2", "22.8571 kg/m²"), ("3 * (20 cm)²", "1200 cm²"), ("(5 cm)^3", "125 cm³"), ("(5 cm)^20", "none")]) == ""
+    // Turns are no angle, which the power of an engine needs, and the third side of a room may be how many there are.
+    for q in ["3 kg * 2 m", "3 kg * 2 kg", "100 rpm * 5 Nm", "3 m + 2 m2", "5 kNm + 3 J", "3 m x 4 m x 2", "2 x 3 m x 4 m", "4 people x 3 h", "m2 x 3", "230 V * 10 A", "10 kN"] { assert "$q ${(answer(q, Moment {}) ?? Answer { text: "none" }).text}" == "$q none" }
+}
+
+test "a unit is the one that is written before it is another in other letters" {
+    assert wrong_sums([("5 kN * 2", "10 kN"), ("1.35*100 kN + 1.5*50 kN", "210 kN"), ("20% of 25 kN", "5 kN"), ("10 kn", "18.52 km/h"), ("50 Nm * 2", "100 Nm"), ("500 mw in kw", "500,000 kW"), ("500 mW in W", "0.5 W")
+        ("100 ft2 + 10%", "110 ft²"), ("50 ft3 * 2", "100 ft³"), ("100 ft2", "9.290304 m²"), ("5ft2 in cm", "157.48 cm"), ("5ft2", "1.5748 m")]) == ""
+}
+
+test "an x multiplies amounts, and one unit can be for all sides" {
+    assert wrong_sums([("150 pounds x 0.45", "67.5 lb"), ("2 cup x 3", "6 cups"), ("2 kgs x 3", "6 kg"), ("5 x 20 kg", "100 kg"), ("6 x 330 ml", "1980 mL"), ("12 m2 x 3", "36 m²"), ("3mx4m", "12 m²"), ("10ftx12ft", "120 ft²"), ("3.5 x 4.2 m", "14.7 m²"), ("10x12 ft", "120 ft²"), ("60x60 cm in m2", "0.36 m²"), ("10x15 cm in inches", "3.94 × 5.91 in"), ("30x40x50 cm in inches", "11.81 × 15.75 × 19.69 in")
+        ("4 x 100 m", "none"), ("4 m x 100 m", "400 m²"), ("5 x 100 mm in inches", "0.197 × 3.94 in"), ("3 m by 4 m", "12 m²"), ("2 kg times 3", "6 kg"), ("half of 5 km", "2.5 km"), ("3/4 of 2 km", "1.5 km"), ("3 x 4", "12")]) == ""
+}
+
+test "what a sum with units comes to can be converted" {
+    assert wrong_sums([("3 m x 4 m in ft2", "129.167 ft²"), ("500 m * 200 m in ha", "10 ha"), ("5 kg + 10% in lb", "12.1254 lb"), ("20% of 5 km in m", "1000 m"), ("300 kN / 1500 mm2 in MPa", "200 MPa"), ("200 kg / 4 m2 in kPa", "0.4903325 kPa"), ("0.5 m / 10 m in %", "5%"), ("45 l / 600 km in mpg", "31.3619 mpg")]) == ""
+}
+
+test "both ends of a range are converted" {
+    assert wrong_sums([("5-10 km in miles", "3.11–6.21 mi"), ("10-15 kg in lbs", "22–33.1 lb"), ("20-25 c in f", "68–77 °F"), ("6-8 hours in minutes", "360–480 minutes"), ("5 to 10 km in miles", "3.11–6.21 mi"), ("10-5 km in m", "5000 m"), ("5-10 km + 3 km", "none"), ("$$5-10", "none"), ("10-15% of 200", "none"), ("100-10%", "90")]) == ""
+}
+
+test "units of engineers and other spellings" {
+    assert wrong_sums([("5 MN in kN", "5000 kN"), ("5 daN in N", "50 N"), ("200 GPa in MPa", "200,000 MPa"), ("300 N/mm2 in kg/cm2", "3059.15 kg/cm²"), ("100 kNm in Nm", "100,000 Nm"), ("50 ft lb in nm", "67.7909 Nm"), ("20 kN/m * 1.35", "27 kN/m"), ("36 ksi in MPa", "248.211 MPa"), ("100 psf in kPa", "4.78803 kPa"), ("10 mm3 in ml", "0.01 mL"), ("50 mp in sqft", "538.196 ft²"), ("2400 kg/mc in t/mc", "2.4 t/m³"), ("60 lps in gpm", "951.019 gpm"), ("10 cfs in m3/s", "0.283168 m³/s"), ("5000 mAh in Ah", "5 Ah")
+        ("100 celcius in fahrenheit", "212 °F"), ("100ºC in F", "212 °F"), ("5 sq. ft in m2", "0.4645152 m²"), ("5 cuft in m3", "0.141584 m³"), ("180 cm in feet and inches", "5 ft 10.9 in"), ("150 minutes in hours and minutes", "2 hours 30 minutes"), ("30 mpg uk in l/100km", "9.41603 L/100 km")
+        ("c to f 30", "86 °F"), ("km to miles 10", "6.21371 mi"), ("2 million km in miles", "1,242,742 mi"), ("10k in miles", "6.21371 mi"), ("2-1/2 cups in ml", "591.471 mL"), ("3-1/2 miles in km", "5.632704 km"), ("50 mp", "none")]) == ""
+}
+
+test "numbers as other countries write them" {
+    // Three digits behind a single sign are read as the system writes numbers.
+    let comma = Moment { style: .Some(DateStyle { comma: true }) }
+    assert wrong_in([("1.200 lei + 19%", "1428 RON"), ("20% off 1.200", "960"), ("1.190 incl 19% vat", "1000"), ("3,125 m x 2 m", "6.25 m²"), ("3,125 m in cm", "312.5 cm"), ("10.000 kg in t", "10 t"), ("1.500 * 2", "3000"), ("1,250 + 1", "2.25"), ("0.125 * 8", "1")], comma) == ""
+    let point = Moment { style: .Some(DateStyle {}) }
+    for m in [point.clone(), Moment {}] { assert wrong_in([("1.200 lei + 19%", "1.43 RON"), ("3,125 m x 2 m", "6250 m²"), ("1,250 + 1", "1251"), ("1.250 + 1", "2.25")], m) == "" }
+    // These can be read in one way only.
+    for m in [comma, point] { assert wrong_in([("1'200 * 2", "2400"), ("1'200'000 / 12", "100,000"), ("1.500.000 / 12", "125,000"), ("1.200.000 lei / 12", "100,000 RON"), ("192.168.100.200 / 24", "none"), ("192.168.1.1", "none"), ("5'11 in cm", "180.34 cm")], m) == "" }
+    assert said_numbers("v1.200 of 1.200.", .Some(DateStyle { comma: true })) == "v1.200 of 1200."
+    assert wrong_sums([("20% off 0,500", "0.40"), ("0,125 in %", "12.5%"), ("20% off 1234,567", "987.65"), ("20% off 1 200", "960"), ("20% off 1.200,50", "960.40"), ("average of 1,000 and 2,000", "1500"), ("sum of 12,50 and 7,50", "20"), ("average of 1,5 and 2,5", "2"), ("average of 3,5,7", "5"), ("average of 10, 20 and 30", "20")]) == ""
+}
+
+test "feet and angles are not lost in a sum" {
+    assert wrong_sums([("5' x 3", "none"), ("5' + 2", "none"), ("6'2 + 3", "none"), ("90 / 2 °", "none"), ("sin(30°) * 2", "1"), ("2 * sin 45°", "1.4142135624")]) == ""
+}
+
+test "pace is told from a clock, and only a scale has a 1 on one side" {
+    assert wrong_sums([("10 km in 55:30", "10.81 km/h"), ("10 km in 1:45", "5.714 km/h"), ("1 mile in 4:30", "13.33 mph"), ("400 m in 1:12", "20 km/h"), ("marathon in 3:45:20", "11.24 km/h"), ("5 km at 17:30", "none"), ("2 miles at 8:30", "none"), ("100 m 4:3", "none"), ("27 inch 16:9", "23.53 × 13.24 in"), ("27\" 2560x1440 ppi", "108.79 ppi"), ("download 10 GB 100 Mbps", "13 minutes 20 seconds")]) == ""
+}
+
+test "sums in other words, functions and bases" {
+    assert wrong_sums([("2 1/2 + 1 1/4", "3.75"), ("½ of 90", "45"), ("3½ * 2", "7"), ("arcsin(0.5)", "0.5235987756"), ("lg(100)", "2"), ("log_2(8)", "3"), ("sqrt(2,25)", "1.5"), ("abs(-2,5)", "2.5"), ("nCr(5,2)", "10"), ("5 choose 2", "10"), ("max(3;5;9)", "9"), ("max(1,5; 2,5)", "2.5"), ("2⁴", "16"), ("10⁻³", "0.001"), ("10²³", "100,000,000,000,000,000,000,000")
+        ("0.75 as a fraction", "3/4"), ("25% as a fraction", "1/4"), ("1.75 as a fraction", "7/4"), ("1 3/4 as decimal", "1.75"), ("255 hex", "0xFF"), ("hex 255", "0xFF"), ("ff in decimal", "255"), ("cafe in decimal", "51,966"), ("1e5 in decimal", "100000"), ("feb to dec", "none"), ("1010 binary", "none"), ("1,000 in hex", "0x3E8"), ("roman 2024", "MMXXIV")
+        ("4/12 pitch", "33.33%"), ("1 in 20 slope", "5%"), ("slope 5 cm / 1 m", "5%"), ("1 in 20", "none")]) == ""
+}
+
+test "tips, taxes and prices in any money" {
+    assert wrong_sums([("119 ron - 19% tva", "100 RON"), ("20% off 80 lei", "64 RON"), ("45 gbp + 15% tip", "£51.75"), ("120 lei split 4", "30 RON each"), ("45 all split 3", "none"), ("50 + 30 + 21% vat", "96.80"), ("3 * 19.99 + 21% vat", "72.56"), ("100 vat 19%", "119"), ("vat in 119 at 19%", "19"), ("5 euros times 3", "€15"), ("1.45 eur/l * 50 l", "€72.50"), ("€12/kg * 300 g", "€3.60"), ("25 eur/h * 8 h", "€200")]) == ""
+    assert std.text.join([a.text.clone() for a in both_shares("tip $$80")], " ") == "$$8 $$12 $$16" && both_shares("tip").len() == 0u64
+}
+
+test "paper, screens and cups" {
+    assert wrong_sums([("us letter in mm", "215.9 × 279.4 mm"), ("dl envelope", "110 × 220 mm"), ("a4 landscape", "297 × 210 mm"), ("a4 area", "0.06237 m²"), ("4x6 at 300 dpi", "1200 × 1800 px"), ("1920x1080 at 50%", "960 × 540"), ("1920x1080 scaled to 1280", "1280 × 720"), ("4000x3000 megapixels", "12 MP")
+        ("1 cup of flour in grams", "≈ 120 g"), ("1 stick of butter in grams", "≈ 113 g"), ("100 g flour in cups", "≈ 0.83 cups"), ("1 cup of tea in grams", "none")]) == ""
+}
+
+test "colours that let something through, and those written otherwise" {
+    for (q, want) in [("rgba(255,0,0,.5)", "#ff000080"), ("#ff880080", "rgba(255, 136, 0, 0.5)"), ("#f008", "rgba(255, 0, 0, 0.53)"), ("255, 0, 0 to hex", "#ff0000"), ("0xff8800 to rgb", "rgb(255, 136, 0)"), ("hex #c8152f", "rgb(200, 21, 47)"), ("hsv(0,100,100)", "#ff0000"), ("hsv(210, 50, 80)", "#6699cc")] { assert color_row(q, 1) is .Some(row) && row.title == want }
+}

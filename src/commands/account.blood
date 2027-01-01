@@ -1,0 +1,265 @@
+/// Accounts that an extension signs in to: what `about.txt` says of one, and what goes to its service and comes back, as OAuth 2
+/// has it for apps on a computer (RFC 6749, 7636 and 8252). Nothing here asks anybody. sign_in.blood does.
+namespace bloodcast
+
+/// Where the browser leads back to. Its port stands before the path, and services for apps take any.
+const COMES_BACK_TO: str = "http://127.0.0.1"
+const COMES_BACK_AT: str = "/signin"
+/// What a line of `extra` can't change.
+priv const OURS: [str; 8] = ["response_type", "client_id", "client_secret", "redirect_uri", "scope", "state", "code_challenge", "code_challenge_method"]
+priv const MOST_EXTRAS: u64 = 12
+priv const MOST_TOKEN: u64 = 16384
+
+@derive(Eq)
+pub struct Account {
+    /// The page to sign in on, and the address that hands out tokens.
+    pub sign_in: str = ""
+    pub tokens: str = ""
+    pub scopes: str = ""
+    /// What the service calls the app. Empty when the user has to fill it in.
+    pub client: str = ""
+    /// Some services want a second word with it. In an app that anybody can take apart it is none that is secret.
+    pub with_secret: bool = false
+    pub client_secret: str = ""
+    /// The two go in a header instead of beside the rest.
+    pub basic: bool = false
+    pub extras: Vec<(str, str)> = []
+    /// For a service that takes only one address to come back to. Otherwise 0.
+    pub port: u64 = 0
+    /// Where it says who is signed in, and at which place of the answer.
+    pub who: str = ""
+    pub who_at: str = ""
+    /// Who that is, once it said.
+    pub name: str = ""
+}
+
+/// What a service hands out.
+@derive(Eq)
+pub struct Tokens {
+    pub access: str
+    pub renew: str = ""
+    /// Until when, in seconds since 1970, or 0 when it did not say.
+    pub until: i64 = 0
+    pub who: str = ""
+}
+
+/// Take a line of `about.txt` that is about an account. Returns false for one that is not.
+pub fn read_account(mut a: Account, word: str, said: str) -> bool {
+    let (first, rest) = word_and_text(said)
+    match word {
+        "sign-in" => a.sign_in = said.clone()
+        "tokens" => a.tokens = said.clone()
+        "scopes" => a.scopes = if a.scopes.len() > 0u64 { "${a.scopes} $said" } else { said.clone() }
+        "client" => a.client = said.clone()
+        "client-secret" => {
+            a.with_secret = true
+            a.client_secret = said.clone()
+        }
+        "basic" => a.basic = true
+        "extra" => {
+            let at = std.text.find(said, "=") ?? 0u64
+            if at > 0u64 && a.extras.len() < MOST_EXTRAS && !OURS.any(|o| o == said[0u64..at].lower()) { a.extras.push((said[0u64..at].clone(), said[at + 1u64..].clone())) }
+        }
+        "port" => a.port = std.num.parse_u64(said) ?? 1u64
+        "who" => {
+            a.who = first
+            a.who_at = rest
+        }
+        _ => return false
+    }
+    true
+}
+
+/// The setting that an address begins with, as in `{server}/oauth/token`, or `""`.
+priv fn site_named(address: str) -> str {
+    if !address.starts_with("{") { return "" }
+    let end = std.text.find(address, "}") ?? return ""
+    if end + 1u64 < address.len() && address.byte(end + 1u64) == 47u8 { address[1u64..end].clone() } else { "" }
+}
+
+/// `address` with the site that the user set, or `""` while there is none.
+pub fn account_address(e: Extension, address: str) -> str {
+    let id = site_named(address)
+    if id.len() == 0u64 { return if host_to_ask(address) is .Some(_) { address.clone() } else { "" } }
+    let .Some(at) = e.settings.find_index(|x| x.id == id && x.kind == "site") else { return "" }
+    let site = typed_site(e.settings[at].value)
+    if site.len() == 0u64 { "" } else { "${if site.starts_with("http://") { site } else { "https://$site" }}${address[id.len() + 2u64..]}" }
+}
+
+/// Whether `address` can be asked by `e`: it said that it asks the site, or it is the one that the user sets.
+priv fn may_get_token(e: Extension, address: str) -> bool {
+    let id = site_named(address)
+    if id.len() > 0u64 { return e.needs.contains("internet {$id}") && e.settings.any(|x| x.id == id && x.kind == "site") }
+    may_ask(e, address)
+}
+
+/// Whether the account `a` of `e` says enough, and keeps to the sites that `e` names.
+pub fn whole_account(e: Extension, a: Account) -> bool {
+    let page = site_named(a.sign_in)
+    let shown = if page.len() > 0u64 { e.settings.any(|x| x.id == page && x.kind == "site") } else { host_to_ask(a.sign_in) is .Some(_) }
+    shown && !a.sign_in.contains("#") && !says_ours(a.sign_in) && may_get_token(e, a.tokens) && (a.who.len() == 0u64 || (may_get_token(e, a.who) && a.who_at.len() > 0u64)) && (a.port == 0u64 || (a.port >= 1024u64 && a.port < 65536u64))
+}
+
+/// Whether the address of a page has a word in it that only Bloodcast says: some services listen to the first of two.
+priv fn says_ours(address: str) -> bool {
+    let at = std.text.find(address, "?") ?? return false
+    let words = address[at + 1u64..].clone()
+    words.split("&").any(|p| OURS.any(|o| o == from_form(p.split("=")[0u64].clone()).lower().trim()))
+}
+
+/// Where the browser leads back to, on `port`.
+pub fn comes_back(port: u64) -> str { "$COMES_BACK_TO${if port > 0u64 { ":$port" } else { "" }}$COMES_BACK_AT" }
+
+/// What has to be filled in before one can sign in, as settings that stand before the account. Their names have a dot, which no
+/// other name can have: the program is never told them, and can't ask for them to be filled in anywhere.
+pub fn with_client_settings(settings: Vec<ExtensionSetting>) -> Vec<ExtensionSetting> {
+    let out: Vec<ExtensionSetting> = []
+    for x in settings {
+        if x.kind == "account" {
+            let base = ExtensionSetting { id: "", name: "", link: x.link.clone(), must: x.must }
+            let about = "Register an app there that leads back to ${comes_back(x.account.port)}"
+            if x.account.client.len() == 0u64 { out.push(ExtensionSetting { id: "${x.id}.client", name: "Client ID", about: about.clone(), ..base.clone() }) }
+            if x.account.with_secret && x.account.client_secret.len() == 0u64 { out.push(ExtensionSetting { id: "${x.id}.secret", name: "Client Secret", about, kind: "secret", ..base }) }
+        }
+        out.push(x.clone())
+    }
+    out
+}
+
+/// Whether `id` names something of an account that only Bloodcast knows.
+pub fn is_inner(id: str) -> bool { id.contains(".") }
+
+pub fn account_of(e: Extension, id: str) -> Option<Account> { if e.settings.find_index(|x| x.id == id && x.kind == "account") is .Some(at) { .Some(e.settings[at].account.clone()) } else { .None } }
+
+/// The account `id` of `e` with what the user filled in for it. `secrets` are pairs of a name and a value.
+pub fn filled_account(e: Extension, id: str, secrets: Vec<(str, str)>) -> Option<Account> {
+    let a = account_of(e, id)?
+    if a.client.len() == 0u64 { if e.settings.find_index(|x| x.id == "$id.client") is .Some(at) { a.client = e.settings[at].value.clone() } }
+    if a.client_secret.len() == 0u64 { a.client_secret = one_of(secrets, "$id.secret") }
+    a.sign_in = account_address(e, a.sign_in)
+    a.tokens = account_address(e, a.tokens)
+    a.who = account_address(e, a.who)
+    if a.client.len() == 0u64 || a.sign_in.len() == 0u64 || !may_ask(e, a.tokens) { .None } else { .Some(a) }
+}
+
+pub fn one_of(pairs: Vec<(str, str)>, name: str) -> str { if pairs.find_index(|p| p.0 == name) is .Some(at) { pairs[at].1.clone() } else { "" } }
+
+// --- What goes to the service
+
+/// `bytes` as a word that nobody guesses.
+pub fn code_word(bytes: Vec<u8>) -> str { std.enc.base64_str(bytes, .UrlNoPad) }
+
+/// What the page is told of the word that only the token address gets to see.
+pub fn challenge_of(verifier: str) -> str { std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad) }
+
+priv fn as_form(pairs: Vec<(str, str)>) -> str { std.text.join(["${p.0}=${url_encode(p.1)}" for p in pairs if p.1.len() > 0u64], "&") }
+
+/// The page to open in the browser.
+pub fn sign_in_page(a: Account, back: str, state: str, verifier: str) -> str {
+    let all: Vec<(str, str)> = [("response_type", "code"), ("client_id", a.client.clone()), ("redirect_uri", back.clone()), ("scope", a.scopes.clone()), ("state", state.clone()), ("code_challenge", challenge_of(verifier)), ("code_challenge_method", "S256")]
+    for (name, value) in a.extras { all.push((url_encode(name), value.clone())) }
+    "${a.sign_in}${if a.sign_in.contains("?") { "&" } else { "?" }}${as_form(all)}"
+}
+
+/// What the token address is sent: its headers and its body, for an answer of the browser or to renew what there is.
+priv fn token_ask(a: Account, more: Vec<(str, str)>) -> (str, str) {
+    let all = more.clone()
+    let head = "Content-Type: application/x-www-form-urlencoded\nAccept: application/json"
+    if a.basic { head.push("\nAuthorization: Basic ${std.enc.base64_str("${url_encode(a.client)}:${url_encode(a.client_secret)}", .Standard)}") } else {
+        all.push(("client_id", a.client.clone()))
+        all.push(("client_secret", a.client_secret.clone()))
+    }
+    (head, as_form(all))
+}
+
+pub fn first_ask(a: Account, code: str, back: str, verifier: str) -> (str, str) { token_ask(a, [("grant_type", "authorization_code"), ("code", code.clone()), ("redirect_uri", back.clone()), ("code_verifier", verifier.clone())]) }
+
+pub fn renewing_ask(a: Account, renew: str) -> (str, str) { token_ask(a, [("grant_type", "refresh_token"), ("refresh_token", renew.clone())]) }
+
+/// Both as `Native.talk_fetch` takes them.
+pub fn tokens_request(a: Account, head: str, body: str) -> str { "${a.tokens}\0POST\0$head\0$body\0\0\0" }
+pub fn who_request(a: Account, access: str) -> str { "${a.who}\0GET\0Authorization: Bearer $access\0\0\0\0" }
+
+// --- What comes back
+
+priv fn from_form(text: str) -> str { std.text.from_utf8_slice((std.enc.percent_decode_form_bytes(text) ?? []).view_of()) ?? "" }
+
+/// The code or the error in the words that the browser brought.
+pub fn brought(words: str) -> (str, str) {
+    let code = ""
+    let error = ""
+    for part in words.split("&") {
+        if part.starts_with("code=") { code = from_form(part[5u64..].clone()) }
+        if part.starts_with("error=") { error = from_form(part[6u64..].clone()) }
+    }
+    (code, error)
+}
+
+priv fn found_at(text: str, path: str) -> str fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(text)
+    let .Some(at) = docs.next_doc()? else { return "" }
+    if path.len() == 0u64 {
+        return match at.kind()? {
+            .Str => at.as_str()?
+            .Number => std.text.from_utf8_slice(at.raw()?) ?? ""
+            _ => ""
+        }
+    }
+    if !(at.kind()? is .Object) { return "" }
+    let end = std.text.find(path, ".") ?? path.len()
+    let .Some(next) = at.get_field(path[0u64..end])? else { return "" }
+    let inner = std.text.from_utf8_slice(next.raw()?) ?? ""
+    found_at(inner, if end < path.len() { path[end + 1u64..].clone() } else { "" })?
+}
+
+/// The text or the number at `path` of some JSON, with a dot between the names, or `""`.
+pub fn json_at(text: str, path: str) -> str {
+    let found = try found_at(text, path)
+    if found is .Ok(said) { said } else { "" }
+}
+
+/// What can stand in a header and in our file.
+priv fn is_token(text: str) -> bool {
+    if text.len() == 0u64 || text.len() > MOST_TOKEN { return false }
+    for i in 0..text.len() { if text.byte(i) < 33u8 || text.byte(i) > 126u8 { return false } }
+    true
+}
+
+/// Who a signed word of the service is about. It came from the token address itself, so its seal needs no second look.
+priv fn who_in(word: str) -> str {
+    let parts = word.split(".")
+    if parts.len() != 3u64 { return "" }
+    let said = std.text.from_utf8_slice((std.enc.base64_decode_vec_with(parts[1], .UrlNoPad, .Lenient) ?? []).view_of()) ?? ""
+    for name in ["email", "preferred_username", "name"] {
+        let who = one_line(json_at(said, name), 100u64)
+        if who.len() > 0u64 { return who }
+    }
+    ""
+}
+
+/// Read what the token address answered at `now`. `None` when there is no token in it.
+pub fn read_tokens(text: str, now: i64) -> Option<Tokens> {
+    let access = json_at(text, "access_token")
+    let renew = json_at(text, "refresh_token")
+    if !is_token(access) || (renew.len() > 0u64 && !is_token(renew)) { return .None }
+    let lasts = std.num.parse_u64(json_at(text, "expires_in")) ?? 0u64
+    .Some(Tokens { access, renew, until: if lasts > 0u64 && lasts < 1000000000u64 { now + lasts.to_i64() } else { 0 }, who: who_in(json_at(text, "id_token")) })
+}
+
+// --- What is kept
+
+/// The lines of a file of secrets with what the account `id` got, or without all of it. Who that is stays when `t` doesn't say.
+pub fn with_tokens(text: str, id: str, t: Option<Tokens>) -> str {
+    let out = with_pair(with_pair(with_pair(text, id, .None), "$id.renew", .None), "$id.until", .None)
+    let .Some(n) = t else { return with_pair(out, "$id.who", .None) }
+    out = with_pair(out, id, .Some(n.access.clone()))
+    if n.renew.len() > 0u64 { out = with_pair(out, "$id.renew", .Some(n.renew.clone())) }
+    if n.until > 0 { out = with_pair(out, "$id.until", .Some("${n.until}")) }
+    if n.who.len() > 0u64 { with_pair(out, "$id.who", .Some(n.who.clone())) } else { out }
+}
+
+/// Whether the token of the account `id` runs out within a minute of `now`, and can be renewed.
+pub fn runs_out(secrets: Vec<(str, str)>, id: str, now: i64) -> bool {
+    let until: i64 = try { std.text.parse_i64(one_of(secrets, "$id.until"))? } catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    until > 0 && until < now + 60 && one_of(secrets, "$id.renew").len() > 0u64
+}

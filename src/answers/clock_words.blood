@@ -1,0 +1,44 @@
+/// The time of day in words: half past 5, quarter to six, seven thirty.
+namespace bloodcast
+
+/// Read an hour from one to twelve, in digits or as a word.
+priv fn Reader.small_hour(mut r: Reader) -> Option<i64> {
+    let start = r.at
+    let n = r.digits(0u64)
+    if n is .Some(_) { r.at += 1 } else { n = r.one_of(COUNT_WORDS).map { move i => i.to_i64() } }
+    if n is .Some(hour) { if hour >= 1 && hour <= 12 && !(r.is_tight(0u64) && (r.peek(0u64) == ":" || r.peek(0u64) == ".")) { return n } }
+    r.at = start
+    .None
+}
+
+/// Read `half past 5` or `quarter to six`. Five to six may be a stretch of time, so only a quarter goes before the hour.
+pub fn Reader.spoken_clock(mut r: Reader) -> Option<i64> {
+    let start = r.at
+    let _ = r.phrase("a")
+    let minutes: i64 = if r.phrase("half past") { 30 } else if r.phrase("quarter past") { 15 } else if r.phrase("quarter to") { -15 } else if r.any("twenty five past|twenty five minutes past") { 25 } else if r.any("twenty past|twenty minutes past") { 20 } else if r.any("ten past|ten minutes past") { 10 } else if r.any("five past|five minutes past") { 5 } else { 0 }
+    if minutes == 0 {
+        if r.digits(0u64) is .Some(n) { if n > 0 && n < 60 && !r.is_tight(1u64) {
+            r.at += 1
+            if r.any("past|minutes past") { minutes = n } else if r.phrase("minutes to") { minutes = -n }
+        } }
+    }
+    if minutes != 0 { if r.small_hour() is .Some(hour) {
+        let secs = floor_mod(hour * 3600 + minutes * 60, 43200)
+        if r.one_of("am pm") is .Some(half) { return .Some(secs + if half == 1u64 { 43200 } else { 0 }) }
+        return .Some(if secs < 3600 { secs + 43200 } else { secs })
+    } }
+    r.at = start
+    .None
+}
+
+/// Read the hour that `at` told of: `5`, `17`, `seven`, `seven thirty`.
+pub fn Reader.said_hour(mut r: Reader) -> Option<i64> {
+    if r.digits(0u64) is .Some(n) {
+        if r.peek(0u64).len() > 2u64 || r.is_tight(1u64) || n > 23 { return .None }
+        r.at += 1
+        return .Some(n * 3600)
+    }
+    let hour = r.small_hour()?
+    let minutes: i64 = if r.phrase("fifteen") { 15 } else if r.phrase("thirty") { 30 } else if r.phrase("forty five") { 45 } else { 0 }
+    .Some(hour * 3600 + minutes * 60)
+}
