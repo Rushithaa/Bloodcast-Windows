@@ -250,7 +250,7 @@ static void load_texts(void) {
 }
 
 // The text in the screenshot at `path`, to free, or NULL when it was not read since it was `changed`, in seconds since 1970.
-char *bloodcast_text_in(const char *path, int64_t changed) {
+char *bc_text_in(const char *path, int64_t changed) {
     AcquireSRWLockExclusive(&known.lock);
     load_texts();
     Known *k = known_at(path);
@@ -316,7 +316,7 @@ static DWORD WINAPI read_each(void *data) {
 }
 
 // Has the texts of the screenshots at `paths` read, one after the other. NULL ends them. They and the list are freed.
-void bloodcast_read_texts(char **paths) {
+void bc_read_texts(char **paths) {
     AcquireSRWLockExclusive(&known.lock);
     Task *task = known.reading ? NULL : malloc(sizeof *task);
     if (task) {
