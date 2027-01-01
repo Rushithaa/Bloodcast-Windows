@@ -19,5 +19,10 @@ Package {
             c_flags: ["-std=gnu23"]
             libs: ["m", "dl", "dbus-1", "wayland-client", "wayland-cursor", "xcb", "xcb-icccm", "xcb-randr", "xcb-render", "xcb-xfixes", "xcb-xinput", "xcb-xkb", "xcb-xtest", "xkbcommon"]
         }
+        windows: Link {
+            c_sources: ["native/windows/placeholders.c"]
+            c_flags: ["-std=gnu23", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-DNOMINMAX", "-Wno-unused-parameter"]
+            libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "advapi32", "dwmapi", "shlwapi"]
+        }
     } }
 }
