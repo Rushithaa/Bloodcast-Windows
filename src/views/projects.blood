@@ -304,6 +304,12 @@ pub fn project_of(s: State, item: ResultItem) -> Option<Project> { if item.kind 
 /// Opens a shell in the folder at `path`, which may be on another computer.
 pub fn shell_in(path: str, host: str) -> Action {
     let go = "cd ${shell_quoted(path)}"
+    if this_os() is .Windows {
+        if host.len() == 0u64 { return .RunInTerminal("Set-Location -LiteralPath ${powershell_quoted(path)}") }
+        // PowerShell takes the double quotes out of what it gives to a program.
+        let there = "$go && exec $$SHELL -l".replace("\"", "\\\"")
+        return .RunInTerminal("ssh -t ${powershell_quoted(host)} ${powershell_quoted(there)}")
+    }
     .RunInTerminal(if host.len() == 0u64 { go } else { "ssh -t ${shell_quoted(host)} ${shell_quoted("$go && exec \"$$SHELL\" -l")}" })
 }
 
