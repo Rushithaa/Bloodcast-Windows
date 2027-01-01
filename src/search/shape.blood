@@ -93,12 +93,23 @@ fn PaletteWindow.catch_up(mut p: PaletteWindow, mut s: State) needs { std.sys.Cl
     if now > p.w.now_ns { p.w.input_with(mut s, ui.Input.Tick { now_ns: now }, draw, on_msg) }
 }
 
+/// The room on a display for the layout, which counts from the bottom up. Windows counts down from the top of the first display.
+fn upright_room(m: ui.DisplayMetrics) -> ui.Rect {
+    let r = m.visible_rect()
+    if this_os() is .Windows { ui.Rect.new(r.x, 0.0 - r.y - r.h, r.w, r.h) } else { r }
+}
+
+/// Windows cuts off what does not show, and leaves the window as it is.
+priv fn PaletteWindow.go_to(mut p: PaletteWindow, os: Os, at: (f32, f32), tall: f32) needs { ui.WindowHost } {
+    let _ = if os is .Windows { p.sh.set_panel_origin(at.0, 0.0 - at.1 - WIN_H) } else { p.sh.set_panel_origin(at.0, at.1 + WIN_H - tall) }
+}
+
 /// Where in `r` the user let go of it. A bar needs room below it to unfold, and goes up to where there is some.
 fn PaletteWindow.left_at(mut p: PaletteWindow, s: State, r: ui.Rect) -> Away needs { ui.WindowHost, Native } {
     let moved = palette_moved(r, Native.palette_x(), Native.palette_y())
     if !is_bar(s) { return moved }
     let at = palette_place(r, moved)
-    let _ = p.sh.set_panel_origin(at.0, at.1 + WIN_H - wanted_h(s))
+    p.go_to(s.os, at, wanted_h(s))
     palette_moved(r, at.0, at.1)
 }
 
@@ -110,5 +121,5 @@ fn PaletteWindow.place(mut p: PaletteWindow, s: State) needs { ui.WindowHost, Na
     // The place is that of the whole window, and a bar has the same upper edge.
     let tall = wanted_h(s)
     Native.palette_tall(tall)
-    let _ = p.sh.set_panel_origin(at.0, at.1 + WIN_H - tall)
+    p.go_to(s.os, at, tall)
 }

@@ -6,10 +6,7 @@
 #include <math.h>
 #include <mmsystem.h>
 #include <shobjidl.h>
-// Without its constants, which two files of one program would then both have.
-#define __UIA_OtherConstants_MODULE_DEFINED__
-#include <uiautomationcore.h>
-#include <uiautomationcoreapi.h>
+#include "uia.h"
 
 #define SAID_CLASS L"BloodcastSaid"
 

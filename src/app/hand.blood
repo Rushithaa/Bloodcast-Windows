@@ -211,7 +211,7 @@ fn PaletteWindow.settle(mut p: PaletteWindow, mut s: State) needs { ui.WindowHos
     p.grabbed = false
     // The search may still be where the setup was, and a click there moves nothing.
     if p.grabbed_x == Native.palette_x() && p.grabbed_y == Native.palette_y() { return }
-    let r = (p.sh.window_display() ?? ui.DisplayMetrics.zero()).visible_rect()
+    let r = upright_room(p.sh.window_display() ?? ui.DisplayMetrics.zero())
     if r.w <= 0.0 || r.h <= 0.0 { return }
     let moved = p.left_at(s, r)
     // Where the setup is moved says nothing about the search.

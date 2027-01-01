@@ -242,7 +242,7 @@ priv fn show_control(mut s: State, w: ui.Scene<Msg>, was: ui.Id, now: ui.Id) -> 
 fn draw_settings(s: State, mut v: ui.View<Msg>) {
     let t = tones(s)
     let typed = s.pane.find.trim().len() > 0u64
-    v.stack("settings", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+    v.stack("settings", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: pane_ground(s) }) }) { mut v =>
         let menu = s.pane.touch.popup.key.len() > 0u64
         // A field has its own use for Esc.
         if !menu { v.key(ui.KeyIn.Escape, ui.Mods {}, .Pane(if s.pane.recording { .StopRecording } else { .Leave })) }
@@ -269,8 +269,14 @@ fn draw_settings(s: State, mut v: ui.View<Msg>) {
         note(mut v, s, t)
         popup_menu(mut v, s, t)
         editor_sheet(mut v, s, t)
-        lights(mut v, s, t)
+        // Windows has its own buttons above all of this.
+        if !(s.os is .Windows) { lights(mut v, s, t) }
     }
+}
+
+/// What lies under everything where the system puts no glass behind the window.
+priv fn pane_ground(s: State) -> Option<ui.Color> {
+    if !(s.os is .Windows) { .None } else if pane_light(s) { .Some(ui.Color.srgb(236u8, 236u8, 240u8, 1.0)) } else { .Some(ui.Color.srgb(28u8, 28u8, 31u8, 1.0)) }
 }
 
 /// A surface on the glass: the pane of the sidebar, or a card of rows.

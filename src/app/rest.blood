@@ -139,20 +139,20 @@ fn carried() -> str needs { Native } {
     text_from(n) { mut out => Native.carried(mut out) }
 }
 
-fn watch_key(id: u32, text: str) needs { Native } {
+fn watch_key(id: u32, text: str) -> bool needs { Native } {
     let hk = parse_hotkey(text) ?? Hotkey {}
-    let _ = Native.watch_key(id.to_u64(), hotkey_code(text, hk).to_u64(), mods_of(hk))
+    Native.watch_key(id.to_u64(), hotkey_code(text, hk).to_u64(), mods_of(hk)) == 1u64
 }
 
 /// Watch for all shortcuts. `apply_hotkeys` gives them the same numbers.
 priv fn watch_keys(s: State) needs { Native } {
     Native.drop_keys()
-    watch_key(HOTKEY_ID, s.prefs.hotkey)
+    let _ = watch_key(HOTKEY_ID, s.prefs.hotkey)
     let id = HOTKEY_ID
     for b in s.bindings {
         if b.shortcut.len() == 0u64 { continue }
         id += 1u32
-        watch_key(id, b.shortcut)
+        let _ = watch_key(id, b.shortcut)
     }
 }
 

@@ -32,9 +32,11 @@ jobs:
       # Blood makes no links and sets no dates or modes of files on Windows, which those of "posix" are about.
       - run: blood test --skip-tag mac --skip-tag posix
       - name: Build
-        run: blood build -o bloodcast.exe
-      - name: Put in the icon and the version
-        run: ./scripts/stamp-windows.ps1
+        shell: pwsh
+        run: |
+          blood build -o bloodcast.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/stamp-windows.ps1 bloodcast.exe
       - name: Pack
         shell: pwsh
         run: |

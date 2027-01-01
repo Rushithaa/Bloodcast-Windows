@@ -4,7 +4,7 @@ namespace bloodcast
 /// Look up what the window shows but Bloodcast does not decide.
 fn refresh_pane(mut s: State) needs { Native } {
     if !s.sandbox { s.pane.rights = Native.paste_rights() }
-    if s.os is .Mac && !s.sandbox {
+    if !(s.os is .Linux) && !s.sandbox {
         s.pane.input_sources.clear()
         let list = text_from(32768u64) { mut out => Native.input_sources(mut out) }
         for line in list.lines() {
@@ -79,6 +79,15 @@ fn hear_pane(mut s: State, key: str, value: str) {
 fn poll_pane(mut s: State) -> bool needs { Native } {
     let any = false
     loop {
+        // Asked for by what was heard last, or where Bloodcast draws the window, by a click in that.
+        if s.pane.want_app {
+            s.pane.want_app = false
+            if !s.sandbox { Native.form_choose_app() }
+        }
+        if s.pane.want_folder {
+            s.pane.want_folder = false
+            if !s.sandbox { Native.form_choose_folder() }
+        }
         let event = text_from(8192u64) { mut out => Native.form_event(mut out) }
         if event.len() == 0u64 { return any }
         any = true
@@ -88,17 +97,9 @@ fn poll_pane(mut s: State) -> bool needs { Native } {
             // The user may come back from System Settings.
             refresh_pane(mut s)
         } else if parts[0] == "no_chooser" {
-            pane_note(mut s, "Nothing here can show a file chooser. Install zenity or kdialog", true)
+            pane_note(mut s, if s.os is .Windows { "Windows could not show a file chooser" } else { "Nothing here can show a file chooser. Install zenity or kdialog" }, true)
             s.dirty = true
         } else { hear_pane(mut s, parts[0], value) }
-        if s.pane.want_app {
-            s.pane.want_app = false
-            if !s.sandbox { Native.form_choose_app() }
-        }
-        if s.pane.want_folder {
-            s.pane.want_folder = false
-            if !s.sandbox { Native.form_choose_folder() }
-        }
         // A sheet has its button for that, so what comes from there is all of it.
         if parts[0] == "import_words" { update(mut s, .Pane(.Import(.Unlock))) }
     }
