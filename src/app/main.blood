@@ -178,7 +178,7 @@ fn pull_scroll(mut s: State, w: ui.Scene<Msg>) {
 
 /// The room of the display it is going to be on.
 fn PaletteWindow.room_now(p: PaletteWindow) -> ui.Rect needs { ui.WindowHost } {
-    p.room ?? (p.sh.display_at_pointer() ?? p.sh.window_display() ?? ui.DisplayMetrics.zero()).visible_rect()
+    p.room ?? upright_room(p.sh.display_at_pointer() ?? p.sh.window_display() ?? ui.DisplayMetrics.zero())
 }
 
 /// Where it goes on screen.
@@ -328,7 +328,7 @@ fn PaletteWindow.play(mut p: PaletteWindow, mut s: State) -> bool needs { ui.Win
 /// The setup that was asked for in Settings has its place where that is now. `on` is the display of it, where Bloodcast draws
 /// Settings itself.
 fn PaletteWindow.takes_over(mut p: PaletteWindow, mut s: State, on: Option<ui.DisplayMetrics>) needs { ui.WindowHost, Native } {
-    let r = if on is .Some(d) { d.visible_rect() } else { ui.Rect.new(Native.form_room(0u64), Native.form_room(1u64), Native.form_room(2u64), Native.form_room(3u64)) }
+    let r = if on is .Some(d) { upright_room(d) } else { ui.Rect.new(Native.form_room(0u64), Native.form_room(1u64), Native.form_room(2u64), Native.form_room(3u64)) }
     let middle = Native.form_middle()
     if middle == NOWHERE || r.w <= 0.0 || r.h <= 0.0 { return }
     p.room = .Some(r)
