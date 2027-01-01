@@ -923,7 +923,7 @@ pub fn pane_event(s: State, key: str, value: str) -> Option<PaneMsg> {
         "check_now" => .Some(.CheckNow)
         "log" => .Some(.Do(.ShowLog))
         "opening" => .Some(.Replay)
-        "releases" => .Some(.Do(.Open(RELEASES_URL)))
+        "releases" => .Some(.Do(.Open(releases_url(s.os))))
         "source" => .Some(.Do(.Open(REPO_URL)))
         "issues" => .Some(.Do(.Open("$REPO_URL/issues")))
         _ => .None

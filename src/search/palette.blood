@@ -860,7 +860,7 @@ pub fn update(mut s: State, move msg: Msg) {
         .UseIn => if leave_menu(mut s) { use_in(mut s) },
         .RightClick { x, y } => right_click(mut s, x, y),
         .Miss => {},
-        .GetUpdate => s.action = .Open(RELEASES_URL),
+        .GetUpdate => s.action = .Open(releases_url(s.os)),
         .Visit(to) => s.action = .Open(to.clone()),
         .ToPart(i) => log_to_part(mut s, i),
         .Film(url) => s.log.press = url.clone(),
