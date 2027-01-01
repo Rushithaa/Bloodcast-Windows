@@ -958,7 +958,11 @@ void bc_layout_switched(HKL before, HKL chosen) {
     if (layout_before != chosen) RegSetKeyValueW(HKEY_CURRENT_USER, OWN_KEY, L"LayoutToRestore", REG_BINARY, &left, sizeof left);
 }
 
+// hotkeys.c gives back the layout it switched from, when it has one.
+__attribute__((weak)) void bc_restore_input(void) {}
+
 void bloodcast_restore_input(void) {
+    bc_restore_input();
     if (!layout_before) return;
     // A layout that the user chose since stays.
     if (layout_chosen != layout_before && GetKeyboardLayout(0) == layout_chosen) ActivateKeyboardLayout(layout_before, 0);
