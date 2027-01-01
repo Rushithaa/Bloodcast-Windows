@@ -20,5 +20,15 @@ char *bc_utf8(const wchar_t *text, size_t *len);
 char *bc_utf8_path(const wchar_t *text, size_t *len);
 /// Write `text` to `out` if it fits in `cap`, and return how long it is either way.
 uint64_t bc_give(const void *text, size_t len, uint8_t *out, size_t cap);
+/// What was copied or looked like under `id`, see `clipboard_picture`, or NULL. Only for the main thread, until `pictures_keep`.
+const uint8_t *bloodcast_picture(uint64_t id, size_t *len);
+/// Have the text in the screenshots at `paths` read, one after the other. NULL ends them. They and the list are freed.
+void bloodcast_read_texts(char **paths);
+/// The text in the screenshot at `path`, to free, or NULL when it was not read since it was `changed`, in seconds since 1970.
+char *bloodcast_text_in(const char *path, int64_t changed);
+/// A run that is no process, such as the reading of a picture: the number of a new one that keeps what it prints, or 0, and its end, from
+/// any thread, with all that it printed and a code, 0 when it went well.
+uint64_t bc_run_begin(void);
+void bc_run_end(uint64_t run, const void *printed, size_t len, uint32_t code);
 /// The palette's window, or NULL before there is one.
 HWND bc_palette(void);

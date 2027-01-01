@@ -16,8 +16,7 @@ static const IID engines_iid = { 0x5bffa85a, 0x3384, 0x3540, { 0x99, 0x40, 0x69,
 static const IID bitmaps_iid = { 0xdf0385db, 0x672f, 0x4a9d, { 0x80, 0x6e, 0xc2, 0x44, 0x2f, 0x34, 0x3e, 0x86 } };
 static const IID buffers_iid = { 0x320b7e22, 0x3cb0, 0x4cdf, { 0x86, 0x63, 0x1d, 0x28, 0x91, 0x00, 0x65, 0xeb } };
 
-// A run that is no process, for `bloodcast_run_read` and the rest: whoever keeps the runs has these. Each is the number of a new one, or 0,
-// and its end, from any thread, with all that it printed and a code, 0 when it went well. Without them no picture can be read.
+// Until whoever keeps the runs has these, no picture is read.
 #ifndef HAS_RUNS
 __attribute__((weak)) uint64_t bc_run_begin(void) { return 0; }
 __attribute__((weak)) void bc_run_end(uint64_t run, const void *printed, size_t len, uint32_t code) { (void)run, (void)printed, (void)len, (void)code; }

@@ -22,8 +22,10 @@ fn finish(mut s: State, ok: bool, problem: str) {
 }
 
 fn put_on_clipboard(mut s: State, mut sh: ui.Window, text: str) needs { ui.WindowHost, Native } {
-    let ok = sh.clipboard_write(text)
-    if ok && is_hidden(s, text) { Native.mark_secret() }
+    // The history of Windows would take a secret before a mark that comes after it.
+    let marked = s.os is .Windows && is_hidden(s, text)
+    let ok = if marked { Native.style_copy(0u64, text) == 1u64 } else { sh.clipboard_write(text) }
+    if ok && !marked && is_hidden(s, text) { Native.mark_secret() }
     // This change is ours: it must not come back as something the user copied.
     if ok { s.clip_stamp = Native.clipboard_stamp() }
     finish(mut s, ok, "Could not copy it. Try again")
@@ -450,7 +452,7 @@ fn execute_action(mut s: State, mut sh: ui.Window, move act: Action) needs { ui.
             s.want_paste = s.want_hide
         }
         .CopyWords { id, path } => {
-            if Native.texts_state() == 2u64 { return finish(mut s, false, "Install Tesseract to read the text in images") }
+            if Native.texts_state() == 2u64 { return finish(mut s, false, if s.os is .Windows { "Add a language in Windows Settings to read the text in images" } else { "Install Tesseract to read the text in images" }) }
             let run = Native.read_picture(id, path)
             finish(mut s, run > 0u64, if path.len() > 0u64 { gone(path) } else { "The image is not there any more" })
             if run > 0u64 {

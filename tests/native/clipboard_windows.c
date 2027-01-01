@@ -3,9 +3,6 @@
 #define COPIES_ITEM L"Bloodcast/Test of kept copies"
 #define TEXTS_FOLDER L"Bloodcast test"
 #define HAS_RUNS
-#include <stdint.h>
-static uint64_t bc_run_begin(void);
-static void bc_run_end(uint64_t run, const void *printed, size_t len, uint32_t code);
 #include "../../native/windows/clipboard.c"
 #include <aclapi.h>
 
@@ -16,8 +13,8 @@ int64_t bloodcast_target(void) { return (int64_t)(LONG_PTR)target; }
 static _Atomic int run_ended;
 static char *run_said;
 static uint32_t run_code;
-static uint64_t bc_run_begin(void) { run_ended = 0; return 7; }
-static void bc_run_end(uint64_t run, const void *printed, size_t len, uint32_t code) {
+uint64_t bc_run_begin(void) { run_ended = 0; return 7; }
+void bc_run_end(uint64_t run, const void *printed, size_t len, uint32_t code) {
     free(run_said);
     run_said = calloc(len + 1, 1);
     memcpy(run_said, printed, len);
