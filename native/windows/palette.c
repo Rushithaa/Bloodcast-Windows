@@ -257,12 +257,12 @@ static void look_through(HWND window) {
     clear_backdrop = there;
 }
 
-// Returns 1 when the system blurs what is behind the palette. Then only a shade goes over it, and else it has to paint a ground.
+// Returns 2 when the system blurs what is behind the palette, and only a shade goes over that. Without it the palette paints all.
 // Of `edge` only the films need to know where the list fades.
 uint64_t bloodcast_glass_sync(float scrim_alpha, float fade_h, const float *edge, size_t edges, const float *rects, size_t count) {
     (void)scrim_alpha, (void)rects, (void)count;
     if (edges >= 3) bc_palette_fade = (PaletteFade){ edge[0], edge[1], edge[2], fade_h };
-    return watched(TURN_PALETTE) && clear_backdrop;
+    return watched(TURN_PALETTE) && clear_backdrop ? 2 : 0;
 }
 
 // --- Among other windows

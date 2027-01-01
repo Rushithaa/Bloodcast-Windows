@@ -276,7 +276,11 @@ fn PaletteWindow.show(mut p: PaletteWindow, mut s: State) needs { ui.WindowHost,
     let _ = p.w.step_host_with(s, mut p.sh, draw)
     if !s.setup.on { p.w.input_with(mut s, ui.Input.Focus { id: search_id() }, draw, on_msg) }
     if s.scroll_push { push_scroll(mut s, mut p.w) }
-    if !s.headless { s.native_glass = sync_glass(s, p.w) }
+    if !s.headless {
+        let glass = sync_glass(s, p.w)
+        s.native_glass = glass == 1u64
+        s.blurs_behind = glass == 2u64
+    }
     let seen = seen_art(s)
     p.drawn = s.query.clone()
     s.art.lie_on(mut p.sh, !(ground(s) is .Paint))
@@ -402,8 +406,9 @@ fn PaletteWindow.frame(mut p: PaletteWindow, mut s: State, dirty: bool) needs { 
     }
     p.sh.a11y_dirty = held
     Native.turn_back()
-    if native != s.native_glass {
-        s.native_glass = native
+    if (native == 1u64) != s.native_glass || (native == 2u64) != s.blurs_behind {
+        s.native_glass = native == 1u64
+        s.blurs_behind = native == 2u64
         s.dirty = true
     }
 }
@@ -577,7 +582,7 @@ priv fn open_window(s: State, rested: bool) -> ui.Window needs { ui.WindowHost, 
     if !sh.is_open() { return sh }
     set_type(mut sh, s.os)
     if s.headless { return sh }
-    if !sh.set_glass(ui.GlassKnobs.glass(ui.GlassStyle.Clear, PANEL_RADIUS)) { std.sys.Stdio.eprintln("bloodcast: native glass is not available on this system") }
+    if !sh.set_glass(ui.GlassKnobs.glass(ui.GlassStyle.Clear, PANEL_RADIUS)) && !(s.os is .Windows) { std.sys.Stdio.eprintln("bloodcast: native glass is not available on this system") }
     let _ = sh.set_dock_icon_visible(false)
     sh
 }

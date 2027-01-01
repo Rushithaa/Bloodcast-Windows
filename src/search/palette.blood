@@ -240,6 +240,8 @@ pub struct State {
     pub render_failed: bool = false
     /// Native glass views sit behind the footer controls, so `draw` must not paint its own.
     pub native_glass: bool = false
+    /// Windows blurs what is behind the palette. Its controls are still those that `draw` paints.
+    pub blurs_behind: bool = false
     /// The user asked macOS for more contrast.
     pub more_contrast: bool = false
 }
