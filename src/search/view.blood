@@ -687,7 +687,6 @@ fn draw(s: State, mut v: ui.View<Msg>) {
     let grown = v.spring("grown_${s.shows}", if menu { 1.0 } else { 0.0 }, ui.motion.MORPH)
     let menu_in = arrived(v.spring("menus_${s.shows}", s.menus.to_f32(), ui.motion.SWIFT), s.menus)
 
-    let linux = s.os is .Linux
     let root_st = v.style(panel_style(s))
     let field_font = ui.Font.sized(20.0, TYPE_TEXT)
     let field_st = v.style(ui.Style {
