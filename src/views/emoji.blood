@@ -334,8 +334,9 @@ pub fn set_tone(mut s: State, tone: u64) {
     rebuild(mut s)
 }
 
-/// Whether the system has to say that it can draw `e`. A Mac has every symbol, and Linux those of its fonts.
-priv fn is_doubtful(e: Emoji, os: Os) -> bool { e.doubt || (e.symbol && !(os is .Mac)) }
+/// Whether the system has to say that it can draw `e`. A Mac has every symbol, and Linux those of its fonts. The emoji of Windows
+/// are as old as it is, and have no flags.
+priv fn is_doubtful(e: Emoji, os: Os) -> bool { e.doubt || os is .Windows || (e.symbol && !(os is .Mac)) }
 
 /// What a system may be unable to draw, a line for each, after an emoji that every system with a font for them has.
 pub fn doubtful(list: Vec<Emoji>, os: Os) -> str {
