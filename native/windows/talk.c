@@ -243,6 +243,24 @@ static uint64_t run_add(Run *r) {
     return number;
 }
 
+// A run that is no process, such as the reading of a picture: see host.h.
+uint64_t bc_run_begin(void) {
+    Run *r = calloc(1, sizeof *r);
+    if (!r) abort();
+    r->kept = true;
+    if (!(r->out = unnamed_file())) { free(r); return 0; }
+    return run_add(r);
+}
+
+void bc_run_end(uint64_t number, const void *printed, size_t len, uint32_t code) {
+    enter();
+    Run *r = run_of(number);
+    leave();
+    if (!r) return;
+    if (len && !write_all(r->out, printed, len)) code = 1;
+    run_ended(r, short_code(code));
+}
+
 static wchar_t *base64_of(const wchar_t *script) {
     DWORD size = (DWORD)(wcslen(script) * sizeof *script), room = 0;
     CryptBinaryToStringW((const BYTE *)script, size, CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF, NULL, &room);
