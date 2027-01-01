@@ -729,14 +729,16 @@ fn hotkey_code(text: str, hk: Hotkey) -> u32 needs { Native } {
 }
 
 fn register(mut sh: ui.Window, id: u32, text: str) -> bool needs { ui.WindowHost, Native } {
+    // Blood has room for 16 there, by other numbers.
+    if this_os() is .Windows { return watch_key(id, text) }
     let _ = sh.unregister_hotkey(id)
     let hk = parse_hotkey(text) ?? Hotkey {}
     sh.register_hotkey(id, hotkey_code(text, hk), ui.Mods { cmd: hk.cmd, opt: hk.opt, ctrl: hk.ctrl, shift: hk.shift })
 }
 
 /// Give back every shortcut.
-fn drop_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost } {
-    if !s.sandbox { for i in 0..s.bound.len() + 1u64 { let _ = sh.unregister_hotkey(HOTKEY_ID + i.to_u32()) } }
+fn drop_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
+    if !s.sandbox && this_os() is .Windows { Native.drop_keys() } else if !s.sandbox { for i in 0..s.bound.len() + 1u64 { let _ = sh.unregister_hotkey(HOTKEY_ID + i.to_u32()) } }
     s.bound.clear()
 }
 
@@ -762,17 +764,17 @@ priv fn is_systems(text: str) -> bool needs { Native } {
 fn apply_hotkeys(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
     drop_hotkeys(mut s, mut sh)
     let kept = !s.sandbox && is_kept(s.prefs.hotkey)
-    let ok = s.sandbox || register(mut sh, HOTKEY_ID, s.prefs.hotkey) && !kept && !(s.os is .Mac && is_systems(s.prefs.hotkey))
+    let ok = s.sandbox || register(mut sh, HOTKEY_ID, s.prefs.hotkey) && !kept && !(!(s.os is .Linux) && is_systems(s.prefs.hotkey))
     for i in 0..s.bindings.len() {
         if s.bindings[i].shortcut.len() == 0u64 { continue }
         s.bound.push(s.bindings[i].target.clone())
         s.bindings[i].kept = !s.sandbox && is_kept(s.bindings[i].shortcut)
         let took = s.sandbox || register(mut sh, HOTKEY_ID + s.bound.len().to_u32(), s.bindings[i].shortcut)
-        s.bindings[i].refused = !took || (!s.sandbox && s.os is .Mac && is_systems(s.bindings[i].shortcut))
+        s.bindings[i].refused = !took || (!s.sandbox && !(s.os is .Linux) && is_systems(s.bindings[i].shortcut))
     }
     let caps = said_keys(s, s.prefs.hotkey)
     s.by_hand = !s.sandbox && Native.shortcut_by_hand() == 1u64
-    tell_refusal(mut s, if ok || s.by_hand { "" } else { "${if kept { "Another app keeps" } else { s.os.pick("macOS refused", "Your desktop refused") }} $caps. Choose another shortcut in Settings" })
+    tell_refusal(mut s, if ok || s.by_hand { "" } else { "${if kept { "Another app keeps" } else { s.os.pick3("macOS refused", "Your desktop refused", "Windows refused") }} $caps. Choose another shortcut in Settings" })
 }
 
 /// Switch to the shortcut that was just recorded, for Bloodcast itself or for a target. When it cannot be
@@ -790,12 +792,12 @@ fn try_hotkey(mut s: State, mut sh: ui.Window) needs { ui.WindowHost, Native } {
     } else if target.len() > 0u64 && old.len() == 0u64 && shortcut_count(s.bindings) >= MAX_SHORTCUTS {
         "All $MAX_SHORTCUTS shortcuts are in use. Remove one first"
     } else if is_systems(text) {
-        "${s.os.pick("macOS", "Your desktop")} uses $caps itself. Type another one"
+        "${s.os.pick3("macOS", "Your desktop", "Windows")} uses $caps itself. Type another one"
     } else if !s.sandbox && is_kept(text) {
         "Another app keeps $caps for itself. Type another one"
     } else if !s.sandbox && !register(mut sh, HOTKEY_ID, text) {
         // Tried under Bloodcast's own number, which is free while recording.
-        "${s.os.pick("macOS", "Your desktop")} refused $caps. Type another one"
+        "${s.os.pick3("macOS", "Your desktop", "Windows")} refused $caps. Type another one"
     } else { "" }
     if problem.len() > 0u64 {
         pane_note(mut s, problem, true)
