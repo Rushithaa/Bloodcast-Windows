@@ -318,10 +318,15 @@ static bool take_body(Ask *a, HINTERNET r, size_t most, ULONGLONG until) {
     char *some = malloc(65536);
     if (!some) abort();
     bool ok = false;
+    // WinHTTP takes a line that breaks off for the end. What it unpacks itself has another length than it was sent with.
+    char *packed = header_of(r, "Content-Encoding", &(DWORD){ 0 }), *length = header_of(r, "Content-Length", &(DWORD){ 0 });
+    const bool bare = !strcmp(a->part[1], "HEAD") || a->code == 204 || a->code == 304;
+    const uint64_t due = length && !packed && !bare ? strtoull(length, NULL, 10) : 0;
+    free(packed), free(length);
     for (size_t came = 0;;) {
         DWORD n = 0;
         if (GetTickCount64() >= until || !WinHttpReadData(r, some, 65536, &n)) break;
-        if (!n) { ok = true; break; }
+        if (!n) { ok = came >= due; break; }
         if ((came += n) > most) break;
         if (a->into && a->code < 300) { if (!write_all(a->into, some, n)) break; }
         else text_add(&a->body, some, n);

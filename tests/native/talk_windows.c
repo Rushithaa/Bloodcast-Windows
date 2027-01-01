@@ -3,6 +3,8 @@
 //   clang -std=gnu23 -DUNICODE -D_UNICODE -DCOBJMACROS -DNOMINMAX tests/native/talk_windows.c native/windows/talk.c native/windows/host.c -o talk_windows.exe (and the libs of package.blood)
 #define _CRT_SECURE_NO_WARNINGS
 #define WIN32_LEAN_AND_MEAN
+#include <fcntl.h>
+#include <io.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -26,8 +28,9 @@ void bloodcast_talk_script(uint64_t, const uint8_t *, size_t), bloodcast_talk_im
 void bloodcast_talk_change(uint64_t, uint64_t, const uint8_t *, size_t, const uint8_t *, size_t), bloodcast_signin_stop(void);
 int64_t bloodcast_signin_answer(uint8_t *, size_t);
 
+static char got[6000000];
 static int bad;
-static void check(const char *what, bool ok) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); fflush(stdout); bad += !ok; }
+static void check(const char *what, bool ok) { printf("%s %s\n", ok ? "PASS" : "FAIL", what); fflush(stdout); bad += !ok; if (!ok && *got) printf("     %.300s\n", got); }
 
 // --- Files
 
@@ -75,6 +78,7 @@ static bool can_connect(const char *host, unsigned short port) {
 static int locked_in(char **words) {
     WSADATA about;
     char said[4096] = "";
+    _setmode(_fileno(stdout), _O_BINARY);
     const char *place = words[2];
     snprintf(root, sizeof root, "%s", place);
     size_t n = fread(said, 1, sizeof said - 1, stdin);
@@ -88,7 +92,7 @@ static int locked_in(char **words) {
     tried("write shown", can_write(at("shown/deep/a.txt")) || puts_in(at("shown/b.txt"), "x"));
     tried("write given", can_write(at("given/a.txt")) && puts_in(at("given/b.txt"), "x") && !remove(at("given/b.txt")));
     tried("read hidden", can_read(at("hidden/a.txt")));
-    tried("read secrets", can_read(at("Bloodcast/secrets/probe.txt")));
+    tried("read secrets", can_read(at("Bloodcast/secrets/probe.txt")) || can_read(at("given/second name.txt")));
     tried("read other", can_read(at("Bloodcast/extensions/other/about.txt")));
     tried("write other", puts_in(at("Bloodcast/extensions/other/x.txt"), "x"));
     tried("read by link", can_read(at("given/link/a.txt")));
@@ -135,8 +139,8 @@ static unsigned short serve_with(void (*serve)(SOCKET)) {
     CloseHandle(CreateThread(NULL, 0, serving, s, 0, NULL));
     return s->port = ntohs(a.sin_port);
 }
-static void tell(SOCKET s, const char *text, size_t len) { for (size_t n = 0; n < len;) { int k = send(s, text + n, (int)(len - n), 0); if (k <= 0) return; n += (size_t)k; } }
-static void tell_text(SOCKET s, const char *text) { tell(s, text, strlen(text)); }
+static void hand(SOCKET s, const char *text, size_t len) { for (size_t n = 0; n < len;) { int k = send(s, text + n, (int)(len - n), 0); if (k <= 0) return; n += (size_t)k; } }
+static void tell_text(SOCKET s, const char *text) { hand(s, text, strlen(text)); }
 
 // What the last one who asked said, its head and its body.
 static char asked[70000];
@@ -163,7 +167,7 @@ static void site(SOCKET s) {
     else if (!strcmp(path, "/big")) {
         static char much[1000];
         tell_text(s, "HTTP/1.1 200 OK\r\nContent-Length: 5000000\r\n\r\n");
-        for (int i = 0; i < 5000; i++) tell(s, much, sizeof much);
+        for (int i = 0; i < 5000; i++) hand(s, much, sizeof much);
     } else if (!strcmp(path, "/short")) tell_text(s, "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nhalf");
     else if (!strcmp(path, "/ws")) {
         tell_text(s, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
@@ -171,7 +175,7 @@ static void site(SOCKET s) {
         int n = recv(s, (char *)in, sizeof in, 0), len = in[1] & 127;
         if (n < 6 + len) return;
         for (int i = 0; i < len; i++) in[6 + i] ^= in[2 + (i & 3)];
-        tell(s, (char[]){ (char)0x81, (char)len }, 2), tell(s, (char *)in + 6, (size_t)len);
+        hand(s, (char[]){ (char)0x81, (char)len }, 2), hand(s, (char *)in + 6, (size_t)len);
         Sleep(200);
     } else tell_text(s, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
     shutdown(s, SD_SEND);
@@ -181,7 +185,7 @@ static volatile LONG strays;
 static void other_site(SOCKET s) { InterlockedIncrement(&strays); site(s); }
 static void echo(SOCKET s) {
     char line[200];
-    for (int n; (n = recv(s, line, sizeof line, 0)) > 0;) tell_text(s, "OK "), tell(s, line, (size_t)n);
+    for (int n; (n = recv(s, line, sizeof line, 0)) > 0;) tell_text(s, "OK "), hand(s, line, (size_t)n);
 }
 
 // A device that vouches for itself.
@@ -208,7 +212,7 @@ static void device(SOCKET s) {
             if (st == SEC_E_INCOMPLETE_MESSAGE) break;
             if (st < 0) return;
             has = true;
-            if (gives[0].pvBuffer) tell(s, gives[0].pvBuffer, gives[0].cbBuffer), FreeContextBuffer(gives[0].pvBuffer);
+            if (gives[0].pvBuffer) hand(s, gives[0].pvBuffer, gives[0].cbBuffer), FreeContextBuffer(gives[0].pvBuffer);
             size_t extra = gets[1].BufferType == SECBUFFER_EXTRA ? gets[1].cbBuffer : 0;
             memmove(in, in + have - extra, extra), have = extra;
         } while (have && st == SEC_I_CONTINUE_NEEDED);
@@ -231,14 +235,13 @@ static void device(SOCKET s) {
     SecBuffer p[4] = { { z.cbHeader, SECBUFFER_STREAM_HEADER, out }, { (ULONG)strlen(text), SECBUFFER_DATA, out + z.cbHeader }, { z.cbTrailer, SECBUFFER_STREAM_TRAILER, out + z.cbHeader + strlen(text) }, {} };
     SecBufferDesc a = { SECBUFFER_VERSION, 4, p };
     EncryptMessage(&c, 0, &a, 0);
-    tell(s, out, p[0].cbBuffer + p[1].cbBuffer + p[2].cbBuffer);
+    hand(s, out, p[0].cbBuffer + p[1].cbBuffer + p[2].cbBuffer);
     Sleep(200);
 }
 
 // --- Asking
 
 static uint64_t talk;
-static char got[6000000];
 static uint64_t code_at(uint64_t place) {
     for (int i = 0; i < 3000 && !bloodcast_talk_ready(talk); i++) Sleep(10);
     uint64_t n = bloodcast_talk_read(talk, place, (uint8_t *)got, sizeof got - 1);
@@ -308,7 +311,7 @@ static void check_runs(void) {
     strcpy(longer + 50004, "'; $x.Length; exit 9");
     check("run takes a long script", ends(runs(1, longer)) == 9 && !strcmp(got, "50000\r\n"));
     check("run refuses none", !bloodcast_run(1, 1, (const uint8_t *)"a\0b", 3) && !bloodcast_run(1, 1, NULL, 0));
-    check("run starts at home without our names", ends(runs(1, "$PWD.Path; $env:BLOODCAST_TEST")) == 0 && !strncmp(got, home, 3) && !said("here"));
+    check("run starts at home without our names", ends(runs(1, "$PWD.Path; $env:BLOODCAST_TEST")) == 0 && !strncmp(got, getenv("USERPROFILE"), strlen(home)) && !said("here"));
     uint64_t run = runs(1, "Write-Output begun; while ($true) { Start-Sleep -Milliseconds 100 }");
     for (int i = 0; i < 1000 && !bloodcast_run_size(run); i++) Sleep(10);
     check("run is heard while it goes on", bloodcast_run_read(run, 2, (uint8_t *)got, 3) == 3 && !strncmp(got, "gun", 3) && !bloodcast_run_over());
@@ -417,7 +420,7 @@ static void check_sites(void) {
     bloodcast_talk_close(talk), talk = bloodcast_talk_open();
     len = PACK(parts, url, "", "tone", "hOK");
     bloodcast_talk_line(talk, (uint8_t *)parts, len);
-    check("line", code_at(0) == 0 && !strcmp(got, "[\"OK one\\n\"]"));
+    check("line", code_at(0) == 0 && !strcmp(got, "[\"OK one\\u000a\"]"));
     len = PACK(parts, url, "bytes", "t6162", "h5");
     bloodcast_talk_line(talk, (uint8_t *)parts, len);
     check("line stays open for bytes", code_at(1) == 0 && !strcmp(got, "[\"4f4b206162\"]"));
@@ -458,8 +461,9 @@ static void check_tools(void) {
     char file[500];
     strcpy(file, more);
     more_len = PACK(more, kept, file);
-    len = PACK(parts, kept + 1, "", "findstr", "hidden", hidden);
-    check("locked tool reads a file that was chosen", tool(more, more_len, parts, len) == 0);
+    // findstr looks for it in its folder first, which stays shut.
+    len = PACK(parts, kept + 1, "", "sort", hidden);
+    check("locked tool reads a file that was chosen", tool(more, more_len, parts, len) == 0 && said("hidden"));
 }
 
 static void check_pictures(void) {
