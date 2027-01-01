@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <userenv.h>
 
 uint64_t bloodcast_run(uint64_t, uint64_t, const uint8_t *, size_t), bloodcast_run_over(void), bloodcast_run_size(uint64_t), bloodcast_run_read(uint64_t, uint64_t, uint8_t *, size_t), bloodcast_run_stop(uint64_t, uint64_t);
 uint64_t bloodcast_run_in_terminal(const uint8_t *, size_t), bloodcast_run_failure(void), bloodcast_talk_open(void), bloodcast_talk_ready(uint64_t), bloodcast_talk_failed(uint64_t, uint64_t);
@@ -310,6 +311,7 @@ static void check_runs(void) {
     memset(longer + 4, 'y', 50000);
     strcpy(longer + 50004, "'; $x.Length; exit 9");
     check("run takes a long script", ends(runs(1, longer)) == 9 && !strcmp(got, "50000\r\n"));
+    check("run tells errors in words", ends(runs(2, "Write-Progress x; Get-Item C:/not/there; Write-Error 'oh no'")) == 1 && said("ItemNotFound") && said("oh no") && !said("CLIXML"));
     check("run refuses none", !bloodcast_run(1, 1, (const uint8_t *)"a\0b", 3) && !bloodcast_run(1, 1, NULL, 0));
     check("run starts at home without our names", ends(runs(1, "$PWD.Path; $env:BLOODCAST_TEST")) == 0 && !strncmp(got, getenv("USERPROFILE"), strlen(home)) && !said("here"));
     uint64_t run = runs(1, "Write-Output begun; while ($true) { Start-Sleep -Milliseconds 100 }");
@@ -498,6 +500,20 @@ static void check_pictures(void) {
     check("picture that may not be read", code_at(7) == 1);
 }
 
+// The container of the extension made here goes again, and no other.
+static void forget_lock(FILETIME since) {
+    char places[600];
+    snprintf(places, sizeof places, "%s/Packages/bloodcast.*", getenv("LOCALAPPDATA"));
+    WIN32_FIND_DATAW one;
+    wchar_t wide[600];
+    MultiByteToWideChar(CP_ACP, 0, places, -1, wide, 600);
+    HANDLE list = FindFirstFileW(wide, &one);
+    if (list == INVALID_HANDLE_VALUE) return;
+    do if (CompareFileTime(&one.ftCreationTime, &since) >= 0) DeleteAppContainerProfile(one.cFileName);
+    while (FindNextFileW(list, &one));
+    FindClose(list);
+}
+
 static void check_lock(void) {
     unsigned short port = serve_with(site);
     char own[600], self[MAX_PATH], url[100];
@@ -598,6 +614,8 @@ int main(int argc, char **argv) {
     for (char *c = to; *c; c++) if (*c == '/') *c = '\\';
     snprintf(line, sizeof line, "mklink /J \"%s\" \"%s\" >NUL", link, to);
     system(line);
+    FILETIME since;
+    GetSystemTimeAsFileTime(&since);
     const char *only = argc > 1 ? argv[1] : "";
     if (!*only || !strcmp(only, "runs")) check_runs();
     if (!*only || !strcmp(only, "sites")) check_sites();
@@ -606,6 +624,7 @@ int main(int argc, char **argv) {
     if (!*only || !strcmp(only, "lock")) check_lock();
     if (!*only || !strcmp(only, "signin")) check_signin();
     if (talk) bloodcast_talk_close(talk);
+    forget_lock(since);
     RemoveDirectoryA(at("given/link"));
     snprintf(line, sizeof line, "rmdir /s /q \"%s\"", at(""));
     for (char *c = line + 11; *c; c++) if (*c == '/') *c = '\\';

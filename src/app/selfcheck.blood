@@ -535,7 +535,7 @@ fn selfcheck_tick(mut c: SelfCheck, mut p: PaletteWindow, mut s: State) needs { 
         51 => s.results.len() > 0u64 && shows_picture(s)
         55 => s.headless || Native.looking() == 0u64
         76 => s.showing.over && !s.dirty // Its end has to be drawn, too, before a picture is kept of it.
-        109 => s.results.len() > 0u64 && listens_there(s)
+        109 => s.results.len() > 1u64 && listens_there(s)
         // It counts only what is in sight: the app once it was opened, and again after its restart.
         120 | 122 => Native.hide_app(OTHER_APP) > 0u64
         121 => Native.hide_app(OTHER_APP) == 0u64
