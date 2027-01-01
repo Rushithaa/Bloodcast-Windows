@@ -3,7 +3,7 @@
 #include <exdisp.h>
 #include <servprov.h>
 #include <shobjidl.h>
-#include <uiautomation.h>
+#include "uia.h"
 
 // How long an app may take to tell what is selected, in milliseconds, and how long it all may take when it has to copy. How long a copy may
 // take, how long the text of it may come after, and for how long a later one is still taken off the clipboard.

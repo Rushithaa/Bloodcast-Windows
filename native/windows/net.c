@@ -1,7 +1,6 @@
 // The sound and its devices, media keys, staying awake, colors from the screen, facts about this computer and its lock; what is fetched
 // from the internet, the extension market, folders, and the copies that are kept on the disk.
 #include "host.h"
-#include "copies.h"
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <iphlpapi.h>
@@ -364,39 +363,6 @@ uint64_t bloodcast_backup_files(const uint8_t *file, size_t len, uint8_t *out, s
     (void)file, (void)len;
     return cap < 9 ? 0 : bc_give("elsewhere", 9, out, cap);
 }
-
-// --- Kept copies
-
-#include "../kept_copies.h"
-
-static void copies_wake(void) { wake(); }
-
-#ifndef COPIES_NAME
-#define COPIES_NAME L"Bloodcast/Kept copies"
-#endif
-
-// The key is in the Credential Manager of Windows, for this user alone.
-static int copies_key(uint8_t key[SEAL_KEY], bool make) {
-    CREDENTIALW *kept = NULL;
-    if (CredReadW(COPIES_NAME, CRED_TYPE_GENERIC, 0, &kept)) {
-        bool ok = kept->CredentialBlobSize == SEAL_KEY;
-        if (ok) memcpy(key, kept->CredentialBlob, SEAL_KEY);
-        SecureZeroMemory(kept->CredentialBlob, kept->CredentialBlobSize);
-        CredFree(kept);
-        return ok ? 1 : -1;
-    }
-    if (GetLastError() != ERROR_NOT_FOUND) return -1;
-    if (!make) return 0;
-    if (getentropy(key, SEAL_KEY)) return -1;
-    CREDENTIALW new = { .Type = CRED_TYPE_GENERIC, .TargetName = (LPWSTR)COPIES_NAME, .UserName = (LPWSTR)L"Bloodcast", .CredentialBlob = key, .CredentialBlobSize = SEAL_KEY, .Persist = CRED_PERSIST_LOCAL_MACHINE };
-    return CredWriteW(&new, 0) ? 1 : -1;
-}
-
-static void copies_forget_key(void) { CredDeleteW(COPIES_NAME, CRED_TYPE_GENERIC, 0); }
-
-uint64_t bc_copies_keep(const uint8_t *path, size_t path_len, const uint8_t *text, size_t len, const uint8_t *packed, size_t more) { prick_up(); return copies_keep(path, path_len, text, len, packed, more); }
-const uint8_t *bc_copies_opened(size_t *len, const uint8_t **packed, size_t *more) { return copies_opened(len, packed, more); }
-void bc_copies_let_go(void) { copies_let_go(); }
 
 // --- Sound
 

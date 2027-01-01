@@ -6,4 +6,4 @@
 /// else its program. For the caller to free, or NULL. The first call reads the Start menu, so it is for another thread than the main one.
 char *bc_app_of(HWND window);
 /// Whether `window` is one that people know as such. `away` is set when it is on another virtual desktop.
-bool bc_is_app_window(HWND window, bool *away);
+bool bc_is_listed(HWND window, bool *away);

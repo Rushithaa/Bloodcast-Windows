@@ -12,7 +12,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <tlhelp32.h>
-#include <uiautomation.h>
+#include "uia.h"
 #include <wchar.h>
 #include <windowsx.h>
 

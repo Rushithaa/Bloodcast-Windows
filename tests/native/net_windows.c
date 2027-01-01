@@ -1,7 +1,6 @@
 // What native/windows/net.c does, on a Windows that somebody is signed in to. Files are made in a folder of its own. The clipboard is changed, and for
 // a moment a window and the color picker are on the screen. With `online` it also asks GitHub and the exchange rates.
 //   clang -std=gnu23 -DUNICODE -D_UNICODE -DCOBJMACROS -DNOMINMAX tests/native/net_windows.c -o net_windows.exe <the libraries in package.blood>
-#define COPIES_NAME L"Bloodcast test/Kept copies"
 #include "../../native/windows/host.c"
 #include "../../native/windows/net.c"
 
@@ -216,36 +215,6 @@ static void folders(void) {
     CHECK(bloodcast_backup_files(S("x"), out, 20) == 9 && !memcmp(out, "elsewhere", 9));
 }
 
-static uint64_t ended(void) { bloodcast_copies_wait(); return bloodcast_copies_state(); }
-
-static void copies_kept(void) {
-    size_t len, more;
-    const uint8_t *packed, *text;
-    const char *path = at("copies");
-    CredDeleteW(COPIES_NAME, CRED_TYPE_GENERIC, 0);
-    CHECK(bloodcast_copies_open(S(path)) && ended() == COPIES_DONE && !bc_copies_opened(&len, &packed, &more));
-    struct { uint64_t size; char bytes[8]; } picture = { 8, "picture" };
-    CHECK(bc_copies_keep(S(path), S("the copied text"), (uint8_t *)&picture, sizeof picture) && ended() == COPIES_DONE && !is_there("copies.new"));
-    size_t n = 0;
-    wchar_t *w = disk_path(path);
-    char *raw = disk_read(CreateFileW(w, GENERIC_READ, 7, NULL, OPEN_EXISTING, 0, NULL), 4096, &n, NULL);
-    bool plain = false;
-    for (size_t i = 0; raw && i + 6 < n; i++) plain |= !memcmp(raw + i, "copied", 6);
-    CHECK(raw && n > 40 && !plain);
-    CHECK(bloodcast_copies_open(S(path)) && ended() == COPIES_DONE && (text = bc_copies_opened(&len, &packed, &more)) && len == 15 && !memcmp(text, "the copied text", 15) && more == sizeof picture && !memcmp(packed, &picture, more));
-    bc_copies_let_go();
-    if (raw) raw[n - 1] ^= 1, file_at("copies", raw, n);
-    CHECK(bloodcast_copies_open(S(path)) && ended() == COPIES_DAMAGED);
-    text_at("copies", "");
-    CHECK(bloodcast_copies_open(S(path)) && ended() == COPIES_DAMAGED);
-    CHECK(bc_copies_keep(S(path), S("again"), NULL, 0) && ended() == COPIES_DONE);
-    CHECK(bloodcast_copies_drop(S(path)) == 1 && !is_there("copies"));
-    bloodcast_copies_wait();
-    CREDENTIALW *kept = NULL;
-    CHECK(!CredReadW(COPIES_NAME, CRED_TYPE_GENERIC, 0, &kept));
-    free(raw), free(w);
-}
-
 static void kept_pictures(void) {
     static const uint8_t gif[] = "GIF89a\1\0\1\0\200\0\0\0\200\377\0\0\0!\371\4\0\0\0\0\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;";
     folder_at("own"), folder_at("own/in");
@@ -393,7 +362,6 @@ int main(int count, char **args) {
     internet(count > 1 && !strcmp(args[1], "online"));
     markets();
     folders();
-    copies_kept();
     kept_pictures();
     computer();
     sound();
