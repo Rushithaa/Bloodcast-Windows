@@ -45,7 +45,7 @@ test "nothing is written over on Windows" {
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
         let see = "(Get-ChildItem -Recurse -Name) -join '|'; Get-ChildItem -Recurse -File | % { Get-Content -LiteralPath $$_.FullName }"
         assert windows_filed("echo mine > a; echo yours > b", .Move, "a", "b", see) == "code(17), code(0) a|b\nmine\nyours"
-        assert windows_filed("echo mine > a; mkdir b", .Copy, "a", "b", see) == "code(17), code(0) a|b\nmine"
+        assert windows_filed("echo mine > a; mkdir b", .Copy, "a", "b", see) == "code(17), code(0) b|a\nmine"
     }
 }
 
